@@ -1,8 +1,7 @@
 """Config-driven training entrypoint.
 
-Examples:
+Example:
     uv run python -m models.train --config configs/train/resnet50_cifar100.yml
-    uv run python -m models.train --config configs/train/efficientnet_b0_tiny_imagenet.yml
 """
 
 from __future__ import annotations
