@@ -92,9 +92,7 @@ def load_run(export_dir: Path) -> list[BenchmarkRow]:
             manifest = {}
 
     experiment = str(
-        manifest.get("experiment")
-        or export_dir.parent.name
-        or export_dir.name
+        manifest.get("experiment") or export_dir.parent.name or export_dir.name
     )
     model_type = str(manifest.get("model_type") or "")
     variant = str(manifest.get("variant") or "")
