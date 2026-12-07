@@ -76,7 +76,13 @@ def load_run(export_dir: Path) -> list[BenchmarkRow]:
     if not metrics_path.exists():
         return []
 
-    metrics = _load_json(metrics_path)
+    try:
+        metrics = _load_json(metrics_path)
+    except json.JSONDecodeError:
+        # One corrupt metrics file should not abort the whole report.
+        return []
+    if not isinstance(metrics, dict):
+        return []
     files = metrics.get("files") or {}
     if not isinstance(files, dict):
         files = {}

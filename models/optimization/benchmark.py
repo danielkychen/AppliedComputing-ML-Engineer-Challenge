@@ -122,14 +122,19 @@ def benchmark_onnx_gpu(
     available = ort.get_available_providers()
     if "CUDAExecutionProvider" not in available:
         raise RuntimeError("CUDAExecutionProvider is not available in onnxruntime")
-    return benchmark_onnx(
-        onnx_path,
-        image_size=image_size,
-        batch_size=batch_size,
-        warmup=warmup,
-        runs=runs,
+
+    session = ort.InferenceSession(
+        str(onnx_path),
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
+    active = list(session.get_providers())
+    if "CUDAExecutionProvider" not in active:
+        raise RuntimeError(
+            "CUDAExecutionProvider was requested but the ORT session fell back "
+            f"to {active}"
+        )
+    feed = _resolve_onnx_feed(session, image_size=image_size, batch_size=batch_size)
+    return _time_ort_session(session, feed, warmup=warmup, runs=runs)
 
 
 def _parse_trtexec_latency_ms(output: str) -> float:
@@ -141,7 +146,7 @@ def _parse_trtexec_latency_ms(output: str) -> float:
     return float(match.group(1))
 
 
-def benchmark_engine(
+def benchmark_engine_trtexec(
     engine_path: Path,
     *,
     runs: int = _DEFAULT_RUNS,
@@ -174,6 +179,75 @@ def benchmark_engine(
             f"trtexec benchmark failed:\ncmd: {' '.join(cmd)}\n{output[-4000:]}"
         )
     return _parse_trtexec_latency_ms(output)
+
+
+def benchmark_engine_ultralytics(
+    engine_path: Path,
+    *,
+    image_size: int,
+    warmup: int = _DEFAULT_WARMUP,
+    runs: int = _DEFAULT_RUNS,
+) -> float:
+    """Time a YOLO TensorRT engine via Ultralytics ``predict``.
+
+    Used when engines were built without ``trtexec`` on PATH (Ultralytics /
+    tensorrt Python package path).
+    """
+    from ultralytics import YOLO
+
+    if not engine_path.exists():
+        raise FileNotFoundError(f"Engine not found: {engine_path}")
+
+    model = YOLO(str(engine_path))
+    image = np.zeros((image_size, image_size, 3), dtype=np.uint8)
+    for _ in range(warmup):
+        model.predict(image, verbose=False)
+    times: list[float] = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        model.predict(image, verbose=False)
+        times.append((time.perf_counter() - start) * 1000.0)
+    return _median_ms(times)
+
+
+def benchmark_engine(
+    engine_path: Path,
+    *,
+    runs: int = _DEFAULT_RUNS,
+    warmup_ms: int = 200,
+    trtexec_path: str | None = None,
+    image_size: int | None = None,
+    warmup: int = _DEFAULT_WARMUP,
+) -> float:
+    """Return engine GPU latency, preferring ``trtexec`` then Ultralytics."""
+    errors: list[str] = []
+
+    try:
+        return benchmark_engine_trtexec(
+            engine_path,
+            runs=runs,
+            warmup_ms=warmup_ms,
+            trtexec_path=trtexec_path,
+        )
+    except Exception as exc:  # noqa: BLE001 — try fallback
+        errors.append(f"trtexec: {exc}")
+
+    if image_size is not None:
+        try:
+            return benchmark_engine_ultralytics(
+                engine_path,
+                image_size=image_size,
+                warmup=warmup,
+                runs=runs,
+            )
+        except Exception as exc:  # noqa: BLE001 — report all failures
+            errors.append(f"ultralytics: {exc}")
+    else:
+        errors.append(
+            "ultralytics: skipped (image_size required for YOLO engine fallback)"
+        )
+
+    raise RuntimeError("; ".join(errors))
 
 
 def onnx_file_metrics(
@@ -213,7 +287,7 @@ def onnx_file_metrics(
     except Exception as exc:  # noqa: BLE001 — GPU is optional
         errors.append(f"gpu: {exc}")
 
-    if errors and "latency_ms_cpu" not in metrics and "latency_ms_gpu" not in metrics:
+    if errors:
         metrics["latency_error"] = "; ".join(errors)
     return metrics
 
@@ -225,6 +299,7 @@ def engine_file_metrics(
     runs: int = _DEFAULT_RUNS,
     warmup_ms: int = 200,
     trtexec_path: str | None = None,
+    image_size: int | None = None,
 ) -> dict[str, Any]:
     """Size (+ optional TensorRT GPU latency) metrics for an engine file."""
     metrics: dict[str, Any] = {"size_mb": file_size_mb(path)}
@@ -236,6 +311,7 @@ def engine_file_metrics(
             runs=runs,
             warmup_ms=warmup_ms,
             trtexec_path=trtexec_path,
+            image_size=image_size,
         )
     except Exception as exc:  # noqa: BLE001 — keep export successful
         metrics["latency_error"] = str(exc)

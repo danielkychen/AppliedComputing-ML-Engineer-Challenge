@@ -123,7 +123,11 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
         )
         src = resolve_export_path(result, weights_parent, (".engine",))
         dest = _copy_if_needed(src, export_dir / "model_fp16.engine")
-        metrics["files"]["model_fp16.engine"] = engine_file_metrics(dest)
+        # Pass image_size so timing can fall back to Ultralytics when trtexec
+        # is absent (YOLO engines may be built via the tensorrt Python package).
+        metrics["files"]["model_fp16.engine"] = engine_file_metrics(
+            dest, image_size=imgsz
+        )
         return dest
 
     def build_int8() -> Path:
@@ -138,7 +142,9 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
         )
         src = resolve_export_path(result, weights_parent, (".engine",))
         dest = _copy_if_needed(src, export_dir / "model_int8.engine")
-        metrics["files"]["model_int8.engine"] = engine_file_metrics(dest)
+        metrics["files"]["model_int8.engine"] = engine_file_metrics(
+            dest, image_size=imgsz
+        )
         return dest
 
     engine_artifacts, engine_skipped, trt_meta = attempt_engines(

@@ -135,9 +135,7 @@ def test_load_run_without_manifest(tmp_path: Path):
     export_dir = tmp_path / "my_exp" / "export"
     export_dir.mkdir(parents=True)
     (export_dir / "export_metrics.json").write_text(
-        json.dumps(
-            {"files": {"model.onnx": {"size_mb": 1.0, "latency_error": "boom"}}}
-        )
+        json.dumps({"files": {"model.onnx": {"size_mb": 1.0, "latency_error": "boom"}}})
     )
     rows = load_run(export_dir)
     assert len(rows) == 1
@@ -165,6 +163,31 @@ def test_load_run_ignores_corrupt_manifest(tmp_path: Path):
     assert len(rows) == 1
     assert rows[0].experiment == "corrupt"
     assert rows[0].size_mb == 2.0
+
+
+def test_load_run_ignores_corrupt_export_metrics(tmp_path: Path):
+    export_dir = tmp_path / "broken" / "export"
+    export_dir.mkdir(parents=True)
+    (export_dir / "export_metrics.json").write_text("{not-json")
+    assert load_run(export_dir) == []
+
+
+def test_collect_rows_skips_corrupt_run(tmp_path: Path):
+    artifacts = tmp_path / "artifacts"
+    good = artifacts / "good" / "export"
+    bad = artifacts / "bad" / "export"
+    good.mkdir(parents=True)
+    bad.mkdir(parents=True)
+    (good / "export_metrics.json").write_text(
+        json.dumps({"files": {"model.onnx": {"size_mb": 1.0, "latency_ms_cpu": 2.0}}})
+    )
+    (good / "manifest.json").write_text(
+        json.dumps({"experiment": "good", "model_type": "resnet", "variant": "r50"})
+    )
+    (bad / "export_metrics.json").write_text("{broken")
+    rows = collect_rows(artifacts)
+    assert len(rows) == 1
+    assert rows[0].experiment == "good"
 
 
 def test_render_markdown_highlights():
