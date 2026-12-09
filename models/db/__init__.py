@@ -5,6 +5,7 @@ from models.db.session import (
     get_engine,
     get_session,
     init_db,
+    ping_db,
     reset_engine,
 )
 from models.db.settings import DatabaseSettings, load_database_settings
@@ -38,5 +39,6 @@ __all__ = [
     "init_db",
     "load_database_settings",
     "normalize_uri",
+    "ping_db",
     "reset_engine",
 ]
