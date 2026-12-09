@@ -289,7 +289,9 @@ def test_api_conflict_and_not_found(api_client: TestClient, catalog_db: Path) ->
 def test_api_health(api_client: TestClient) -> None:
     resp = api_client.get("/health")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "ok"
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["database"] == "ok"
 
 
 def test_api_rejects_bad_format(api_client: TestClient, catalog_db: Path) -> None:
@@ -331,8 +333,31 @@ def test_api_disabled_when_database_disabled(
     from api.main import app
 
     with TestClient(app) as client:
-        assert client.get("/health").status_code == 200
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["database"] == "disabled"
         listed = client.get("/datasets")
         assert listed.status_code == 503
         assert "database.enabled is false" in listed.json()["detail"]
     reset_engine()
+
+
+def test_api_health_unreachable_db(
+    catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import api.main as api_main
+    from api.main import app
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(api_main, "ping_db", boom)
+    reset_engine()
+    init_db(load_database_settings())
+    with TestClient(app) as client:
+        resp = client.get("/health")
+    reset_engine()
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert detail["database"] == "unreachable"
+    assert detail["status"] == "degraded"

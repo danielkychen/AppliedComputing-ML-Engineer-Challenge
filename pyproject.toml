@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "albumentations>=2.0.8",
+    "fastapi>=0.115",
     "mlflow>=3.18.0",
     "onnx>=1.23.2",
     "onnxruntime>=1.32.0",
@@ -19,6 +20,7 @@ dependencies = [
     "torchvision>=0.29.2",
     "tqdm>=4.70.1",
     "ultralytics>=8.4.227",
+    "uvicorn[standard]>=0.30",
 ]
 
 [dependency-groups]

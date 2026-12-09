@@ -84,11 +84,13 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make download_all_datasets` | Create `datasets/` if needed and download all datasets |
 | `make db-up` | Start local Postgres via Docker Compose |
 | `make db-down` | Stop local Postgres |
-| `make db-init` | Create catalog tables (`python -m models.db`) |
+| `make db-init` | Create catalog tables (`python -m models.db`); re-run after schema adds |
 | `make dataset-seed` | Register CIFAR-100 + Tiny-ImageNet catalog defaults |
 | `make dataset-list` | List registered datasets |
 | `make model-list` | List registered model records |
-| `make api-dev` | Run catalog API (`uvicorn` on port 8000) |
+| `make api-up` | Build/start Compose `postgres` + catalog `api` (waits until healthy) |
+| `make api-down` | Stop the Compose catalog API |
+| `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
 | `make tests` | Run the pytest suite with coverage for `models`, `monitoring`, and `api` |
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
 | `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
@@ -273,11 +275,15 @@ Postgres is the source of truth for datasets, model records, and predictions (ca
 ```bash
 cp .env.example .env   # optional local overrides
 make db-up             # docker compose up -d --wait postgres
-make db-init           # create catalog tables (datasets, …)
+make db-init           # create catalog tables (re-run after pulling new schema)
 make dataset-seed      # register CIFAR-100 + Tiny-ImageNet defaults
 make dataset-list
-make api-dev           # http://127.0.0.1:8000
+make api-up            # Compose API + Postgres → http://127.0.0.1:8000
+# or: make api-dev     # host uvicorn (uses DATABASE_URL → localhost)
+curl -s http://127.0.0.1:8000/health | jq .
 ```
+
+If `docker` fails with permission denied on `/var/run/docker.sock`, add your user to the `docker` group and open a new login shell (`newgrp docker` or log out/in).
 
 Register a custom root and fetch it:
 
@@ -326,6 +332,24 @@ curl -s -X POST http://127.0.0.1:8000/predictions \
   -d '{"model_id":"<uuid>","idempotency_key":"req-1","prediction":{"label":3},"confidence":0.91,"latency_ms":12.5}' | jq .
 
 curl -s 'http://127.0.0.1:8000/predictions?model_id=<uuid>' | jq .
+```
+
+### End-to-end checklist
+
+```bash
+make db-up && make db-init && make dataset-seed
+make api-up
+curl -s http://127.0.0.1:8000/health | jq .   # {"status":"ok","database":"ok"}
+
+# Train inserts a model_records row (still logs MLflow as telemetry).
+make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet.yml
+make model-list
+MODEL_ID=$(uv run python -m models.model_cli list --json | jq -r '.[0].id')
+uv run python -m models.model_cli promote --id "$MODEL_ID" --alias production_ready
+
+curl -s -X POST http://127.0.0.1:8000/predictions \
+  -H 'Content-Type: application/json' \
+  -d "{\"model_id\":\"$MODEL_ID\",\"idempotency_key\":\"e2e-1\",\"prediction\":{\"label\":0}}" | jq .
 ```
 
 ## MLflow tracking (foundation)

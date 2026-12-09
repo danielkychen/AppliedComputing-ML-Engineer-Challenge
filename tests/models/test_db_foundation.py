@@ -16,6 +16,7 @@ from models.db.session import (
     get_engine,
     get_session,
     init_db,
+    ping_db,
     reset_engine,
 )
 from models.db.settings import (
@@ -373,6 +374,24 @@ def test_compose_yaml_valid() -> None:
     assert "postgres" in compose["services"]
     assert compose["services"]["postgres"]["image"] == "postgres:16"
     assert "pgdata" in compose.get("volumes", {})
+    api = compose["services"]["api"]
+    assert api["build"]["dockerfile"] == "Dockerfile"
+    assert "postgres" in api["depends_on"]
+    assert "DATABASE_URL" in api["environment"]
+    assert "@postgres:5432/" in api["environment"]["DATABASE_URL"]
+
+
+def test_ping_db_sqlite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "ping.db"
+    cfg = tmp_path / "database.yml"
+    cfg.write_text(yaml.safe_dump({"url": f"sqlite:///{db_path}", "enabled": True}))
+    monkeypatch.setenv(ENV_CONFIG_PATH, str(cfg))
+    monkeypatch.delenv(ENV_DATABASE_URL, raising=False)
+    settings = load_database_settings()
+    init_db(settings)
+    ping_db(settings)  # does not raise
 
 
 def test_default_config_path_points_at_repo_yaml() -> None:

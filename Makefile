@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests check-all train optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list api-dev
+.PHONY: download_all_datasets lint format docstrings tests check-all train optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list api-dev api-up api-down
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -67,8 +67,14 @@ dataset-list: ## List registered datasets
 model-list: ## List registered model records
 	uv run python -m models.model_cli list
 
-api-dev: ## Run catalog API locally (uvicorn)
+api-dev: ## Run catalog API locally (uvicorn; expects Postgres on DATABASE_URL)
 	uv run uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
+
+api-up: ## Build and start Compose postgres + catalog API (waits for healthy)
+	docker compose up -d --build --wait api
+
+api-down: ## Stop Compose catalog API (Postgres left running; use db-down to stop it)
+	docker compose stop api
 
 check-all: ## Run format, lint, docstrings, and tests
 	$(MAKE) format

@@ -163,3 +163,24 @@ def init_db(
     eng = engine if engine is not None else get_engine(settings)
     metadata.create_all(eng)
     return eng
+
+
+def ping_db(
+    settings: DatabaseSettings | None = None,
+    *,
+    engine: Engine | None = None,
+) -> None:
+    """Run ``SELECT 1`` against the catalog database.
+
+    Args:
+        settings: Optional settings when resolving the engine.
+        engine: Explicit engine; defaults to ``get_engine(settings)``.
+
+    Raises:
+        Exception: Propagates driver/SQLAlchemy connection errors.
+    """
+    from sqlalchemy import text
+
+    eng = engine if engine is not None else get_engine(settings)
+    with eng.connect() as conn:
+        conn.execute(text("SELECT 1"))

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 
 from api.routes import datasets as datasets_routes
 from api.routes import models as models_routes
 from api.routes import predictions as predictions_routes
-from models.db.session import init_db, reset_engine
+from models.db.session import init_db, ping_db, reset_engine
 from models.db.settings import load_database_settings
 
 
@@ -34,6 +35,25 @@ app.include_router(predictions_routes.router)
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    """Liveness probe (DB readiness is expanded in a later PR)."""
-    return {"status": "ok"}
+def health() -> dict[str, Any]:
+    """Liveness + DB readiness probe.
+
+    Returns ``database=disabled`` when the catalog is off. When enabled,
+    pings Postgres/SQLite with ``SELECT 1`` and returns 503 if unreachable so
+    Compose/load balancers treat the instance as not ready.
+    """
+    settings = load_database_settings()
+    if not settings.enabled:
+        return {"status": "ok", "database": "disabled"}
+    try:
+        ping_db(settings)
+    except Exception as exc:  # noqa: BLE001 — surface any driver failure as 503
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "status": "degraded",
+                "database": "unreachable",
+                "error": str(exc.__class__.__name__),
+            },
+        ) from exc
+    return {"status": "ok", "database": "ok"}
