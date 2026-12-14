@@ -33,6 +33,8 @@ def apply_catalog_migrations(engine: Engine) -> None:
     if "files" in tables:
         _ensure_file_check_constraints(engine)
         _ensure_file_immutability_triggers(engine)
+    if "model_records" in tables:
+        _ensure_model_artifact_file_id(engine)
 
 
 def _migrate_prediction_indexes(engine: Engine, inspector) -> None:
@@ -145,6 +147,27 @@ def _ensure_postgres_file_checks(engine: Engine) -> None:
         for name, statement in statements.items():
             if name not in existing:
                 conn.execute(text(statement))
+
+
+def _ensure_model_artifact_file_id(engine: Engine) -> None:
+    """Add ``model_records.artifact_file_id`` on catalogs created before PR 3."""
+    inspector = inspect(engine)
+    columns = {column["name"] for column in inspector.get_columns("model_records")}
+    if "artifact_file_id" in columns:
+        return
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if dialect == "postgresql":
+            conn.execute(
+                text(
+                    "ALTER TABLE model_records "
+                    "ADD COLUMN artifact_file_id UUID REFERENCES files(id)"
+                )
+            )
+        else:
+            conn.execute(
+                text("ALTER TABLE model_records ADD COLUMN artifact_file_id CHAR(32)")
+            )
 
 
 def _ensure_file_immutability_triggers(engine: Engine) -> None:

@@ -25,7 +25,7 @@ tests: ## Run the pytest suite with coverage
 
 train: ## Train from a YAML config (CONFIG=configs/train/....yml)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make train CONFIG=configs/train/resnet50_cifar100.yml"; exit 1; fi
-	uv run python -m models.train --config $(CONFIG)
+	uv run python -m models.train --config $(CONFIG) $(if $(ALLOW_DIRTY),--allow-dirty,)
 
 optimize: ## Export/quantize from a YAML config (CONFIG=configs/optimize/....yml)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make optimize CONFIG=configs/optimize/efficientnet_b0_tiny_imagenet.yml"; exit 1; fi

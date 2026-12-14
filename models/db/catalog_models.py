@@ -16,6 +16,7 @@ from models.db.repositories.models import (
     find_model_for_checkpoint,
     get_model_by_id,
     set_alias,
+    set_artifact_file_id,
     update_mlflow_mirror,
 )
 from models.db.session import get_session
@@ -69,6 +70,7 @@ def register_trained_model(
             ds_uuid = uuid.UUID(str(dataset_id))
         except ValueError as exc:
             raise ValueError(f"Invalid dataset_id UUID: {dataset_id!r}") from exc
+    weights_file_id = _store_local_weights(artifact_uri)
     with get_session() as session:
         row = create_model_record(
             session,
@@ -79,11 +81,14 @@ def register_trained_model(
                 architecture=architecture,
                 variant=variant,
                 dataset_id=ds_uuid,
+                artifact_file_id=weights_file_id,
                 metrics_json=metrics,
                 stage=stage,
             ),
         )
-    _store_local_weights(artifact_uri)
+    if weights_file_id is not None and row.artifact_file_id is None:
+        with get_session() as session:
+            row = set_artifact_file_id(session, row.id, weights_file_id)
     return row
 
 
@@ -103,13 +108,13 @@ def _local_existing_file(path: str | Path | None) -> Path | None:
     return None
 
 
-def _store_local_weights(artifact_uri: str | Path) -> None:
-    """Hash local checkpoint bytes into the file catalog when the file exists."""
+def _store_local_weights(artifact_uri: str | Path) -> uuid.UUID | None:
+    """Hash local checkpoint bytes and return the catalog file id."""
     file_path = _local_existing_file(artifact_uri)
     if file_path is None:
-        return
+        return None
     with get_session() as session:
-        store_file(session, file_path, "weights")
+        return store_file(session, file_path, "weights").id
 
 
 def store_train_files(

@@ -144,6 +144,8 @@ data:
 
 Configs load as `ClassifyTrainConfig` (`resnet` / `efficientnet`) with freeze policy, datasets, Albumentations recipes, and optimizer/scheduler/AMP/grad-clip knobs. Each run copies the train config (and transform recipe) into `output_dir` and writes checkpoints plus `metrics.json`.
 
+`make train` also writes `submitted_config.yml` and `resolved_config.yml`, catalogs those bytes, and inserts a `training_runs` row. A dirty git tree is refused unless you pass `--allow-dirty` (or `make train CONFIG=... ALLOW_DIRTY=1`), which sets `reproducible=false`. Re-run `make db-init` after pulling this schema.
+
 After a successful train, the CLI also logs an MLflow run (`stage=train`), uploads config/metrics/`best.pt`, and registers a model version named after `experiment.name`. It prints `mlflow_run_id` and `models:/<name>/<version>`. Training does **not** set the `production_ready` alias. Tracking is always on (`mlflow.enabled: false` is rejected).
 
 YOLO train configs use `data.dataset_id` for a `format=yolo` catalog row. The loader resolves that row to `data.yaml` under the registered root (`datasets/coco-sample` after download + seed).
@@ -331,7 +333,7 @@ Shipped train configs pin seed IDs (`make dataset-seed`). Validate sample [`conf
 
 ### Model records (Postgres SoT)
 
-After `make train`, a `model_records` row is inserted with an absolute `artifact_uri` (weights pointer). Validate / A/B promote set the `production_ready` alias **only in Postgres** (source of truth). Alias pins in stage YAML (`mlflow_model_alias`) resolve through the catalog, not the MLflow registry.
+After `make train`, a `model_records` row is inserted with an absolute `artifact_uri` (weights pointer) and `artifact_file_id` for the hashed `best.pt`. The `training_runs` row keeps `config_file_id`, resolved config, git SHA, and status. Validate / A/B promote set the `production_ready` alias **only in Postgres** (source of truth). Alias pins in stage YAML (`mlflow_model_alias`) resolve through the catalog, not the MLflow registry.
 
 ```bash
 make model-list

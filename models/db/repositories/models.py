@@ -86,6 +86,7 @@ def create_model_record(
         stage=payload.stage,
         metrics_json=payload.metrics_json,
         dataset_id=payload.dataset_id,
+        artifact_file_id=payload.artifact_file_id,
         mlflow_run_id=payload.mlflow_run_id,
         mlflow_model_uri=payload.mlflow_model_uri,
         registry_version=payload.registry_version,
@@ -213,6 +214,30 @@ def find_model_for_checkpoint(
         if row is not None:
             return row
     return None
+
+
+def set_artifact_file_id(
+    session: Session,
+    model_id: uuid.UUID | str,
+    artifact_file_id: uuid.UUID | str,
+) -> ModelRecord:
+    """Attach a hashed weights file id to an existing model record.
+
+    Args:
+        session: Open SQLModel session.
+        model_id: Target model UUID.
+        artifact_file_id: Cataloged ``weights`` file id.
+
+    Returns:
+        Updated ``ModelRecord``.
+    """
+    row = get_model_by_id(session, model_id)
+    row.artifact_file_id = uuid.UUID(str(artifact_file_id))
+    row.updated_at = datetime.now(UTC)
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
 
 
 def update_mlflow_mirror(
