@@ -373,8 +373,8 @@ def test_dataset_and_model_cli_text_and_errors(
                 str(root),
             ]
         )
-        == 1
-    )
+            == 0
+        )
     assert dataset_cli_main(["list"]) == 0
     assert dataset_cli_main(["get", "--slug", "cli_text"]) == 0
     assert dataset_cli_main(["get"]) == 2

@@ -6,19 +6,33 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
+from models.db.dataset_manifest import compute_dataset_content_hash
 from models.db.tables.datasets import DATASET_FORMATS, Dataset, DatasetCreate
 from models.db.uris import assert_allowed_dataset_root, normalize_uri
 
 
 class DatasetAlreadyExistsError(ValueError):
-    """Raised when ``(slug, version)`` is already registered."""
+    """Raised when ``(slug, version)`` or id is already registered."""
 
 
 class DatasetNotFoundError(LookupError):
     """Raised when a dataset id or slug/version is missing."""
+
+
+class DatasetImmutableError(ValueError):
+    """Raised when a caller tries to update or delete a dataset row."""
+
+
+def _forbid_dataset_mutation(*_args: object, **_kwargs: object) -> None:
+    raise DatasetImmutableError("dataset catalog rows are immutable")
+
+
+event.listen(Dataset, "before_update", _forbid_dataset_mutation)
+event.listen(Dataset, "before_delete", _forbid_dataset_mutation)
 
 
 def _validate_format(fmt: str) -> str:
@@ -31,6 +45,35 @@ def _validate_format(fmt: str) -> str:
     return value
 
 
+def list_datasets_for_slug(session: Session, slug: str) -> list[Dataset]:
+    """Return every version of ``slug``, ordered by version string."""
+    statement = (
+        select(Dataset)
+        .where(Dataset.slug == slug.strip())
+        .order_by(col(Dataset.version))
+    )
+    return list(session.exec(statement).all())
+
+
+def find_dataset_by_slug_hash(
+    session: Session, slug: str, content_hash: str
+) -> Dataset | None:
+    """Return the slug version whose ``content_hash`` matches, if any."""
+    statement = select(Dataset).where(
+        Dataset.slug == slug.strip(),
+        Dataset.content_hash == content_hash,
+    )
+    return session.exec(statement).first()
+
+
+def next_dataset_version(versions: list[str]) -> str:
+    """Allocate the next numeric version string from existing versions."""
+    numeric = [int(value) for value in versions if value.isdigit()]
+    if numeric:
+        return str(max(numeric) + 1)
+    return str(len(versions) + 1)
+
+
 def create_dataset(
     session: Session,
     payload: DatasetCreate,
@@ -38,34 +81,49 @@ def create_dataset(
     base: Path | None = None,
     dataset_id: uuid.UUID | str | None = None,
 ) -> Dataset:
-    """Insert a dataset row with an absolute ``root_uri``.
+    """Register a dataset version from local bytes.
+
+    Identical content for a slug returns the existing version. Changed content
+    inserts the next ``(slug, version)``. Existing rows are never updated.
 
     Args:
         session: Open SQLModel session.
         payload: Create payload.
         base: Optional base for relative ``root_uri`` resolution.
-        dataset_id: Optional stable primary key (used by catalog seed).
+        dataset_id: Optional stable primary key used only on a new insert.
 
     Returns:
-        Persisted ``Dataset``.
+        Existing matching version, or a newly persisted ``Dataset``.
 
     Raises:
         ValueError: Invalid format or empty root.
-        DatasetAlreadyExistsError: Duplicate ``(slug, version)`` or id.
+        DatasetAlreadyExistsError: Duplicate id or ``(slug, version)`` insert race.
     """
     fmt = _validate_format(payload.format)
     root_uri = normalize_uri(payload.root_uri, base=base)
     assert_allowed_dataset_root(root_uri)
+    content_hash = compute_dataset_content_hash(root_uri)
+    slug = payload.slug.strip()
+
+    existing = find_dataset_by_slug_hash(session, slug, content_hash)
+    if existing is not None:
+        return existing
+
+    versions = [row.version for row in list_datasets_for_slug(session, slug)]
+    version = payload.version.strip() or "1"
+    if versions:
+        version = next_dataset_version(versions)
+
     row_id = uuid.UUID(str(dataset_id)) if dataset_id is not None else uuid.uuid4()
     row = Dataset(
         id=row_id,
-        slug=payload.slug.strip(),
-        version=payload.version.strip() or "1",
+        slug=slug,
+        version=version,
         display_name=payload.display_name.strip(),
         format=fmt,
         root_uri=root_uri,
         split_default=payload.split_default.strip() or "train",
-        content_hash=payload.content_hash,
+        content_hash=content_hash,
         num_classes=payload.num_classes,
         notes=payload.notes,
         created_by=payload.created_by,
@@ -77,6 +135,9 @@ def create_dataset(
         session.commit()
     except IntegrityError as exc:
         session.rollback()
+        raced = find_dataset_by_slug_hash(session, slug, content_hash)
+        if raced is not None:
+            return raced
         raise DatasetAlreadyExistsError(
             f"Dataset already exists: slug={row.slug!r} version={row.version!r}"
         ) from exc
@@ -165,3 +226,46 @@ def list_datasets(
         .limit(limit)
     )
     return list(session.exec(statement).all())
+
+
+def update_dataset(*_args: object, **_kwargs: object) -> Dataset:
+    """Reject updates; dataset rows are append-only.
+
+    Raises:
+        DatasetImmutableError: Always.
+    """
+    raise DatasetImmutableError("dataset catalog rows cannot be updated")
+
+
+def delete_dataset(*_args: object, **_kwargs: object) -> None:
+    """Reject deletes; dataset rows are append-only.
+
+    Raises:
+        DatasetImmutableError: Always.
+    """
+    raise DatasetImmutableError("dataset catalog rows cannot be deleted")
+
+
+def delete_unreferenced_dataset_row(session: Session, dataset_id: uuid.UUID) -> None:
+    """Delete one unreferenced seed row after dropping immutability guards.
+
+    This is only for rewriting a legacy seed UUID onto the uuid5 id pinned by
+    shipped train YAMLs. Normal catalog callers must use ``delete_dataset``.
+    """
+    bind = session.get_bind()
+    dialect = bind.dialect.name
+    if dialect == "sqlite":
+        session.execute(text("DROP TRIGGER IF EXISTS datasets_no_delete"))
+        session.execute(text("DROP TRIGGER IF EXISTS datasets_no_update"))
+    elif dialect == "postgresql":
+        session.execute(text("ALTER TABLE datasets DISABLE TRIGGER datasets_no_delete"))
+        session.execute(text("ALTER TABLE datasets DISABLE TRIGGER datasets_no_update"))
+    stored_id = dataset_id.hex if dialect == "sqlite" else str(dataset_id)
+    session.execute(
+        text("DELETE FROM datasets WHERE id = :id"),
+        {"id": stored_id},
+    )
+    session.commit()
+    from models.db.migrations import apply_catalog_migrations
+
+    apply_catalog_migrations(bind)

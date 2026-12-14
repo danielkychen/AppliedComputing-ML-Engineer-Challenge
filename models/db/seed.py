@@ -9,15 +9,21 @@ from pathlib import Path
 from sqlmodel import Session, select
 
 from models.data.datasets import DEFAULT_DATASET_ROOTS
+from models.db.dataset_manifest import compute_dataset_content_hash
 from models.db.repositories.datasets import (
     DatasetAlreadyExistsError,
     DatasetNotFoundError,
     create_dataset,
+    delete_unreferenced_dataset_row,
+    find_dataset_by_slug_hash,
     get_dataset_by_slug_version,
+    list_datasets_for_slug,
+    next_dataset_version,
 )
 from models.db.tables.datasets import Dataset, DatasetCreate
 from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction
+from models.db.tables.training_runs import TrainingRun
 from models.db.uris import normalize_uri
 
 # uuid5 namespace for shipped catalog IDs referenced by training YAMLs.
@@ -34,6 +40,7 @@ def seed_dataset_id(slug: str, version: str = "1") -> uuid.UUID:
 
 # Shipped training YAMLs pin these IDs. Re-seed a new catalog to recreate them.
 CIFAR100_DATASET_ID = seed_dataset_id("cifar100")
+CIFAR100_TEST_DATASET_ID = seed_dataset_id("cifar100_test")
 TINY_IMAGENET_DATASET_ID = seed_dataset_id("tiny_imagenet")
 COCO_SAMPLE_DATASET_ID = seed_dataset_id("coco_sample")
 
@@ -59,6 +66,16 @@ DEFAULT_SEEDS: tuple[SeedSpec, ...] = (
         format="cifar100",
         root_key="cifar100",
         num_classes=100,
+        split_default="train",
+    ),
+    SeedSpec(
+        slug="cifar100_test",
+        display_name="CIFAR-100 test",
+        format="cifar100",
+        root_key="cifar100",
+        num_classes=100,
+        split_default="test",
+        notes="Seeded CIFAR-100 test split; same root as cifar100",
     ),
     SeedSpec(
         slug="tiny_imagenet",
@@ -95,7 +112,15 @@ def _dataset_is_referenced(session: Session, dataset_id: uuid.UUID) -> bool:
     pred_hit = session.exec(
         select(Prediction.id).where(Prediction.dataset_id == dataset_id)
     ).first()
-    return pred_hit is not None
+    if pred_hit is not None:
+        return True
+    train_hit = session.exec(
+        select(TrainingRun.id).where(
+            (TrainingRun.train_dataset_id == dataset_id)
+            | (TrainingRun.val_dataset_id == dataset_id)
+        )
+    ).first()
+    return train_hit is not None
 
 
 def _align_seed_id(session: Session, row: Dataset, expected: uuid.UUID) -> Dataset:
@@ -109,24 +134,21 @@ def _align_seed_id(session: Session, row: Dataset, expected: uuid.UUID) -> Datas
             "prediction rows reference the old id. Recreate the catalog "
             "(wipe Postgres / SQLite) and re-run make dataset-seed."
         )
-    session.delete(row)
-    session.commit()
-    return create_dataset(
-        session,
-        DatasetCreate(
-            slug=row.slug,
-            version=row.version,
-            display_name=row.display_name,
-            format=row.format,
-            root_uri=row.root_uri,
-            split_default=row.split_default,
-            content_hash=row.content_hash,
-            num_classes=row.num_classes,
-            notes=row.notes,
-            created_by=row.created_by or "seed",
-        ),
-        dataset_id=expected,
+    snapshot = DatasetCreate(
+        slug=row.slug,
+        version=row.version,
+        display_name=row.display_name,
+        format=row.format,
+        root_uri=row.root_uri,
+        split_default=row.split_default,
+        content_hash=row.content_hash,
+        num_classes=row.num_classes,
+        notes=row.notes,
+        created_by=row.created_by or "seed",
     )
+    delete_unreferenced_dataset_row(session, row.id)
+    session.expunge(row)
+    return create_dataset(session, snapshot, dataset_id=expected)
 
 
 def seed_default_datasets(
@@ -158,16 +180,53 @@ def seed_default_datasets(
             )
         try:
             existing = get_dataset_by_slug_version(session, spec.slug, spec.version)
+        except DatasetNotFoundError:
+            existing = None
+
+        if existing is not None:
+            current_hash = compute_dataset_content_hash(existing.root_uri)
+            if existing.content_hash in (None, current_hash):
+                results.append(
+                    _align_seed_id(
+                        session,
+                        existing,
+                        seed_dataset_id(spec.slug, existing.version),
+                    )
+                )
+                continue
+            matched = find_dataset_by_slug_hash(session, spec.slug, current_hash)
+            if matched is not None:
+                results.append(
+                    _align_seed_id(
+                        session,
+                        matched,
+                        seed_dataset_id(spec.slug, matched.version),
+                    )
+                )
+                continue
+            version = next_dataset_version(
+                [row.version for row in list_datasets_for_slug(session, spec.slug)]
+            )
+            payload = DatasetCreate(
+                slug=spec.slug,
+                version=version,
+                display_name=spec.display_name,
+                format=spec.format,
+                root_uri=existing.root_uri,
+                split_default=spec.split_default,
+                num_classes=spec.num_classes,
+                notes=spec.notes,
+                created_by="seed",
+            )
             results.append(
-                _align_seed_id(
+                create_dataset(
                     session,
-                    existing,
-                    seed_dataset_id(spec.slug, spec.version),
+                    payload,
+                    base=root,
+                    dataset_id=seed_dataset_id(spec.slug, version),
                 )
             )
             continue
-        except DatasetNotFoundError:
-            pass
 
         payload = DatasetCreate(
             slug=spec.slug,

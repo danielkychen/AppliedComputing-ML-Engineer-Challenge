@@ -12,7 +12,6 @@ from pydantic import ValidationError
 
 from models.dataset_cli import main as dataset_cli_main
 from models.db.repositories.datasets import (
-    DatasetAlreadyExistsError,
     DatasetNotFoundError,
     create_dataset,
     get_dataset_by_id,
@@ -76,9 +75,11 @@ def test_create_dataset_rejects_duplicate(catalog_db: Path) -> None:
         num_classes=200,
     )
     with get_session() as session:
-        create_dataset(session, payload)
-        with pytest.raises(DatasetAlreadyExistsError):
-            create_dataset(session, payload)
+        first = create_dataset(session, payload)
+        second = create_dataset(session, payload)
+        assert first.id == second.id
+        assert first.content_hash
+        assert first.version == "1"
 
 
 def test_create_dataset_rejects_bad_format(catalog_db: Path) -> None:
@@ -154,8 +155,13 @@ def test_seed_default_datasets_idempotent(catalog_db: Path) -> None:
     with get_session() as session:
         first = seed_default_datasets(session, require_exists=False, base=catalog_db)
         second = seed_default_datasets(session, require_exists=False, base=catalog_db)
-    assert len(first) == 3
-    assert {r.slug for r in first} == {"cifar100", "tiny_imagenet", "coco_sample"}
+    assert len(first) == 4
+    assert {r.slug for r in first} == {
+        "cifar100",
+        "cifar100_test",
+        "tiny_imagenet",
+        "coco_sample",
+    }
     assert {r.id for r in first} == {r.id for r in second}
     assert all(Path(r.root_uri).is_absolute() for r in first)
     from models.db.seed import CIFAR100_DATASET_ID, COCO_SAMPLE_DATASET_ID
@@ -330,7 +336,7 @@ def test_dataset_cli_register_list_get(
 def test_dataset_cli_seed(catalog_db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert dataset_cli_main(["seed", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
-    assert len(rows) == 3
+    assert len(rows) == 4
 
 
 def test_dataset_cli_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -397,9 +403,11 @@ def test_api_conflict_and_not_found(api_client: TestClient, catalog_db: Path) ->
         "root_uri": str(root),
         "num_classes": 200,
     }
-    assert api_client.post("/datasets", json=payload).status_code == 201
-    conflict = api_client.post("/datasets", json=payload)
-    assert conflict.status_code == 409
+    first = api_client.post("/datasets", json=payload)
+    assert first.status_code == 201
+    replay = api_client.post("/datasets", json=payload)
+    assert replay.status_code == 201
+    assert replay.json()["id"] == first.json()["id"]
 
     missing = api_client.get("/datasets/by-slug/nope")
     assert missing.status_code == 404
@@ -426,7 +434,9 @@ def test_api_rejects_bad_format(api_client: TestClient, catalog_db: Path) -> Non
     assert resp.status_code == 422
 
 
-def test_api_rejects_whitespace_only_slug(api_client: TestClient, catalog_db: Path) -> None:
+def test_api_rejects_whitespace_only_slug(
+    api_client: TestClient, catalog_db: Path
+) -> None:
     resp = api_client.post(
         "/datasets",
         json={
@@ -443,7 +453,9 @@ def test_api_disabled_when_database_disabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = tmp_path / "database.yml"
-    cfg.write_text(yaml.safe_dump({"url": f"sqlite:///{tmp_path / 'x.db'}", "enabled": False}))
+    cfg.write_text(
+        yaml.safe_dump({"url": f"sqlite:///{tmp_path / 'x.db'}", "enabled": False})
+    )
     monkeypatch.setenv(ENV_LOAD_DOTENV, "false")
     monkeypatch.setenv(ENV_CONFIG_PATH, str(cfg))
     monkeypatch.setenv(ENV_DATABASE_ENABLED, "false")
