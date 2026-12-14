@@ -42,6 +42,7 @@ from models.db.repositories.predictions import (
 )
 from models.db.repositories.training_runs import (
     TrainingRunNotFoundError,
+    TrainingRunStateError,
     create_training_run,
     get_training_run,
     list_training_runs,
@@ -59,6 +60,7 @@ __all__ = [
     "ModelNotFoundError",
     "PredictionNotFoundError",
     "TrainingRunNotFoundError",
+    "TrainingRunStateError",
     "clear_alias",
     "create_dataset",
     "create_model_record",

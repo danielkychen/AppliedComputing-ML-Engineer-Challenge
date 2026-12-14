@@ -6,12 +6,13 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import Column, DateTime
+from sqlalchemy import CheckConstraint, Column, DateTime
 from sqlalchemy.types import JSON
 from sqlmodel import Field, SQLModel
 
 TRAINING_RUN_STATUSES = frozenset({"running", "succeeded", "failed"})
 TrainingRunStatus = Literal["running", "succeeded", "failed"]
+_STATUS_SQL_LIST = ", ".join(f"'{status}'" for status in sorted(TRAINING_RUN_STATUSES))
 
 
 def _utc_now() -> datetime:
@@ -22,6 +23,12 @@ class TrainingRun(SQLModel, table=True):
     """One train job and the files/datasets needed to explain it later."""
 
     __tablename__ = "training_runs"
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_STATUS_SQL_LIST})",
+            name="ck_training_runs_status",
+        ),
+    )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     status: str = Field(default="running", max_length=32, index=True)
@@ -36,6 +43,12 @@ class TrainingRun(SQLModel, table=True):
     config_hash: str = Field(min_length=64, max_length=64, index=True)
     train_dataset_id: uuid.UUID | None = Field(default=None, foreign_key="datasets.id")
     val_dataset_id: uuid.UUID | None = Field(default=None, foreign_key="datasets.id")
+    train_dataset_hash: str | None = Field(default=None, max_length=64)
+    val_dataset_hash: str | None = Field(default=None, max_length=64)
+    recipe_file_id: uuid.UUID | None = Field(default=None, foreign_key="files.id")
+    recipe_hash: str | None = Field(default=None, max_length=64)
+    data_yaml_file_id: uuid.UUID | None = Field(default=None, foreign_key="files.id")
+    data_yaml_hash: str | None = Field(default=None, max_length=64)
     git_sha: str | None = Field(default=None, max_length=64)
     git_dirty: bool = Field(default=False)
     reproducible: bool = Field(default=True)
@@ -72,6 +85,12 @@ class TrainingRunRead(SQLModel):
     config_hash: str
     train_dataset_id: uuid.UUID | None = None
     val_dataset_id: uuid.UUID | None = None
+    train_dataset_hash: str | None = None
+    val_dataset_hash: str | None = None
+    recipe_file_id: uuid.UUID | None = None
+    recipe_hash: str | None = None
+    data_yaml_file_id: uuid.UUID | None = None
+    data_yaml_hash: str | None = None
     git_sha: str | None = None
     git_dirty: bool
     reproducible: bool

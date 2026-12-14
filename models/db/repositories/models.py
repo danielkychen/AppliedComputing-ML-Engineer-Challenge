@@ -9,6 +9,7 @@ from pathlib import Path
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, col, select
 
+from models.db.repositories.files import get_file
 from models.db.tables.models import (
     MODEL_ALIASES,
     MODEL_STATUSES,
@@ -230,9 +231,20 @@ def set_artifact_file_id(
 
     Returns:
         Updated ``ModelRecord``.
+
+    Raises:
+        ModelNotFoundError: No row for ``model_id``.
+        CatalogFileNotFoundError: No file row for ``artifact_file_id``.
+        ValueError: The cataloged file is not ``kind=weights``.
     """
     row = get_model_by_id(session, model_id)
-    row.artifact_file_id = uuid.UUID(str(artifact_file_id))
+    file_row = get_file(session, artifact_file_id)
+    if file_row.kind != "weights":
+        raise ValueError(
+            "artifact_file_id must reference a weights file, "
+            f"got kind={file_row.kind!r}"
+        )
+    row.artifact_file_id = file_row.id
     row.updated_at = datetime.now(UTC)
     session.add(row)
     session.commit()

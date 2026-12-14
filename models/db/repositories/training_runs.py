@@ -17,6 +17,10 @@ class TrainingRunNotFoundError(LookupError):
     """Raised when a training-run id is missing."""
 
 
+class TrainingRunStateError(ValueError):
+    """Raised when a training run is no longer ``running``."""
+
+
 def _validate_status(status: str) -> str:
     value = status.strip()
     if value not in TRAINING_RUN_STATUSES:
@@ -25,6 +29,19 @@ def _validate_status(status: str) -> str:
             f"Expected one of: {sorted(TRAINING_RUN_STATUSES)}"
         )
     return value
+
+
+def _require_running(row: TrainingRun, *, action: str) -> None:
+    if row.status != "running":
+        raise TrainingRunStateError(
+            f"Cannot {action} training run {row.id}: status is {row.status!r}"
+        )
+
+
+def _optional_uuid(value: uuid.UUID | str | None) -> uuid.UUID | None:
+    if not value:
+        return None
+    return uuid.UUID(str(value))
 
 
 def create_training_run(
@@ -36,6 +53,12 @@ def create_training_run(
     resolved_config_file_id: uuid.UUID | str | None = None,
     train_dataset_id: uuid.UUID | str | None = None,
     val_dataset_id: uuid.UUID | str | None = None,
+    train_dataset_hash: str | None = None,
+    val_dataset_hash: str | None = None,
+    recipe_file_id: uuid.UUID | str | None = None,
+    recipe_hash: str | None = None,
+    data_yaml_file_id: uuid.UUID | str | None = None,
+    data_yaml_hash: str | None = None,
     git_sha: str | None = None,
     git_dirty: bool = False,
     reproducible: bool = True,
@@ -50,9 +73,15 @@ def create_training_run(
         resolved_config_file_id: Cataloged ``resolved_config.yml``.
         train_dataset_id: Train dataset UUID.
         val_dataset_id: Val dataset UUID, if any.
+        train_dataset_hash: Live hash of the train dataset bytes.
+        val_dataset_hash: Live hash of the val dataset bytes.
+        recipe_file_id: Cataloged transform recipe, if any.
+        recipe_hash: SHA-256 of the recipe bytes.
+        data_yaml_file_id: Cataloged YOLO ``data.yaml``, if any.
+        data_yaml_hash: SHA-256 of the YOLO data YAML bytes.
         git_sha: ``HEAD`` SHA when available.
         git_dirty: Whether the working tree was dirty.
-        reproducible: False when trained with ``--allow-dirty`` on a dirty tree.
+        reproducible: False when the tree was dirty or ``HEAD`` was missing.
 
     Returns:
         Persisted ``TrainingRun``.
@@ -68,10 +97,14 @@ def create_training_run(
         ),
         resolved_config=resolved_config,
         config_hash=config_hash,
-        train_dataset_id=(
-            uuid.UUID(str(train_dataset_id)) if train_dataset_id else None
-        ),
-        val_dataset_id=uuid.UUID(str(val_dataset_id)) if val_dataset_id else None,
+        train_dataset_id=_optional_uuid(train_dataset_id),
+        val_dataset_id=_optional_uuid(val_dataset_id),
+        train_dataset_hash=train_dataset_hash,
+        val_dataset_hash=val_dataset_hash,
+        recipe_file_id=_optional_uuid(recipe_file_id),
+        recipe_hash=recipe_hash,
+        data_yaml_file_id=_optional_uuid(data_yaml_file_id),
+        data_yaml_hash=data_yaml_hash,
         git_sha=git_sha,
         git_dirty=bool(git_dirty),
         reproducible=bool(reproducible),
@@ -158,8 +191,14 @@ def mark_training_run_succeeded(
 
     Returns:
         Updated ``TrainingRun``.
+
+    Raises:
+        TrainingRunStateError: The run is already ``succeeded`` or ``failed``.
     """
     row = get_training_run(session, run_id)
+    if row.status == "succeeded":
+        return row
+    _require_running(row, action="succeed")
     now = datetime.now(UTC)
     row.status = "succeeded"
     row.metrics_json = metrics
@@ -191,8 +230,12 @@ def mark_training_run_failed(
 
     Returns:
         Updated ``TrainingRun``.
+
+    Raises:
+        TrainingRunStateError: The run is already ``succeeded`` or ``failed``.
     """
     row = get_training_run(session, run_id)
+    _require_running(row, action="fail")
     now = datetime.now(UTC)
     row.status = "failed"
     row.error = (error or "training failed")[:_ERROR_LIMIT]

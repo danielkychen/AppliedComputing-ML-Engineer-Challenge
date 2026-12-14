@@ -16,7 +16,6 @@ from models.db.repositories.models import (
     find_model_for_checkpoint,
     get_model_by_id,
     set_alias,
-    set_artifact_file_id,
     update_mlflow_mirror,
 )
 from models.db.session import get_session
@@ -86,9 +85,6 @@ def register_trained_model(
                 stage=stage,
             ),
         )
-    if weights_file_id is not None and row.artifact_file_id is None:
-        with get_session() as session:
-            row = set_artifact_file_id(session, row.id, weights_file_id)
     return row
 
 
