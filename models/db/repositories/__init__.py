@@ -62,6 +62,7 @@ from models.db.repositories.models import (
 )
 from models.db.repositories.predictions import (
     PredictionNotFoundError,
+    find_idempotent_prediction,
     get_prediction_by_id,
     insert_prediction,
     insert_predictions,
@@ -123,6 +124,7 @@ __all__ = [
     "get_job_run",
     "get_training_run",
     "get_training_run_for_model",
+    "find_idempotent_prediction",
     "insert_prediction",
     "insert_predictions",
     "list_datasets",
