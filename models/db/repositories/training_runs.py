@@ -139,6 +139,43 @@ def get_training_run(session: Session, run_id: uuid.UUID | str) -> TrainingRun:
     return row
 
 
+def get_training_run_for_model(
+    session: Session,
+    model_id: uuid.UUID | str,
+    *,
+    require_succeeded: bool = True,
+) -> TrainingRun:
+    """Return the newest training run linked to a catalog model.
+
+    Args:
+        session: Open SQLModel session.
+        model_id: ``model_records`` UUID.
+        require_succeeded: When True (default), only ``succeeded`` runs match.
+
+    Returns:
+        Matching ``TrainingRun``.
+
+    Raises:
+        TrainingRunNotFoundError: No linked run (or no succeeded run).
+        ValueError: ``model_id`` is not a valid UUID.
+    """
+    model_uuid = uuid.UUID(str(model_id))
+    statement = select(TrainingRun).where(TrainingRun.model_id == model_uuid)
+    if require_succeeded:
+        statement = statement.where(TrainingRun.status == "succeeded")
+    statement = statement.order_by(
+        col(TrainingRun.finished_at).desc(),
+        col(TrainingRun.created_at).desc(),
+    )
+    row = session.exec(statement).first()
+    if row is None:
+        status_txt = "succeeded " if require_succeeded else ""
+        raise TrainingRunNotFoundError(
+            f"No {status_txt}training run found for model_id={model_uuid}"
+        )
+    return row
+
+
 def list_training_runs(
     session: Session,
     *,

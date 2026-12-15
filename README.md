@@ -49,6 +49,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 │   ├── run_cli.py       # Training-run catalog CLI (list / get)
 │   ├── job_cli.py       # Later-job catalog CLI (list / get)
 │   ├── train.py         # Training CLI
+│   ├── load_model.py    # Hash-checked catalog load + eval transform
 │   ├── optimize.py      # Optimize / export CLI
 │   ├── validate.py      # Validate / release-gate CLI
 │   ├── ab_test.py       # Offline A/B test CLI
@@ -142,8 +143,9 @@ Wave 1 hardens train and later-job lineage without rewriting the stack:
 | 7 | Passing `evaluations` row required before `production_ready` |
 | 8 | CI for lint, shipped configs, golden transforms, and train smoke (`.github/workflows/ci.yml`) |
 | 9 | Alembic migrations — `make db-init` runs `upgrade head`; SQLModel stays the schema source |
+| 10 | `load_model` — verify `artifact_file_id`, rebuild from `training_run.resolved_config`, attach eval transform |
 
-`make db-init` runs Alembic to `head` (baseline revision `0001_wave1_catalog`). Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 continues with `load_model`, reproduce, model cards, inference API, and detection A/B.
+`make db-init` runs Alembic to `head` (baseline revision `0001_wave1_catalog`). Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 continues with reproduce, model cards, inference API, and detection A/B.
 
 ## Training
 
@@ -377,6 +379,19 @@ After `make train`, a `model_records` row is inserted with an absolute `artifact
 make model-list
 uv run python -m models.model_cli promote --id <uuid> --alias production_ready
 curl -s http://127.0.0.1:8000/models | jq .
+```
+
+### Load a catalog model
+
+`load_model` rebuilds the architecture from the linked `training_run.resolved_config`, verifies `artifact_file_id` SHA-256, and attaches the versioned val transform used at train/eval time. Mutated weights fail to load.
+
+```python
+from models import load_model
+
+loaded = load_model(name="efficientnet_b0_tiny_imagenet", alias="production_ready")
+# or: load_model("<model_uuid>")
+tensor = loaded.preprocess(pil_image)  # classifiers
+logits = loaded.module(tensor.unsqueeze(0))
 ```
 
 ### Predictions (inference logs)
