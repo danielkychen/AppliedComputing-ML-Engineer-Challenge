@@ -26,6 +26,7 @@ tests: ## Run the pytest suite with coverage
 ci: ## Targeted CI suite: contracts, shipped configs, transform golden, train smoke
 	uv run pytest \
 		tests/models/test_alembic_migrations.py \
+		tests/models/test_load_model.py \
 		tests/models/test_train_config.py \
 		tests/models/test_job_contracts.py \
 		tests/models/test_shipped_configs.py \
