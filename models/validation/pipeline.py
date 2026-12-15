@@ -423,6 +423,30 @@ def _run_validate_body(
     )
     summary["mlflow_run_id"] = tracking.run_id
 
+    from models.db.catalog_models import record_validate_evaluation
+
+    evaluation_id = record_validate_evaluation(
+        model_id=getattr(resolved, "model_id", None),
+        dataset_id=dataset.dataset_id,
+        passed=validation_passed,
+        metrics={
+            "validation_passed": int(validation_passed),
+            "metrics": summary.get("metrics"),
+            "drops": drops,
+            "runtime": runtime,
+            "gates": summary.get("gates"),
+        },
+        report_paths=list(report_paths.values()),
+        job_run_id=str(handle.run.id) if handle.run is not None else None,
+        mlflow_run_id=tracking.run_id,
+        name=resolved.registered_name,
+        artifact_uri=weights_path,
+        mlflow_model_uri=resolved.model_uri,
+        registry_version=resolved.version,
+    )
+    if evaluation_id:
+        summary["evaluation_id"] = evaluation_id
+
     if validation_passed and config.promote_production_ready:
         model_id = getattr(resolved, "model_id", None)
         if not (model_id or (resolved.registered_name and resolved.version)):

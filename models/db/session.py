@@ -159,6 +159,7 @@ def init_db(
     """
     # Register ORM immutability listeners, then import tables for metadata.
     import models.db.repositories.datasets  # noqa: F401
+    import models.db.repositories.evaluations  # noqa: F401
     import models.db.repositories.files  # noqa: F401
     import models.db.tables  # noqa: F401
 

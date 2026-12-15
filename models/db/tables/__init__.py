@@ -6,6 +6,11 @@ from models.db.tables.datasets import (
     DatasetCreate,
     DatasetRead,
 )
+from models.db.tables.evaluations import (
+    EVALUATION_STAGES,
+    Evaluation,
+    EvaluationRead,
+)
 from models.db.tables.files import FILE_KINDS, CatalogFile, CatalogFileRead
 from models.db.tables.job_runs import (
     JOB_RUN_STAGES,
@@ -42,6 +47,9 @@ __all__ = [
     "Dataset",
     "DatasetCreate",
     "DatasetRead",
+    "EVALUATION_STAGES",
+    "Evaluation",
+    "EvaluationRead",
     "FILE_KINDS",
     "JOB_RUN_STAGES",
     "JOB_RUN_STATUSES",

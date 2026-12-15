@@ -115,6 +115,23 @@ def publish_smoke_recipe(
     )
 
 
+def record_passing_evaluation(model_id: str, dataset_id: str | None = None) -> str:
+    """Insert a passing evaluation so promotion gates can succeed in tests."""
+    from models.db.repositories.evaluations import create_evaluation
+    from models.db.session import get_session
+
+    with get_session() as session:
+        row = create_evaluation(
+            session,
+            model_id=model_id,
+            dataset_id=dataset_id,
+            passed=True,
+            metrics={"validation_passed": 1},
+            stage="validate",
+        )
+        return str(row.id)
+
+
 def register_folder_dataset(root: Path, slug: str, *, num_classes: int = 2) -> str:
     """Register an image-folder catalog row and return its ``dataset_id``."""
     return register_catalog_dataset(
