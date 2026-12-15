@@ -33,7 +33,9 @@ def test_load_resnet_sample_config(seeded_catalog: dict[str, str]):
     assert config.data.val_dataset.split == "test"
     assert config.data.val_dataset.dataset_id == str(CIFAR100_TEST_DATASET_ID)
     assert config.model.freeze.backbone is True
-    assert config.data.transforms.recipe == "cifar100_classify"
+    assert config.data.transforms.name == "cifar100_classify"
+    assert config.data.transforms.version == "1"
+    assert Path(config.data.transforms.recipe).name == "cifar100_classify.yml"
     assert not config.is_yolo
     assert seeded_catalog["cifar100"] == str(CIFAR100_DATASET_ID)
 
@@ -162,7 +164,7 @@ def test_conflicting_freeze_options_rejected(catalog_db: Path, tmp_path: Path):
                 "data": {
                     "train_dataset": {"dataset_id": dataset_id, "split": "train"},
                     "val_dataset": {"dataset_id": dataset_id, "split": "test"},
-                    "transforms": {"recipe": "cifar100_classify"},
+                    "transforms": {"name": "cifar100_classify", "version": "1"},
                 },
             }
         )
