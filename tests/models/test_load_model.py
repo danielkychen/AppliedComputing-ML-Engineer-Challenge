@@ -18,13 +18,25 @@ from models.db.repositories.training_runs import (
     mark_training_run_succeeded,
 )
 from models.db.session import get_session
-from models.load_model import LoadedModel, load_model
+from models.loading import LoadedModel, load_model
 from models.validation.classify_eval import load_classifier_from_checkpoint
 from tests.models.conftest import (
     SMOKE_RECIPE_NAME,
     SMOKE_RECIPE_VERSION,
     publish_smoke_recipe,
 )
+
+
+def test_models_package_lazy_exports_load_model() -> None:
+    """``from models import load_model`` must resolve the callable, not recurse."""
+    import models as models_pkg
+
+    assert callable(models_pkg.load_model)
+    assert models_pkg.LoadedModel is LoadedModel
+    from models import load_model as package_load_model
+
+    assert package_load_model is models_pkg.load_model
+    assert callable(package_load_model)
 
 
 def _write_tiny_checkpoint(path: Path, *, num_classes: int = 2) -> ResNetModel:

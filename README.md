@@ -49,7 +49,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 │   ├── run_cli.py       # Training-run catalog CLI (list / get)
 │   ├── job_cli.py       # Later-job catalog CLI (list / get)
 │   ├── train.py         # Training CLI
-│   ├── load_model.py    # Hash-checked catalog load + eval transform
+│   ├── loading.py       # Hash-checked catalog load + eval transform
 │   ├── optimize.py      # Optimize / export CLI
 │   ├── validate.py      # Validate / release-gate CLI
 │   ├── ab_test.py       # Offline A/B test CLI
