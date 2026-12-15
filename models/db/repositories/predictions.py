@@ -88,6 +88,34 @@ def _denormalize_from_model(
     return model_name, artifact_uri, model_uri
 
 
+def find_idempotent_prediction(
+    session: Session,
+    *,
+    model_id: uuid.UUID | str,
+    request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> Prediction | None:
+    """Return an existing row for ``idempotency_key`` or ``(request_id, model_id)``.
+
+    Returns ``None`` when neither key is set or no match exists.
+    """
+    if isinstance(model_id, str):
+        model_id = uuid.UUID(model_id)
+    key = (idempotency_key or "").strip() or None
+    req = (request_id or "").strip() or None
+    if not key and not req:
+        return None
+    return _find_idempotent(
+        session,
+        PredictionCreate(
+            model_id=model_id,
+            request_id=req,
+            idempotency_key=key,
+            prediction={},
+        ),
+    )
+
+
 def insert_prediction(
     session: Session,
     payload: PredictionCreate,
