@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 import yaml
 
@@ -800,6 +801,8 @@ def test_ab_detect_config_and_pipeline_mocked(tmp_path: Path, catalog_db: Path):
         "precision": 0.5,
         "recall": 0.5,
     }
+    # Identical per-image scores → paired bootstrap p-value is 1.0 (no win).
+    tie_scores = np.array([0.2, 0.3, 0.25, 0.35])
     with (
         patch(
             "models.validation.ab_pipeline.resolve_optimize_checkpoint",
@@ -810,6 +813,10 @@ def test_ab_detect_config_and_pipeline_mocked(tmp_path: Path, catalog_db: Path):
             return_value=metrics,
         ),
         patch(
+            "models.validation.ab_pipeline.collect_per_image_ap50",
+            return_value=tie_scores,
+        ),
+        patch(
             "models.validation.ab_pipeline.log_ab_test_run",
             return_value=SimpleNamespace(run_id="ab1"),
         ),
@@ -817,8 +824,9 @@ def test_ab_detect_config_and_pipeline_mocked(tmp_path: Path, catalog_db: Path):
         summary = run_ab_test(config)
 
     assert summary["mlflow_run_id"] == "ab1"
-    assert summary["challenger_wins"] is False  # scalar pvalue placeholder
+    assert summary["challenger_wins"] is False
     assert summary["pvalue_primary"] == 1.0
+    assert summary["per_image_ap50"]["method"] == "paired_bootstrap_per_image_ap50"
 
 
 def test_ab_promotes_with_model_id_only(

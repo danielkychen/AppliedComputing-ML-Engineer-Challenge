@@ -1,0 +1,35 @@
+# Offline A/B: catalog production_ready (baseline) vs challenger (candidate).
+# Assign challenger first: uv run python -m models.model_cli promote --id <uuid> --alias challenger
+# Significance: paired bootstrap of per-image AP@0.5 on the fixed YOLO val split.
+# Promote requires challenger wins (gates + map50_95 improvement + p < alpha)
+# and a passing evaluations row (same gate as validate).
+experiment:
+  name: yolov8n_ab
+  output_dir: models/artifacts/yolov8n_detection/ab_test
+  device: auto
+
+model:
+  architecture: yolo
+  variant: yolov8n
+  mlflow_model_name: yolov8n_detection
+
+baseline:
+  mlflow_model_alias: production_ready
+
+candidate:
+  mlflow_model_alias: challenger
+
+eval:
+  dataset:
+    dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144  # coco_sample@1
+    split: val
+  image_size: 640
+  batch_size: 8
+  num_workers: 2
+
+gates:
+  min_map50_95: 0.05
+
+alpha: 0.05
+bootstrap_resamples: 500
+promote: false

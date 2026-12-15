@@ -153,8 +153,9 @@ Wave 1 hardens train and later-job lineage without rewriting the stack:
 | 11 | `reproduce` — retrain from a `training_run`, compare CPU metrics, link `source_run_id` |
 | 12 | Model cards — catalog cards under `outputs/model_cards/`; starters in `docs/`; CLI `model_cli card` |
 | 13 | Thin inference API — `POST /classify` and `POST /detect` via `load_model` + prediction logging |
+| 14 | Detection A/B — paired bootstrap of per-image AP@0.5; promote needs significance + evaluation |
 
-`make db-init` runs Alembic to `head`. Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 finishes with detection A/B significance.
+`make db-init` runs Alembic to `head`. Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR.
 
 ## Training
 
@@ -306,9 +307,10 @@ Compare two registry checkpoints on the same locked eval set:
 
 ```bash
 make ab_test CONFIG=configs/ab_test/efficientnet_b0_tiny_imagenet.yml
+make ab_test CONFIG=configs/ab_test/yolov8n.yml
 ```
 
-Baseline defaults to catalog `production_ready`, candidate to `challenger` (set the challenger pin first via `model_cli promote --alias challenger` or the API). Classification uses McNemar on per-example top-1 correctness plus a bootstrap CI for macro-F1. The challenger wins only if quality gates pass, the primary metric improves, and `pvalue < alpha`. Set `promote: true` to move Postgres `production_ready` to the challenger (and clear `challenger`) when that rule passes. A/B promote uses the same passing-evaluation check as validate, so the challenger must already have a passing evaluation row.
+Baseline defaults to catalog `production_ready`, candidate to `challenger` (set the challenger pin first via `model_cli promote --alias challenger` or the API). Classification uses McNemar on per-example top-1 correctness plus a bootstrap CI for macro-F1. Detection uses Ultralytics global `map50_95` for gates/improvement and a **paired bootstrap** of per-image AP@0.5 on the fixed YOLO val split for significance (Ultralytics `val` only exposes unpaired dataset-level mAP). The challenger wins only if quality gates pass, the primary metric improves, and `pvalue < alpha`. Set `promote: true` to move Postgres `production_ready` to the challenger (and clear `challenger`) when that rule passes. A/B promote uses the same passing-evaluation check as validate, so the challenger must already have a passing evaluation row.
 
 ### Drift detection
 
