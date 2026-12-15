@@ -25,6 +25,7 @@ tests: ## Run the pytest suite with coverage
 
 ci: ## Targeted CI suite: contracts, shipped configs, transform golden, train smoke
 	uv run pytest \
+		tests/models/test_alembic_migrations.py \
 		tests/models/test_train_config.py \
 		tests/models/test_job_contracts.py \
 		tests/models/test_shipped_configs.py \
@@ -66,7 +67,7 @@ db-up: ## Start local Postgres (docker compose) and wait until healthy
 db-down: ## Stop local Postgres
 	docker compose stop postgres
 
-db-init: ## Create catalog tables (requires DATABASE_URL / configs/database.yml)
+db-init: ## Apply Alembic migrations to head (requires DATABASE_URL / configs/database.yml)
 	uv run python -m models.db
 
 dataset-seed: ## Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults

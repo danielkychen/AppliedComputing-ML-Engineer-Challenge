@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "albumentations>=2.0.8",
+    "alembic>=1.20.1",
     "fastapi>=0.115",
     "mlflow>=3.18.0",
     "onnx>=1.23.2",
@@ -56,6 +57,7 @@ line-length = 88
 target-version = "py312"
 exclude = [
     ".venv",
+    "alembic/versions",
     "datasets",
     "data",
     "models/artifacts",
@@ -71,6 +73,10 @@ select = [
     "B",   # flake8-bugbear
     "D",   # pydocstyle (docstrings)
 ]
+
+[tool.ruff.lint.isort]
+# Repo has an ``alembic/`` script package; keep the PyPI alembic import third-party.
+known-third-party = ["alembic"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

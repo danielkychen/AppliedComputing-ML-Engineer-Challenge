@@ -11,7 +11,6 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool, StaticPool
 from sqlmodel import Session, create_engine
 
-from models.db.base import metadata
 from models.db.settings import DatabaseSettings, load_database_settings
 
 _engine: Engine | None = None
@@ -148,26 +147,25 @@ def init_db(
     *,
     engine: Engine | None = None,
 ) -> Engine:
-    """Create all registered SQLModel tables and return the engine.
+    """Apply Alembic migrations to ``head`` and return the engine.
 
     Args:
         settings: Optional settings when creating a new engine.
         engine: Explicit engine; defaults to ``get_engine(settings)``.
 
     Returns:
-        Engine used for ``create_all``.
+        Engine used for the migration run.
     """
-    # Register ORM immutability listeners, then import tables for metadata.
+    # Register ORM immutability listeners before migrations touch metadata.
     import models.db.repositories.datasets  # noqa: F401
     import models.db.repositories.evaluations  # noqa: F401
     import models.db.repositories.files  # noqa: F401
     import models.db.tables  # noqa: F401
 
     eng = engine if engine is not None else get_engine(settings)
-    metadata.create_all(eng)
-    from models.db.migrations import apply_catalog_migrations
+    from models.db.migrate import upgrade_head
 
-    apply_catalog_migrations(eng)
+    upgrade_head(settings, engine=eng)
     return eng
 
 
