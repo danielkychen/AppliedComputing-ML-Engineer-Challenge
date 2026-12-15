@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +111,55 @@ def evaluate_onnx_detector(
     return evaluate_detector(config, onnx_path)
 
 
+def _image_to_label_path(image_path: Path) -> Path:
+    """Map an image path to its YOLO label path (Ultralytics ``img2label``).
+
+    Replaces the final ``/images/`` segment with ``/labels/`` and swaps the
+    suffix to ``.txt``. If ``images`` is absent, places ``<stem>.txt`` beside
+    the image (same fallback Ultralytics uses).
+    """
+    text = str(image_path)
+    needle = f"{os.sep}images{os.sep}"
+    repl = f"{os.sep}labels{os.sep}"
+    if needle in text:
+        label_text = repl.join(text.rsplit(needle, 1))
+    else:
+        label_text = text
+    return Path(label_text).with_suffix(".txt")
+
+
+def _resolve_yolo_image_paths(val_path: Path, *, root: Path) -> list[Path]:
+    """Resolve ``data.yaml`` val/train entry to a sorted list of image paths."""
+    if val_path.is_dir():
+        return sorted(
+            p
+            for p in val_path.rglob("*")
+            if p.is_file() and p.suffix.lower() in _IMAGE_SUFFIXES
+        )
+    if not val_path.is_file():
+        raise ValueError(f"YOLO val path does not exist: {val_path}")
+    suffix = val_path.suffix.lower()
+    if suffix in _IMAGE_SUFFIXES:
+        return [val_path]
+    if suffix == ".txt":
+        paths: list[Path] = []
+        for line in val_path.read_text().splitlines():
+            entry = line.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            img = Path(entry).expanduser()
+            if not img.is_absolute():
+                img = (root / img).resolve()
+            else:
+                img = img.resolve()
+            if img.is_file() and img.suffix.lower() in _IMAGE_SUFFIXES:
+                paths.append(img)
+        return sorted(paths)
+    raise ValueError(
+        f"YOLO val entry must be an image dir, image file, or .txt list: {val_path}"
+    )
+
+
 def list_yolo_val_pairs(
     data_yaml: str | Path,
     *,
@@ -117,8 +167,8 @@ def list_yolo_val_pairs(
 ) -> list[tuple[Path, Path]]:
     """Return sorted ``(image, label)`` pairs for the YOLO val split.
 
-    Labels follow the Ultralytics convention: ``labels/<stem>.txt`` beside
-    ``images/`` (or the path declared in ``data.yaml``).
+    Labels follow the Ultralytics convention: replace ``/images/`` with
+    ``/labels/`` (so ``images/val/a.jpg`` → ``labels/val/a.txt``).
     """
     yaml_path = Path(data_yaml).resolve()
     raw = yaml.safe_load(yaml_path.read_text())
@@ -132,25 +182,11 @@ def list_yolo_val_pairs(
     val_rel = raw.get("val") or raw.get("train")
     if not val_rel:
         raise ValueError(f"YOLO data YAML missing val/train: {yaml_path}")
-    images_dir = Path(str(val_rel))
-    if not images_dir.is_absolute():
-        images_dir = (root / images_dir).resolve()
-    if images_dir.is_file():
-        image_paths = [images_dir]
-        images_dir = images_dir.parent
-    else:
-        image_paths = sorted(
-            p
-            for p in images_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in _IMAGE_SUFFIXES
-        )
-    # labels/ is sibling of images/ under the dataset root.
-    labels_root = images_dir.parent / "labels"
-    pairs: list[tuple[Path, Path]] = []
-    for image_path in image_paths:
-        rel = image_path.relative_to(images_dir)
-        label_path = labels_root / rel.with_suffix(".txt")
-        pairs.append((image_path, label_path))
+    val_path = Path(str(val_rel))
+    if not val_path.is_absolute():
+        val_path = (root / val_path).resolve()
+    image_paths = _resolve_yolo_image_paths(val_path, root=root)
+    pairs = [(image_path, _image_to_label_path(image_path)) for image_path in image_paths]
     pairs.sort(key=lambda item: str(item[0]))
     if max_images is not None:
         pairs = pairs[: max(0, int(max_images))]
@@ -237,7 +273,11 @@ def per_image_ap50(
     *,
     iou_threshold: float = 0.5,
 ) -> float:
-    """Mean AP@IoU for classes present in the image GT (0 when GT empty + FP)."""
+    """Mean AP@IoU over classes in GT or predictions (0 when GT empty + FP).
+
+    Pred-only classes (wrong-class FPs) contribute AP=0 so they are not ignored
+    when the image also has other GT classes.
+    """
     pred_boxes = np.asarray(pred_boxes, dtype=np.float32).reshape(-1, 4)
     pred_scores = np.asarray(pred_scores, dtype=np.float32).reshape(-1)
     pred_classes = np.asarray(pred_classes, dtype=np.int64).reshape(-1)
@@ -249,11 +289,16 @@ def per_image_ap50(
     if gt_boxes.shape[0] == 0:
         return 0.0
 
+    class_ids = sorted(set(gt_classes.tolist()) | set(pred_classes.tolist()))
     aps: list[float] = []
-    for cls_id in sorted(set(gt_classes.tolist())):
+    for cls_id in class_ids:
         gt_mask = gt_classes == cls_id
         gt_cls_boxes = gt_boxes[gt_mask]
         pred_mask = pred_classes == cls_id
+        if gt_cls_boxes.shape[0] == 0:
+            # Predictions for a class with no GT are pure FPs.
+            aps.append(0.0)
+            continue
         if not np.any(pred_mask):
             aps.append(0.0)
             continue
@@ -264,9 +309,6 @@ def per_image_ap50(
         tp = np.zeros(boxes.shape[0], dtype=np.float64)
         fp = np.zeros(boxes.shape[0], dtype=np.float64)
         for i in range(boxes.shape[0]):
-            if gt_cls_boxes.shape[0] == 0:
-                fp[i] = 1.0
-                continue
             j = int(np.argmax(ious[i]))
             if ious[i, j] >= iou_threshold and not matched[j]:
                 matched[j] = True

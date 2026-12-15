@@ -152,3 +152,49 @@ def test_per_image_ap50_perfect_and_miss():
         == 0.0
     )
     assert box_iou_xyxy(gt, pred)[0, 0] > 0.99
+
+
+def test_per_image_ap50_penalizes_wrong_class_fps():
+    """Correct class-0 hit must not ignore wrong-class FPs when GT is present."""
+    gt = np.array([[0.0, 0.0, 10.0, 10.0]], dtype=np.float32)
+    gt_cls = np.array([0], dtype=np.int64)
+    pred = np.array(
+        [
+            [0.0, 0.0, 10.0, 10.0],
+            [1.0, 1.0, 4.0, 4.0],
+            [5.0, 5.0, 9.0, 9.0],
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([0.99, 0.9, 0.8], dtype=np.float32)
+    classes = np.array([0, 1, 1], dtype=np.int64)
+    # Mean of AP(class0)=1 and AP(class1)=0.
+    assert per_image_ap50(pred, scores, classes, gt, gt_cls) == 0.5
+
+
+def test_list_yolo_val_pairs_nested_and_txt_list(tmp_path):
+    from models.validation.detect_eval import list_yolo_val_pairs
+    from PIL import Image
+
+    root = tmp_path / "ds"
+    for split in ("train", "val"):
+        (root / "images" / split).mkdir(parents=True)
+        (root / "labels" / split).mkdir(parents=True)
+    img = root / "images" / "val" / "a.jpg"
+    Image.new("RGB", (8, 8), color=(1, 2, 3)).save(img)
+    (root / "labels" / "val" / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+
+    nested_yaml = root / "data_nested.yaml"
+    nested_yaml.write_text("path: .\ntrain: images/train\nval: images/val\nnames: {0: a}\n")
+    pairs = list_yolo_val_pairs(nested_yaml)
+    assert len(pairs) == 1
+    assert pairs[0][0] == img.resolve()
+    assert pairs[0][1] == (root / "labels" / "val" / "a.txt").resolve()
+
+    list_txt = root / "val_list.txt"
+    list_txt.write_text(f"{img}\n")
+    list_yaml = root / "data_list.yaml"
+    list_yaml.write_text(f"path: .\ntrain: images/train\nval: {list_txt.name}\nnames: {{0: a}}\n")
+    list_pairs = list_yolo_val_pairs(list_yaml)
+    assert len(list_pairs) == 1
+    assert list_pairs[0][1] == (root / "labels" / "val" / "a.txt").resolve()
