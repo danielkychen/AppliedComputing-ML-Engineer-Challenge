@@ -1,9 +1,9 @@
 """Dialect helpers for CHECKs, indexes, and immutability triggers.
 
-The Alembic baseline revision creates SQLModel tables, then calls
-``apply_catalog_migrations`` so Postgres/SQLite get the same guards that
-``create_all`` alone cannot express. Privileged hatches (for example
-dataset seed rewrites) also re-install triggers through this module.
+The Alembic baseline revision ships a frozen wave 1 schema. This module
+backfills CHECKs/indexes/triggers on older catalogs and re-installs
+immutability guards after privileged hatches (for example dataset seed
+rewrites). New schema changes still need a dedicated Alembic revision.
 """
 
 from __future__ import annotations
@@ -27,8 +27,9 @@ class _ConnectionEngineFacade:
     """Expose a live ``Connection`` with an ``Engine.begin()``-compatible API.
 
     Alembic upgrades pass the migration connection; opening a second
-    ``engine.begin()`` would miss uncommitted ``create_all`` tables (SQLite)
-    or race the outer transaction. Helpers keep using ``with engine.begin()``.
+    ``engine.begin()`` would miss uncommitted tables on that connection
+    (SQLite) or race the outer transaction. Helpers keep using
+    ``with engine.begin()``.
     """
 
     def __init__(self, connection: Connection) -> None:
@@ -70,10 +71,10 @@ def _inspect_bind(bind: Engine | Connection | _ConnectionEngineFacade):
 def apply_catalog_migrations(bind: Engine | Connection) -> None:
     """Apply known index/constraint upgrades on an existing catalog.
 
-    SQLModel ``metadata.create_all`` adds missing tables but does not rewrite
-    indexes on tables that already exist. This keeps prediction idempotency
-    scoped to ``(model_id, idempotency_key)``, adds file-row CHECKs, and
-    installs immutability triggers.
+    Idempotent backfill for catalogs created before the frozen Alembic
+    baseline (or after a privileged hatch drops triggers). Keeps prediction
+    idempotency scoped to ``(model_id, idempotency_key)``, ensures file-row
+    CHECKs, and (re)installs immutability triggers.
     """
     engine = _migration_engine(bind)
     inspector = _inspect_bind(engine)

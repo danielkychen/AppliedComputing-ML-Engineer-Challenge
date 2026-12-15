@@ -10,7 +10,7 @@ from sqlalchemy import engine_from_config, pool
 from models.db.base import metadata
 from models.db.settings import load_database_settings
 
-# Register every catalog table on ``metadata`` before autogenerate / create_all.
+# Register every catalog table on ``metadata`` before autogenerate.
 import models.db.repositories.datasets  # noqa: F401
 import models.db.repositories.evaluations  # noqa: F401
 import models.db.repositories.files  # noqa: F401
