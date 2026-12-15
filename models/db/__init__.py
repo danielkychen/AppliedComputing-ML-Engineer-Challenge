@@ -1,5 +1,6 @@
 """Operational catalog database (SQLModel + Postgres)."""
 
+from models.db.migrate import current_head_revision, upgrade_head
 from models.db.session import (
     create_db_engine,
     get_engine,
@@ -50,6 +51,7 @@ __all__ = [
     "TrainingRun",
     "TrainingRunRead",
     "create_db_engine",
+    "current_head_revision",
     "get_engine",
     "get_session",
     "init_db",
@@ -57,4 +59,5 @@ __all__ = [
     "normalize_uri",
     "ping_db",
     "reset_engine",
+    "upgrade_head",
 ]

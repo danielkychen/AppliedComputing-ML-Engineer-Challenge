@@ -54,6 +54,15 @@ class CatalogFile(SQLModel, table=True):
             "length(sha256) = 64 AND sha256 = lower(sha256)",
             name="ck_files_sha256",
         ),
+        # Hex alphabet is dialect-specific (GLOB vs POSIX regex).
+        CheckConstraint(
+            "sha256 NOT GLOB '*[^0-9a-f]*'",
+            name="ck_files_sha256_hex",
+        ).ddl_if(dialect="sqlite"),
+        CheckConstraint(
+            r"sha256 ~ '^[0-9a-f]{64}$'",
+            name="ck_files_sha256_hex",
+        ).ddl_if(dialect="postgresql"),
         CheckConstraint("size_bytes >= 0", name="ck_files_size_bytes"),
     )
 

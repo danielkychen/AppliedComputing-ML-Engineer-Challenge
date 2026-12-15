@@ -1,4 +1,4 @@
-"""CLI: ``python -m models.db`` initializes catalog tables."""
+"""CLI: ``python -m models.db`` applies Alembic migrations to head."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import sys
 
 from sqlalchemy.engine import make_url
 
+from models.db.migrate import current_head_revision
 from models.db.session import init_db, reset_engine
 from models.db.settings import load_database_settings
 
@@ -17,9 +18,12 @@ def _safe_url(url: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse args and run ``init_db``."""
+    """Parse args and run ``alembic upgrade head`` via ``init_db``."""
     parser = argparse.ArgumentParser(
-        description="Initialize the operational catalog database schema.",
+        description=(
+            "Apply Alembic migrations for the operational catalog "
+            "(equivalent to ``alembic upgrade head``)."
+        ),
     )
     parser.add_argument(
         "--config",
@@ -35,7 +39,8 @@ def main(argv: list[str] | None = None) -> int:
 
     reset_engine()
     init_db(settings)
-    print(f"Initialized catalog schema at {_safe_url(settings.url)}")
+    head = current_head_revision()
+    print(f"Migrated catalog schema to {head} at {_safe_url(settings.url)}")
     return 0
 
 

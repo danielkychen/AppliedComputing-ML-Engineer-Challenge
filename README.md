@@ -64,6 +64,8 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 ├── configs/transforms/  # Albumentations train/val recipes
 ├── configs/mlflow.yml   # Local MLflow tracking + artifact store defaults
 ├── configs/database.yml # Operational catalog (Postgres) defaults
+├── alembic/             # Alembic env + catalog schema revisions
+├── alembic.ini          # Alembic config (URL from DATABASE_URL / database.yml)
 ├── benchmarks/          # Aggregated comparison reports (make benchmarks)
 ├── tests/               # Test suite
 ├── scripts/             # Utility scripts (download, setup, docker helpers)
@@ -84,7 +86,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make download_all_datasets` | Create `datasets/` if needed and download all datasets |
 | `make db-up` | Start local Postgres via Docker Compose |
 | `make db-down` | Stop local Postgres |
-| `make db-init` | Create catalog tables (`python -m models.db`); re-run after schema adds |
+| `make db-init` | Apply Alembic migrations to head (`python -m models.db` / `alembic upgrade head`) |
 | `make dataset-seed` | Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults |
 | `make dataset-list` | List registered datasets |
 | `make model-list` | List registered model records |
@@ -139,8 +141,9 @@ Wave 1 hardens train and later-job lineage without rewriting the stack:
 | 6 | Same `dataset_id` / strict YAML / file hashes on optimize, validate, A/B, drift, regression |
 | 7 | Passing `evaluations` row required before `production_ready` |
 | 8 | CI for lint, shipped configs, golden transforms, and train smoke (`.github/workflows/ci.yml`) |
+| 9 | Alembic migrations — `make db-init` runs `upgrade head`; SQLModel stays the schema source |
 
-Re-run `make db-init` after pulling schema changes from this wave. Wave 2 (Alembic, `load_model`, reproduce, model cards, inference API, detection A/B) starts after wave 1.
+`make db-init` runs Alembic to `head` (baseline revision `0001_wave1_catalog`). Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 continues with `load_model`, reproduce, model cards, inference API, and detection A/B.
 
 ## Training
 
@@ -320,10 +323,14 @@ Baseline quality comes from the latest passing validate; the candidate is re-sco
 
 Postgres is the source of truth for datasets, model records, and predictions (catalog metadata and pointers only — not weight bytes). Defaults live in [`configs/database.yml`](configs/database.yml); override with `DATABASE_URL` / `DATABASE_ENABLED` (see [`.env.example`](.env.example)). A repo-root `.env` is loaded for unset keys so Compose and `make db-init` share credentials.
 
+### Schema migrations (Alembic)
+
+SQLModel table classes remain the schema source. `make db-init` / `python -m models.db` run `alembic upgrade head` (see `alembic/versions/`). Do **not** hand-edit live Postgres tables. After this PR, every catalog schema change needs a new Alembic revision (`uv run alembic revision -m "..."` / `--autogenerate` when appropriate, then review). A fresh database reaches the current schema via migrations; a second `upgrade head` is a no-op.
+
 ```bash
 cp .env.example .env   # optional local overrides
 make db-up             # docker compose up -d --wait postgres
-make db-init           # create catalog tables (re-run after pulling new schema)
+make db-init           # alembic upgrade head (re-run after pulling new revisions)
 make dataset-seed      # register CIFAR-100, Tiny-ImageNet, and COCO sample defaults
 make dataset-list
 make api-up            # Compose API + Postgres → http://127.0.0.1:8000

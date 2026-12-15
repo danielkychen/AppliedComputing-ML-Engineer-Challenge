@@ -1,9 +1,14 @@
-"""Additive catalog migrations that ``create_all`` cannot apply."""
+"""Dialect helpers for CHECKs, indexes, and immutability triggers.
+
+The Alembic baseline revision ships a frozen wave 1 schema. This module
+backfills CHECKs/indexes/triggers on older catalogs and re-installs
+immutability guards after privileged hatches (for example dataset seed
+rewrites). New schema changes still need a dedicated Alembic revision.
+"""
 
 from __future__ import annotations
 
-from sqlalchemy import inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy import Connection, Engine, inspect, text
 
 from models.db.tables.files import FILE_KINDS
 
@@ -18,15 +23,61 @@ _FILE_CHECK_NAMES = (
 )
 
 
-def apply_catalog_migrations(engine: Engine) -> None:
+class _ConnectionEngineFacade:
+    """Expose a live ``Connection`` with an ``Engine.begin()``-compatible API.
+
+    Alembic upgrades pass the migration connection; opening a second
+    ``engine.begin()`` would miss uncommitted tables on that connection
+    (SQLite) or race the outer transaction. Helpers keep using
+    ``with engine.begin()``.
+    """
+
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+        self.dialect = connection.dialect
+
+    def begin(self) -> _ConnectionBegin:
+        """Return a no-op context manager that yields the shared connection."""
+        return _ConnectionBegin(self._connection)
+
+
+class _ConnectionBegin:
+    """Context manager that reuses the Alembic/session connection."""
+
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def __enter__(self) -> Connection:
+        return self._connection
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+def _migration_engine(bind: Engine | Connection) -> Engine | _ConnectionEngineFacade:
+    """Return an engine or connection facade for dialect helpers."""
+    if isinstance(bind, Engine):
+        return bind
+    return _ConnectionEngineFacade(bind)
+
+
+def _inspect_bind(bind: Engine | Connection | _ConnectionEngineFacade):
+    """Inspect tables/columns on an engine, connection, or facade."""
+    if isinstance(bind, _ConnectionEngineFacade):
+        return inspect(bind._connection)
+    return inspect(bind)
+
+
+def apply_catalog_migrations(bind: Engine | Connection) -> None:
     """Apply known index/constraint upgrades on an existing catalog.
 
-    ``metadata.create_all`` adds missing tables but does not rewrite indexes
-    on tables that already exist. This keeps prediction idempotency scoped
-    to ``(model_id, idempotency_key)``, adds file-row CHECKs, and installs
-    file-row immutability triggers.
+    Idempotent backfill for catalogs created before the frozen Alembic
+    baseline (or after a privileged hatch drops triggers). Keeps prediction
+    idempotency scoped to ``(model_id, idempotency_key)``, ensures file-row
+    CHECKs, and (re)installs immutability triggers.
     """
-    inspector = inspect(engine)
+    engine = _migration_engine(bind)
+    inspector = _inspect_bind(engine)
     tables = set(inspector.get_table_names())
     if "predictions" in tables:
         _migrate_prediction_indexes(engine, inspector)
@@ -44,7 +95,9 @@ def apply_catalog_migrations(engine: Engine) -> None:
         _ensure_training_run_status_check(engine)
 
 
-def _migrate_prediction_indexes(engine: Engine, inspector) -> None:
+def _migrate_prediction_indexes(
+    engine: Engine | _ConnectionEngineFacade, inspector
+) -> None:
     """Rewrite the prediction idempotency unique index when needed."""
     existing = {index["name"] for index in inspector.get_indexes("predictions")}
     dialect = engine.dialect.name
@@ -64,7 +117,7 @@ def _migrate_prediction_indexes(engine: Engine, inspector) -> None:
             )
 
 
-def _ensure_file_check_constraints(engine: Engine) -> None:
+def _ensure_file_check_constraints(engine: Engine | _ConnectionEngineFacade) -> None:
     """Add kind/hash/size CHECKs on ``files`` for SQLite and Postgres."""
     dialect = engine.dialect.name
     if dialect == "sqlite":
@@ -74,7 +127,7 @@ def _ensure_file_check_constraints(engine: Engine) -> None:
         _ensure_postgres_file_checks(engine)
 
 
-def _ensure_sqlite_file_checks(engine: Engine) -> None:
+def _ensure_sqlite_file_checks(engine: Engine | _ConnectionEngineFacade) -> None:
     """Rebuild ``files`` on SQLite when required CHECK constraints are missing."""
     with engine.begin() as conn:
         row = conn.execute(
@@ -123,7 +176,7 @@ def _ensure_sqlite_file_checks(engine: Engine) -> None:
         )
 
 
-def _ensure_postgres_file_checks(engine: Engine) -> None:
+def _ensure_postgres_file_checks(engine: Engine | _ConnectionEngineFacade) -> None:
     """Add missing ``files`` CHECK constraints on Postgres."""
     statements = {
         "ck_files_kind": (
@@ -162,9 +215,9 @@ def _ensure_postgres_file_checks(engine: Engine) -> None:
                 conn.execute(text(statement))
 
 
-def _ensure_model_artifact_file_id(engine: Engine) -> None:
+def _ensure_model_artifact_file_id(engine: Engine | _ConnectionEngineFacade) -> None:
     """Add ``model_records.artifact_file_id`` on catalogs created before PR 3."""
-    inspector = inspect(engine)
+    inspector = _inspect_bind(engine)
     columns = {column["name"] for column in inspector.get_columns("model_records")}
     if "artifact_file_id" in columns:
         return
@@ -196,9 +249,11 @@ _TRAINING_RUN_LINEAGE_COLUMNS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _ensure_training_run_lineage_columns(engine: Engine) -> None:
+def _ensure_training_run_lineage_columns(
+    engine: Engine | _ConnectionEngineFacade,
+) -> None:
     """Add dataset/recipe/data.yaml hash columns on older ``training_runs`` tables."""
-    inspector = inspect(engine)
+    inspector = _inspect_bind(engine)
     columns = {column["name"] for column in inspector.get_columns("training_runs")}
     dialect = engine.dialect.name
     with engine.begin() as conn:
@@ -211,7 +266,9 @@ def _ensure_training_run_lineage_columns(engine: Engine) -> None:
             )
 
 
-def _ensure_training_run_status_check(engine: Engine) -> None:
+def _ensure_training_run_status_check(
+    engine: Engine | _ConnectionEngineFacade,
+) -> None:
     """Add ``ck_training_runs_status`` on catalogs created before the CHECK."""
     dialect = engine.dialect.name
     if dialect == "postgresql":
@@ -323,7 +380,9 @@ def _ensure_training_run_status_check(engine: Engine) -> None:
         )
 
 
-def _ensure_dataset_immutability_triggers(engine: Engine) -> None:
+def _ensure_dataset_immutability_triggers(
+    engine: Engine | _ConnectionEngineFacade,
+) -> None:
     """Install UPDATE/DELETE/TRUNCATE guards on ``datasets``."""
     dialect = engine.dialect.name
     with engine.begin() as conn:
@@ -385,7 +444,9 @@ def _ensure_dataset_immutability_triggers(engine: Engine) -> None:
             )
 
 
-def _ensure_evaluation_immutability_triggers(engine: Engine) -> None:
+def _ensure_evaluation_immutability_triggers(
+    engine: Engine | _ConnectionEngineFacade,
+) -> None:
     """Install UPDATE/DELETE/TRUNCATE guards on ``evaluations``."""
     dialect = engine.dialect.name
     with engine.begin() as conn:
@@ -452,7 +513,9 @@ def _ensure_evaluation_immutability_triggers(engine: Engine) -> None:
             )
 
 
-def _ensure_file_immutability_triggers(engine: Engine) -> None:
+def _ensure_file_immutability_triggers(
+    engine: Engine | _ConnectionEngineFacade,
+) -> None:
     """Install UPDATE/DELETE/TRUNCATE guards on ``files`` for SQLite and Postgres."""
     dialect = engine.dialect.name
     with engine.begin() as conn:
