@@ -474,7 +474,7 @@ def reproduce_training_run(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry: reproduce a training run and print the comparison report."""
+    """CLI entry: reproduce a training run; exit 0 on match / 1 on gate failure."""
     args = parse_args(argv)
     try:
         result = reproduce_training_run(
@@ -505,17 +505,18 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Metrics MATCH within atol={result.metric_atol} rtol={result.metric_rtol}"
         )
-    else:
+        return 0
+
+    print(
+        f"Metrics DIFF ({len(result.diffs)}) outside "
+        f"atol={result.metric_atol} rtol={result.metric_rtol}:"
+    )
+    for diff in result.diffs:
         print(
-            f"Metrics DIFF ({len(result.diffs)}) outside "
-            f"atol={result.metric_atol} rtol={result.metric_rtol}:"
+            f"  {diff.key}: source={diff.source} "
+            f"reproduce={diff.reproduce} delta={diff.delta}"
         )
-        for diff in result.diffs:
-            print(
-                f"  {diff.key}: source={diff.source} "
-                f"reproduce={diff.reproduce} delta={diff.delta}"
-            )
-    return 0
+    return 1
 
 
 if __name__ == "__main__":

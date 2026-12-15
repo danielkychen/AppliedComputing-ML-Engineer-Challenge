@@ -299,6 +299,42 @@ def test_reproduce_lists_metric_diffs(
     assert "val_loss" in keys
 
 
+def test_main_exits_nonzero_on_metric_mismatch(
+    tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, _ = _seed_source_run(
+        tmp_path,
+        monkeypatch,
+        git_sha="same_sha",
+        metrics={"val_accuracy": 0.9, "val_loss": 0.1},
+    )
+    fake_summary = {
+        "output_dir": str(tmp_path / "repro_out"),
+        "best_checkpoint": str(tmp_path / "repro_out" / "best.pt"),
+        "history": [{"epoch": 1, "val_accuracy": 0.4, "val_loss": 0.8}],
+        "best_metric": 0.4,
+    }
+    (tmp_path / "repro_out").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "repro_out" / "best.pt").write_bytes(b"ckpt")
+
+    with (
+        patch("models.reproduce.inspect_git", return_value=GitState(sha="same_sha", dirty=False)),
+        patch("models.reproduce.train_classifier", return_value=fake_summary),
+    ):
+        assert (
+            main(
+                [
+                    "--run-id",
+                    run_id,
+                    "--skip-mlflow",
+                    "--output-dir",
+                    str(tmp_path / "repro_out"),
+                ]
+            )
+            == 1
+        )
+
+
 def test_reproduce_cpu_fixture_match(
     tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
