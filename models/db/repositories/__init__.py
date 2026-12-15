@@ -2,6 +2,7 @@
 
 from models.db.repositories.datasets import (
     DatasetAlreadyExistsError,
+    DatasetHashMismatchError,
     DatasetImmutableError,
     DatasetNotFoundError,
     create_dataset,
@@ -56,6 +57,7 @@ from models.db.repositories.training_runs import (
 __all__ = [
     "CatalogFileNotFoundError",
     "DatasetAlreadyExistsError",
+    "DatasetHashMismatchError",
     "DatasetImmutableError",
     "DatasetNotFoundError",
     "FileHashMismatchError",

@@ -152,9 +152,12 @@ def test_get_missing_raises(catalog_db: Path) -> None:
 
 
 def test_seed_default_datasets_idempotent(catalog_db: Path) -> None:
+    from tests.models.conftest import ensure_default_dataset_roots
+
+    ensure_default_dataset_roots(catalog_db)
     with get_session() as session:
-        first = seed_default_datasets(session, require_exists=False, base=catalog_db)
-        second = seed_default_datasets(session, require_exists=False, base=catalog_db)
+        first = seed_default_datasets(session, require_exists=True, base=catalog_db)
+        second = seed_default_datasets(session, require_exists=True, base=catalog_db)
     assert len(first) == 4
     assert {r.slug for r in first} == {
         "cifar100",
@@ -191,7 +194,10 @@ def test_seed_rewrites_legacy_uuid_when_unreferenced(catalog_db: Path) -> None:
             ),
             dataset_id=uuid4(),
         )
-        rows = seed_default_datasets(session, require_exists=False, base=catalog_db)
+        from tests.models.conftest import ensure_default_dataset_roots
+
+        ensure_default_dataset_roots(catalog_db)
+        rows = seed_default_datasets(session, require_exists=True, base=catalog_db)
         by_slug = {row.slug: row.id for row in rows}
     assert by_slug["cifar100"] == CIFAR100_DATASET_ID
 
@@ -228,7 +234,10 @@ def test_seed_refuses_legacy_uuid_when_referenced(catalog_db: Path) -> None:
     )
     with get_session() as session:
         with pytest.raises(SeedIdMismatchError, match="pin"):
-            seed_default_datasets(session, require_exists=False, base=catalog_db)
+            from tests.models.conftest import ensure_default_dataset_roots
+
+            ensure_default_dataset_roots(catalog_db)
+            seed_default_datasets(session, require_exists=True, base=catalog_db)
 
 
 def test_create_dataset_rejects_root_outside_datasets(
@@ -334,6 +343,9 @@ def test_dataset_cli_register_list_get(
 
 
 def test_dataset_cli_seed(catalog_db: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from tests.models.conftest import ensure_default_dataset_roots
+
+    ensure_default_dataset_roots(Path.cwd())
     assert dataset_cli_main(["seed", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
     assert len(rows) == 4
@@ -406,7 +418,7 @@ def test_api_conflict_and_not_found(api_client: TestClient, catalog_db: Path) ->
     first = api_client.post("/datasets", json=payload)
     assert first.status_code == 201
     replay = api_client.post("/datasets", json=payload)
-    assert replay.status_code == 201
+    assert replay.status_code == 200
     assert replay.json()["id"] == first.json()["id"]
 
     missing = api_client.get("/datasets/by-slug/nope")

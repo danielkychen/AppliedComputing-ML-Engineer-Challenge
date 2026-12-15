@@ -316,7 +316,7 @@ def _ensure_training_run_status_check(engine: Engine) -> None:
 
 
 def _ensure_dataset_immutability_triggers(engine: Engine) -> None:
-    """Install UPDATE/DELETE guards on ``datasets`` for SQLite and Postgres."""
+    """Install UPDATE/DELETE/TRUNCATE guards on ``datasets``."""
     dialect = engine.dialect.name
     with engine.begin() as conn:
         if dialect == "sqlite":
@@ -363,6 +363,16 @@ def _ensure_dataset_immutability_triggers(engine: Engine) -> None:
                     "CREATE TRIGGER datasets_no_delete "
                     "BEFORE DELETE ON datasets "
                     "FOR EACH ROW EXECUTE PROCEDURE datasets_forbid_mutation()"
+                )
+            )
+            conn.execute(
+                text("DROP TRIGGER IF EXISTS datasets_no_truncate ON datasets")
+            )
+            conn.execute(
+                text(
+                    "CREATE TRIGGER datasets_no_truncate "
+                    "BEFORE TRUNCATE ON datasets "
+                    "FOR EACH STATEMENT EXECUTE PROCEDURE datasets_forbid_mutation()"
                 )
             )
 

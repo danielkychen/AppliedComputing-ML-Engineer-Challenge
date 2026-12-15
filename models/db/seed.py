@@ -13,10 +13,11 @@ from models.db.dataset_manifest import compute_dataset_content_hash
 from models.db.repositories.datasets import (
     DatasetAlreadyExistsError,
     DatasetNotFoundError,
+    backfill_null_dataset_hashes,
     create_dataset,
     delete_unreferenced_dataset_row,
     find_dataset_by_slug_hash,
-    get_dataset_by_slug_version,
+    get_dataset_by_id,
     list_datasets_for_slug,
     next_dataset_version,
 )
@@ -151,10 +152,26 @@ def _align_seed_id(session: Session, row: Dataset, expected: uuid.UUID) -> Datas
     return create_dataset(session, snapshot, dataset_id=expected)
 
 
+def _recover_seed_row(
+    session: Session, spec: SeedSpec, content_hash: str, version: str
+) -> Dataset:
+    matched = find_dataset_by_slug_hash(session, spec.slug, content_hash)
+    if matched is not None:
+        return matched
+    try:
+        return get_dataset_by_id(session, seed_dataset_id(spec.slug, version))
+    except (DatasetNotFoundError, ValueError):
+        pass
+    versions = list_datasets_for_slug(session, spec.slug)
+    if versions:
+        return versions[-1]
+    raise DatasetNotFoundError(f"Dataset not found after seed race: slug={spec.slug!r}")
+
+
 def seed_default_datasets(
     session: Session,
     *,
-    require_exists: bool = False,
+    require_exists: bool = True,
     base: Path | None = None,
 ) -> list[Dataset]:
     """Register CIFAR-100, Tiny-ImageNet, and COCO sample rows if missing.
@@ -162,7 +179,8 @@ def seed_default_datasets(
     Args:
         session: Open SQLModel session.
         require_exists: When True, raise ``FileNotFoundError`` if a root is
-            missing on disk. When False, still register the absolute path.
+            missing on disk. When False, skip missing roots so a later seed
+            after download can pin version 1 to the real bytes.
         base: Repo root used to resolve relative ``DEFAULT_DATASET_ROOTS``.
 
     Returns:
@@ -173,64 +191,31 @@ def seed_default_datasets(
     for spec in DEFAULT_SEEDS:
         relative = DEFAULT_DATASET_ROOTS[spec.root_key]
         absolute = normalize_uri(relative, base=root)
-        if require_exists and not Path(absolute).exists():
-            raise FileNotFoundError(
-                f"Dataset root not found for seed {spec.slug!r}: {absolute}. "
-                "Run `make download_all_datasets` or set require_exists=False."
-            )
-        try:
-            existing = get_dataset_by_slug_version(session, spec.slug, spec.version)
-        except DatasetNotFoundError:
-            existing = None
-
-        if existing is not None:
-            current_hash = compute_dataset_content_hash(existing.root_uri)
-            if existing.content_hash in (None, current_hash):
-                results.append(
-                    _align_seed_id(
-                        session,
-                        existing,
-                        seed_dataset_id(spec.slug, existing.version),
-                    )
+        if not Path(absolute).exists():
+            if require_exists:
+                raise FileNotFoundError(
+                    f"Dataset root not found for seed {spec.slug!r}: {absolute}. "
+                    "Run `make download_all_datasets` or set require_exists=False."
                 )
-                continue
-            matched = find_dataset_by_slug_hash(session, spec.slug, current_hash)
-            if matched is not None:
-                results.append(
-                    _align_seed_id(
-                        session,
-                        matched,
-                        seed_dataset_id(spec.slug, matched.version),
-                    )
-                )
-                continue
-            version = next_dataset_version(
-                [row.version for row in list_datasets_for_slug(session, spec.slug)]
-            )
-            payload = DatasetCreate(
-                slug=spec.slug,
-                version=version,
-                display_name=spec.display_name,
-                format=spec.format,
-                root_uri=existing.root_uri,
-                split_default=spec.split_default,
-                num_classes=spec.num_classes,
-                notes=spec.notes,
-                created_by="seed",
-            )
+            continue
+        current_hash = compute_dataset_content_hash(absolute)
+        backfill_null_dataset_hashes(session, spec.slug)
+        matched = find_dataset_by_slug_hash(session, spec.slug, current_hash)
+        if matched is not None:
             results.append(
-                create_dataset(
+                _align_seed_id(
                     session,
-                    payload,
-                    base=root,
-                    dataset_id=seed_dataset_id(spec.slug, version),
+                    matched,
+                    seed_dataset_id(spec.slug, matched.version),
                 )
             )
             continue
 
+        versions = [row.version for row in list_datasets_for_slug(session, spec.slug)]
+        version = spec.version if not versions else next_dataset_version(versions)
         payload = DatasetCreate(
             slug=spec.slug,
-            version=spec.version,
+            version=version,
             display_name=spec.display_name,
             format=spec.format,
             root_uri=absolute,
@@ -245,11 +230,16 @@ def seed_default_datasets(
                     session,
                     payload,
                     base=root,
-                    dataset_id=seed_dataset_id(spec.slug, spec.version),
+                    dataset_id=seed_dataset_id(spec.slug, version),
                 )
             )
         except DatasetAlreadyExistsError:
+            recovered = _recover_seed_row(session, spec, current_hash, version)
             results.append(
-                get_dataset_by_slug_version(session, spec.slug, spec.version)
+                _align_seed_id(
+                    session,
+                    recovered,
+                    seed_dataset_id(spec.slug, recovered.version),
+                )
             )
     return results

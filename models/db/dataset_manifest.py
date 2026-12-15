@@ -3,94 +3,46 @@
 from __future__ import annotations
 
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from models.db.hashing import hash_local_file
-
-_HASH_CACHE: dict[tuple[str, int, int, int], str] = {}
-
-
-def _tree_fingerprint(target: Path) -> tuple[str, int, int, int]:
-    """Return a cheap identity for cache lookup: path, files, bytes, max mtime."""
-    if not target.exists():
-        return (str(target.resolve()), -1, -1, -1)
-    if target.is_file():
-        stat = target.stat()
-        return (str(target.resolve()), 1, int(stat.st_size), int(stat.st_mtime_ns))
-    files = 0
-    size_bytes = 0
-    max_mtime = 0
-    for child in target.rglob("*"):
-        if not child.is_file():
-            continue
-        stat = child.stat()
-        files += 1
-        size_bytes += int(stat.st_size)
-        max_mtime = max(max_mtime, int(stat.st_mtime_ns))
-    return (str(target.resolve()), files, size_bytes, max_mtime)
-
-
-def _hash_entry(path: Path, relative: str) -> tuple[str, int, str]:
-    digest = hash_local_file(path)
-    return relative, digest.size_bytes, digest.sha256
+from models.db.hashing import hash_directory_manifest, hash_local_file
 
 
 def compute_dataset_content_hash(root: str | Path) -> str:
     """Return a SHA-256 manifest hash for a dataset root.
 
-    The manifest lists relative POSIX paths, sizes, and per-file SHA-256
-    digests. A missing root hashes a stable ``missing:<path>`` marker so seed
-    can register before data is downloaded.
+    Directory hashes list relative POSIX paths, sizes, and per-file SHA-256
+    digests. File roots hash a one-entry manifest. Remote URIs are rejected.
 
     Args:
-        root: Dataset directory or file.
+        root: Existing local dataset directory or file.
 
     Returns:
         Lowercase hex SHA-256 of the manifest.
+
+    Raises:
+        FileNotFoundError: ``root`` does not exist.
+        ValueError: ``root`` is a remote URI or an unsupported path type.
     """
-    target = Path(root)
-    fingerprint = _tree_fingerprint(target)
-    cached = _HASH_CACHE.get(fingerprint)
-    if cached is not None:
-        return cached
-
-    digest = hashlib.sha256()
+    raw = str(root).strip()
+    if "://" in raw and not raw.startswith("file:"):
+        raise ValueError(
+            f"Dataset content hashing requires a local filesystem path, got {raw!r}"
+        )
+    target = Path(raw)
     if not target.exists():
-        digest.update(f"missing:{target.resolve()}".encode())
-        value = digest.hexdigest()
-        _HASH_CACHE[fingerprint] = value
-        return value
+        raise FileNotFoundError(f"Dataset root not found: {target}")
 
-    entries: list[tuple[str, int, str]] = []
     if target.is_file():
-        entries.append(_hash_entry(target, target.name))
-    else:
-        files = sorted(path for path in target.rglob("*") if path.is_file())
-        if len(files) >= 32:
-            with ThreadPoolExecutor() as pool:
-                entries = list(
-                    pool.map(
-                        lambda child: _hash_entry(
-                            child, child.relative_to(target).as_posix()
-                        ),
-                        files,
-                    )
-                )
-        else:
-            entries = [
-                _hash_entry(child, child.relative_to(target).as_posix())
-                for child in files
-            ]
-        entries.sort(key=lambda item: item[0])
-
-    for relative, size_bytes, sha256 in entries:
-        digest.update(relative.encode())
+        digest = hashlib.sha256()
+        file_digest = hash_local_file(target)
+        digest.update(target.name.encode())
         digest.update(b"\0")
-        digest.update(str(size_bytes).encode())
+        digest.update(str(file_digest.size_bytes).encode())
         digest.update(b"\0")
-        digest.update(sha256.encode())
+        digest.update(file_digest.sha256.encode())
         digest.update(b"\n")
-    value = digest.hexdigest()
-    _HASH_CACHE[fingerprint] = value
-    return value
+        return digest.hexdigest()
+    if target.is_dir():
+        return hash_directory_manifest(target).sha256
+    raise ValueError(f"Dataset hashing requires a file or directory: {target}")
