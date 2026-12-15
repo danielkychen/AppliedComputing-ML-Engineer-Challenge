@@ -135,20 +135,71 @@ def bootstrap_macro_f1_ci(
     )
 
 
+def bootstrap_paired_delta_pvalue(
+    baseline_scores: np.ndarray,
+    candidate_scores: np.ndarray,
+    *,
+    n_resamples: int = 1000,
+    alternative: str = "greater",
+    random_state: int | None = 0,
+) -> float:
+    """One-sided paired bootstrap p-value for ``mean(candidate - baseline)``.
+
+    Used for detection A/B on a **fixed** val image list: each entry is a
+    per-image AP@0.5 (see ``detect_eval.collect_per_image_ap50``). Resamples
+    image indices with replacement; this is an approximation to a paired test
+    on per-image detection quality (not a bit-exact COCO mAP bootstrap).
+
+    Args:
+        baseline_scores: Per-image scores for the baseline model.
+        candidate_scores: Per-image scores for the candidate (same order).
+        n_resamples: Bootstrap draws.
+        alternative: ``greater`` tests candidate better (mean delta > 0);
+            ``less`` tests the opposite.
+        random_state: RNG seed for reproducibility.
+
+    Returns:
+        P-value in ``(0, 1]``. Empty or unpaired inputs yield ``1.0``.
+    """
+    base = np.asarray(baseline_scores, dtype=np.float64).reshape(-1)
+    cand = np.asarray(candidate_scores, dtype=np.float64).reshape(-1)
+    if base.shape != cand.shape:
+        raise ValueError("Paired score vectors must have the same shape")
+    n = int(base.shape[0])
+    if n == 0:
+        return 1.0
+    if alternative not in {"greater", "less"}:
+        raise ValueError("alternative must be 'greater' or 'less'")
+
+    deltas = cand - base
+    observed = float(deltas.mean())
+    rng = np.random.default_rng(random_state)
+    n_boot = max(1, int(n_resamples))
+    boot_means = np.empty(n_boot, dtype=np.float64)
+    for i in range(n_boot):
+        idx = rng.integers(0, n, size=n)
+        boot_means[i] = float(deltas[idx].mean())
+
+    # Add-one smoothing avoids reporting p=0 with finite resamples.
+    if alternative == "greater":
+        count = int((boot_means <= 0.0).sum())
+        if observed <= 0.0:
+            return 1.0
+    else:
+        count = int((boot_means >= 0.0).sum())
+        if observed >= 0.0:
+            return 1.0
+    return float((1 + count) / (n_boot + 1))
+
+
 def bootstrap_scalar_delta_pvalue(
     baseline_metric: float,
     candidate_metric: float,
 ) -> float:
-    """Placeholder p-value when only unpaired global scalars exist (detection).
+    """Deprecated alias: unpaired global scalars cannot claim significance.
 
-    Ultralytics ``val`` currently yields dataset-level mAP only, so there is no
-    paired per-image (or bootstrap) test. Always returns ``1.0`` so the locked
-    winner rule never treats a scalar tick-up as significant. Classification
-    uses McNemar instead; detection must not promote until a real paired test
-    exists.
-
-    ``baseline_metric`` / ``candidate_metric`` are accepted for API symmetry but
-    ignored.
+    Prefer ``bootstrap_paired_delta_pvalue`` on per-image scores. Kept so older
+    call sites fail closed (always ``1.0``).
     """
     del baseline_metric, candidate_metric
     return 1.0

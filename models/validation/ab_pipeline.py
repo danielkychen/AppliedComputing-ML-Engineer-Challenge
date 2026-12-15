@@ -24,7 +24,7 @@ from models.optimization.formats import write_json
 from models.training.git_state import GitState
 from models.validation.ab import (
     bootstrap_macro_f1_ci,
-    bootstrap_scalar_delta_pvalue,
+    bootstrap_paired_delta_pvalue,
     decide_winner,
     mcnemar_pvalue,
 )
@@ -35,7 +35,10 @@ from models.validation.classify_eval import (
     load_classifier_from_checkpoint,
     resolve_device,
 )
-from models.validation.detect_eval import evaluate_pytorch_detector
+from models.validation.detect_eval import (
+    collect_per_image_ap50,
+    evaluate_pytorch_detector,
+)
 from models.validation.metrics import (
     CLASSIFICATION_SCALAR_KEYS,
     DETECTION_SCALAR_KEYS,
@@ -190,15 +193,48 @@ def _run_detect_ab(
             promote_production_ready=False,
         )
 
+    if not config.eval.yolo_data_yaml:
+        raise ValueError("eval.yolo_data_yaml is required for detection A/B")
+
     base_metrics = evaluate_pytorch_detector(
         _as_detect_cfg(baseline.weights_path), baseline.weights_path
     )
     cand_metrics = evaluate_pytorch_detector(
         _as_detect_cfg(candidate.weights_path), candidate.weights_path
     )
-    pvalue = bootstrap_scalar_delta_pvalue(
-        float(base_metrics[MAP50_95]),
-        float(cand_metrics[MAP50_95]),
+
+    # Significance: paired bootstrap over per-image AP@0.5 on the fixed val
+    # split (Ultralytics val only exposes unpaired global mAP scalars).
+    max_images = None
+    if config.eval.max_batches is not None:
+        max_images = max(1, int(config.eval.max_batches) * int(config.eval.batch_size))
+    base_scores = collect_per_image_ap50(
+        baseline.weights_path,
+        variant=config.variant,
+        data_yaml=config.eval.yolo_data_yaml,
+        device=config.experiment.device,
+        image_size=config.eval.image_size,
+        max_images=max_images,
+    )
+    cand_scores = collect_per_image_ap50(
+        candidate.weights_path,
+        variant=config.variant,
+        data_yaml=config.eval.yolo_data_yaml,
+        device=config.experiment.device,
+        image_size=config.eval.image_size,
+        max_images=max_images,
+    )
+    if base_scores.shape != cand_scores.shape:
+        raise RuntimeError(
+            "Baseline/candidate per-image AP@0.5 vectors differ in length "
+            f"({base_scores.shape[0]} vs {cand_scores.shape[0]})"
+        )
+    pvalue = bootstrap_paired_delta_pvalue(
+        base_scores,
+        cand_scores,
+        n_resamples=config.bootstrap_resamples,
+        alternative="greater",
+        random_state=0,
     )
     decision = decide_winner(
         primary_metric=MAP50_95,
@@ -213,6 +249,12 @@ def _run_detect_ab(
         "candidate_metrics": cand_metrics,
         "mcnemar": None,
         "macro_f1_bootstrap": None,
+        "per_image_ap50": {
+            "n_images": int(base_scores.shape[0]),
+            "baseline_mean": float(base_scores.mean()) if base_scores.size else 0.0,
+            "candidate_mean": float(cand_scores.mean()) if cand_scores.size else 0.0,
+            "method": "paired_bootstrap_per_image_ap50",
+        },
         "decision": decision,
         "pvalue_primary": pvalue,
         "primary_metric": MAP50_95,
@@ -227,13 +269,6 @@ def run_ab_test(
     reproducible: bool | None = None,
 ) -> dict[str, Any]:
     """Execute an offline A/B comparison; optionally promote the challenger."""
-    if config.promote and config.is_detection:
-        raise RuntimeError(
-            "Detection A/B cannot promote: Ultralytics val yields only global "
-            "mAP scalars, so there is no paired significance test. Run with "
-            "promote: false until a real paired/bootstrap mAP test exists."
-        )
-
     output_dir = Path(config.experiment.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     handle = persist_job_start(
@@ -334,6 +369,7 @@ def _run_ab_test_body(
         "deltas": deltas,
         "mcnemar": scored["mcnemar"],
         "macro_f1_bootstrap": scored["macro_f1_bootstrap"],
+        "per_image_ap50": scored.get("per_image_ap50"),
         "decision": asdict(decision),
         "challenger_wins": decision.challenger_wins,
         "promote": config.promote,

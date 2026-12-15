@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 import yaml
 from mlflow import MlflowClient
@@ -26,16 +27,9 @@ from models.mlflow_tracking.lineage import (
 )
 from models.mlflow_tracking.registry import register_checkpoint
 from models.mlflow_tracking.search import search_runs_by_stage
-from models.training.config import DatasetSpec
 from models.validation.ab import ABDecision
-from models.validation.ab_config import (
-    ABExperimentConfig,
-    ABModelSide,
-    ABTestConfig,
-    load_ab_test_config,
-)
+from models.validation.ab_config import load_ab_test_config
 from models.validation.ab_pipeline import run_ab_test
-from models.validation.config import ValidateEvalConfig
 
 
 def _write_image_folder(root: Path, *, n_per_class: int = 4) -> Path:
@@ -242,26 +236,167 @@ def test_ab_pipeline_smoke(ab_setup, mlflow_env, catalog_db):
     assert "candidate_model_uri" in runs[0].tags
 
 
-def test_detection_ab_refuses_promote():
-    cfg = ABTestConfig(
-        experiment=ABExperimentConfig(name="det_ab", output_dir="/tmp/unused"),
+def test_detection_ab_win_no_win_and_promote_requires_evaluation(
+    tmp_path: Path, mlflow_env: Path, catalog_db: Path
+):
+    """Detection A/B uses paired per-image AP@0.5; promote still needs eval."""
+    from models.db.repositories.evaluations import EvaluationRequiredError
+    from models.validation.metrics import MAP50_95
+    from tests.models.conftest import record_passing_evaluation, register_yolo_dataset
+
+    configure_mlflow()
+    data_root = tmp_path / "yolo_ds"
+    images = data_root / "images"
+    labels = data_root / "labels"
+    images.mkdir(parents=True)
+    labels.mkdir(parents=True)
+    for i in range(4):
+        Image.new("RGB", (64, 64), color=(i * 40, 10, 20)).save(images / f"{i:04d}.jpg")
+        # One GT box covering most of the frame.
+        labels.joinpath(f"{i:04d}.txt").write_text("0 0.5 0.5 0.8 0.8\n")
+    (data_root / "data.yaml").write_text(
+        "path: .\ntrain: images\nval: images\nnames: {0: obj}\n"
+    )
+    dataset_id = register_yolo_dataset(data_root, "ab_det_ds")
+
+    base_ckpt = tmp_path / "base.pt"
+    cand_ckpt = tmp_path / "cand.pt"
+    base_ckpt.write_bytes(b"base")
+    cand_ckpt.write_bytes(b"cand")
+    with start_run(run_name="det_base", tags={"stage": "train"}) as run:
+        log_artifact(base_ckpt, artifact_path=CHECKPOINT_ARTIFACT_PATH)
+        base_run = run.info.run_id
+    with start_run(run_name="det_cand", tags={"stage": "train"}) as run:
+        log_artifact(cand_ckpt, artifact_path=CHECKPOINT_ARTIFACT_PATH)
+        cand_run = run.info.run_id
+    uri_base = register_checkpoint(name="ab_det", run_id=base_run).model_uri
+    uri_cand = register_checkpoint(name="ab_det", run_id=cand_run).model_uri
+
+    row_base = register_trained_model(
+        name="ab_det",
+        model_type="object_detection",
+        artifact_uri=str(base_ckpt),
         architecture="yolo",
         variant="yolov8n",
-        num_classes=None,
-        baseline=ABModelSide(mlflow_model_uri="models:/x/1"),
-        candidate=ABModelSide(mlflow_model_uri="models:/x/2"),
-        eval=ValidateEvalConfig(
-            dataset=DatasetSpec(name="image_folder", root=None, split="val"),
-            transforms_recipe="imagenet_classify",
-            image_size=640,
-            batch_size=16,
-            num_workers=0,
-            yolo_data_yaml="data.yaml",
-        ),
-        promote=True,
     )
-    with pytest.raises(RuntimeError, match="Detection A/B cannot promote"):
-        run_ab_test(cfg)
+    row_cand = register_trained_model(
+        name="ab_det",
+        model_type="object_detection",
+        artifact_uri=str(cand_ckpt),
+        architecture="yolo",
+        variant="yolov8n",
+    )
+    assert row_base and row_cand
+    from models.db.catalog_models import attach_mlflow_mirror
+
+    attach_mlflow_mirror(row_base.id, mlflow_model_uri=uri_base, registry_version="1")
+    attach_mlflow_mirror(row_cand.id, mlflow_model_uri=uri_cand, registry_version="2")
+    with get_session() as session:
+        catalog_set_alias(session, row_base.id, ALIAS_PRODUCTION_READY)
+        catalog_set_alias(session, row_cand.id, ALIAS_CHALLENGER)
+
+    cfg_path = tmp_path / "det_ab.yml"
+    cfg_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {
+                    "name": "ab_det_test",
+                    "output_dir": str(tmp_path / "det_out"),
+                    "device": "cpu",
+                },
+                "model": {
+                    "architecture": "yolo",
+                    "variant": "yolov8n",
+                    "mlflow_model_name": "ab_det",
+                },
+                "baseline": {"mlflow_model_uri": uri_base},
+                "candidate": {"mlflow_model_uri": uri_cand},
+                "eval": {
+                    "dataset": {"dataset_id": dataset_id, "split": "val"},
+                    "image_size": 64,
+                    "batch_size": 2,
+                    "num_workers": 0,
+                    "max_batches": 2,
+                },
+                "gates": {"min_map50_95": 0.0},
+                "alpha": 0.05,
+                "bootstrap_resamples": 50,
+                "promote": True,
+            }
+        )
+    )
+    cfg = load_ab_test_config(cfg_path)
+
+    base_metrics = {MAP50_95: 0.2, "map50": 0.3, "precision": 0.4, "recall": 0.4}
+    cand_metrics = {MAP50_95: 0.55, "map50": 0.6, "precision": 0.5, "recall": 0.5}
+    base_scores = np.array([0.1, 0.2, 0.15, 0.25])
+    cand_win_scores = np.array([0.8, 0.85, 0.9, 0.95])
+    cand_tie_scores = base_scores.copy()
+
+    def _fake_detect_side_effects(*, win: bool):
+        def _fake_eval(_config, _weights):
+            path = str(_weights)
+            return cand_metrics if path.endswith("cand.pt") else base_metrics
+
+        def _fake_scores(weights_path, **_kwargs):
+            path = str(weights_path)
+            if path.endswith("cand.pt"):
+                return cand_win_scores if win else cand_tie_scores
+            return base_scores
+
+        return _fake_eval, _fake_scores
+
+    # No-win: identical per-image scores → pvalue 1.0, no promote.
+    fake_eval, fake_scores = _fake_detect_side_effects(win=False)
+    with (
+        patch(
+            "models.validation.ab_pipeline.evaluate_pytorch_detector",
+            side_effect=fake_eval,
+        ),
+        patch(
+            "models.validation.ab_pipeline.collect_per_image_ap50",
+            side_effect=fake_scores,
+        ),
+    ):
+        lose_summary = run_ab_test(cfg)
+    assert lose_summary["pvalue_primary"] == 1.0
+    assert lose_summary["challenger_wins"] is False
+    assert lose_summary["promoted"] is False
+    assert lose_summary["per_image_ap50"]["method"] == "paired_bootstrap_per_image_ap50"
+
+    # Win without evaluation → blocked (PR 7 gate).
+    fake_eval, fake_scores = _fake_detect_side_effects(win=True)
+    with (
+        patch(
+            "models.validation.ab_pipeline.evaluate_pytorch_detector",
+            side_effect=fake_eval,
+        ),
+        patch(
+            "models.validation.ab_pipeline.collect_per_image_ap50",
+            side_effect=fake_scores,
+        ),
+    ):
+        with pytest.raises(EvaluationRequiredError, match="passing evaluation"):
+            run_ab_test(cfg)
+
+    # Win + passing evaluation → promote.
+    record_passing_evaluation(str(row_cand.id), dataset_id=dataset_id)
+    with (
+        patch(
+            "models.validation.ab_pipeline.evaluate_pytorch_detector",
+            side_effect=fake_eval,
+        ),
+        patch(
+            "models.validation.ab_pipeline.collect_per_image_ap50",
+            side_effect=fake_scores,
+        ),
+    ):
+        win_summary = run_ab_test(cfg)
+    assert win_summary["pvalue_primary"] < 0.05
+    assert win_summary["challenger_wins"] is True
+    assert win_summary["promoted"] is True
+    winner = resolve_model(name="ab_det", alias="production_ready")
+    assert winner.model_id == str(row_cand.id)
 
 
 def test_ab_promote_requires_passing_evaluation(ab_setup, mlflow_env, catalog_db):
@@ -339,9 +474,7 @@ def test_ab_no_promote_when_loses(ab_setup, mlflow_env, catalog_db):
         "models.validation.ab_pipeline.decide_winner",
         return_value=lose,
     ):
-        summary = run_ab_test(
-            load_ab_test_config(ab_setup["write_cfg"](promote=True))
-        )
+        summary = run_ab_test(load_ab_test_config(ab_setup["write_cfg"](promote=True)))
     assert summary["promoted"] is False
     winner = resolve_model(name="ab_demo", alias="production_ready")
     assert winner.model_id == ab_setup["row1_id"]
