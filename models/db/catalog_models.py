@@ -8,6 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from models.db.repositories.evaluations import (
+    create_evaluation,
+    require_passing_evaluation,
+    store_report_files,
+)
 from models.db.repositories.files import store_file
 from models.db.repositories.models import (
     ModelNotFoundError,
@@ -226,6 +231,69 @@ def promote_model_alias(
         )
 
 
+def record_validate_evaluation(
+    *,
+    model_id: str | None,
+    dataset_id: str | None,
+    passed: bool,
+    metrics: dict[str, Any] | None = None,
+    report_paths: list[str | Path] | None = None,
+    job_run_id: str | None = None,
+    mlflow_run_id: str | None = None,
+    name: str | None = None,
+    artifact_uri: str | Path | None = None,
+    mlflow_model_uri: str | None = None,
+    registry_version: str | None = None,
+) -> str | None:
+    """Persist a validate evaluation row when the catalog is enabled.
+
+    Returns:
+        Evaluation UUID string, or ``None`` when the catalog is disabled or
+        no matching model row exists.
+    """
+    if not database_catalog_enabled():
+        return None
+    with get_session() as session:
+        row = None
+        if model_id:
+            try:
+                row = get_model_by_id(session, model_id)
+            except ModelNotFoundError:
+                row = None
+        if row is None:
+            row = find_model_for_checkpoint(
+                session,
+                name=name,
+                artifact_uri=str(artifact_uri) if artifact_uri else None,
+                mlflow_model_uri=mlflow_model_uri,
+                registry_version=(
+                    str(registry_version) if registry_version is not None else None
+                ),
+            )
+        if row is None:
+            logger.warning(
+                "No model_records row for validate evaluation "
+                "(name=%s version=%s uri=%s)",
+                name,
+                registry_version,
+                mlflow_model_uri,
+            )
+            return None
+        report_ids = store_report_files(session, list(report_paths or []))
+        evaluation = create_evaluation(
+            session,
+            model_id=row.id,
+            dataset_id=dataset_id,
+            passed=passed,
+            metrics=metrics,
+            report_file_ids=report_ids,
+            stage="validate",
+            job_run_id=job_run_id,
+            mlflow_run_id=mlflow_run_id,
+        )
+        return str(evaluation.id)
+
+
 def promote_production_ready(
     *,
     name: str | None = None,
@@ -235,7 +303,36 @@ def promote_production_ready(
     model_id: str | None = None,
     clear_challenger: bool = False,
 ) -> PromoteResult | None:
-    """Set ``production_ready`` in Postgres (SoT)."""
+    """Set ``production_ready`` in Postgres after a passing evaluation."""
+    if not database_catalog_enabled():
+        return None
+    with get_session() as session:
+        row = None
+        if model_id:
+            try:
+                row = get_model_by_id(session, model_id)
+            except ModelNotFoundError:
+                row = None
+        if row is None:
+            row = find_model_for_checkpoint(
+                session,
+                name=name,
+                artifact_uri=str(artifact_uri) if artifact_uri else None,
+                mlflow_model_uri=mlflow_model_uri,
+                registry_version=(
+                    str(registry_version) if registry_version is not None else None
+                ),
+            )
+        if row is None:
+            logger.warning(
+                "No model_records row to promote "
+                "(name=%s version=%s uri=%s); skipping Postgres alias",
+                name,
+                registry_version,
+                mlflow_model_uri,
+            )
+            return None
+        require_passing_evaluation(session, row.id)
     return promote_model_alias(
         alias="production_ready",
         name=name,

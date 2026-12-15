@@ -6,6 +6,10 @@ import argparse
 import json
 import sys
 
+from models.db.repositories.evaluations import (
+    EvaluationRequiredError,
+    require_passing_evaluation,
+)
 from models.db.repositories.models import (
     ModelAliasError,
     ModelNotFoundError,
@@ -96,9 +100,17 @@ def _cmd_get(args: argparse.Namespace) -> int:
 def _cmd_promote(args: argparse.Namespace) -> int:
     with get_session() as session:
         try:
+            get_model_by_id(session, args.id)
+            if args.alias == "production_ready":
+                require_passing_evaluation(session, args.id)
             row = set_alias(session, args.id, args.alias)
             payload = _model_to_dict(row)
-        except (ModelNotFoundError, ModelAliasError, ValueError) as exc:
+        except (
+            ModelNotFoundError,
+            ModelAliasError,
+            EvaluationRequiredError,
+            ValueError,
+        ) as exc:
             print(str(exc), file=sys.stderr)
             return 1
     _print_row(payload, as_json=args.json)

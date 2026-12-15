@@ -400,6 +400,10 @@ def test_dataset_and_model_cli_text_and_errors(
     assert model_cli_main(["get", "--id", str(model.id)]) == 0
     assert model_cli_main(["get"]) == 2
     assert model_cli_main(["get", "--id", str(uuid4())]) == 1
+    assert model_cli_main(["promote", "--id", str(model.id)]) == 1
+    from tests.models.conftest import record_passing_evaluation
+
+    record_passing_evaluation(str(model.id))
     assert model_cli_main(["promote", "--id", str(model.id)]) == 0
     assert model_cli_main(["promote", "--id", str(uuid4())]) == 1
     assert model_cli_main(["retire", "--id", str(model.id)]) == 0

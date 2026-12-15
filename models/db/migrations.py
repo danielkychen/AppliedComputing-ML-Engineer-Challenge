@@ -35,6 +35,8 @@ def apply_catalog_migrations(engine: Engine) -> None:
         _ensure_file_immutability_triggers(engine)
     if "datasets" in tables:
         _ensure_dataset_immutability_triggers(engine)
+    if "evaluations" in tables:
+        _ensure_evaluation_immutability_triggers(engine)
     if "model_records" in tables:
         _ensure_model_artifact_file_id(engine)
     if "training_runs" in tables:
@@ -379,6 +381,73 @@ def _ensure_dataset_immutability_triggers(engine: Engine) -> None:
                     "CREATE TRIGGER datasets_no_truncate "
                     "BEFORE TRUNCATE ON datasets "
                     "FOR EACH STATEMENT EXECUTE PROCEDURE datasets_forbid_mutation()"
+                )
+            )
+
+
+def _ensure_evaluation_immutability_triggers(engine: Engine) -> None:
+    """Install UPDATE/DELETE/TRUNCATE guards on ``evaluations``."""
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if dialect == "sqlite":
+            conn.execute(text("DROP TRIGGER IF EXISTS evaluations_no_update"))
+            conn.execute(text("DROP TRIGGER IF EXISTS evaluations_no_delete"))
+            conn.execute(
+                text(
+                    "CREATE TRIGGER evaluations_no_update "
+                    "BEFORE UPDATE ON evaluations "
+                    "BEGIN SELECT RAISE(ABORT, "
+                    "'evaluation catalog rows are immutable'); END"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TRIGGER evaluations_no_delete "
+                    "BEFORE DELETE ON evaluations "
+                    "BEGIN SELECT RAISE(ABORT, "
+                    "'evaluation catalog rows are immutable'); END"
+                )
+            )
+            return
+        if dialect == "postgresql":
+            conn.execute(
+                text(
+                    "CREATE OR REPLACE FUNCTION evaluations_forbid_mutation() "
+                    "RETURNS trigger LANGUAGE plpgsql AS $$ "
+                    "BEGIN "
+                    "RAISE EXCEPTION 'evaluation catalog rows are immutable'; "
+                    "END; $$"
+                )
+            )
+            conn.execute(
+                text("DROP TRIGGER IF EXISTS evaluations_no_update ON evaluations")
+            )
+            conn.execute(
+                text("DROP TRIGGER IF EXISTS evaluations_no_delete ON evaluations")
+            )
+            conn.execute(
+                text("DROP TRIGGER IF EXISTS evaluations_no_truncate ON evaluations")
+            )
+            conn.execute(
+                text(
+                    "CREATE TRIGGER evaluations_no_update "
+                    "BEFORE UPDATE ON evaluations "
+                    "FOR EACH ROW EXECUTE PROCEDURE evaluations_forbid_mutation()"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TRIGGER evaluations_no_delete "
+                    "BEFORE DELETE ON evaluations "
+                    "FOR EACH ROW EXECUTE PROCEDURE evaluations_forbid_mutation()"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TRIGGER evaluations_no_truncate "
+                    "BEFORE TRUNCATE ON evaluations "
+                    "FOR EACH STATEMENT EXECUTE PROCEDURE "
+                    "evaluations_forbid_mutation()"
                 )
             )
 

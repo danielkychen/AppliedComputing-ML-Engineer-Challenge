@@ -10,6 +10,10 @@ from sqlmodel import Session
 
 from api.auth import require_api_key
 from api.deps import get_db_session
+from models.db.repositories.evaluations import (
+    EvaluationRequiredError,
+    require_passing_evaluation,
+)
 from models.db.repositories.models import (
     ModelAliasError,
     ModelNotFoundError,
@@ -76,13 +80,16 @@ def set_model_alias(
 ) -> ModelRecordRead:
     """Set a catalog alias (Postgres source of truth)."""
     try:
+        get_model_by_id(session, model_id)
+        if body.alias == "production_ready":
+            require_passing_evaluation(session, model_id)
         row = set_alias(session, model_id, body.alias)
     except ModelNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
-    except (ModelAliasError, ValueError) as exc:
+    except (ModelAliasError, EvaluationRequiredError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),

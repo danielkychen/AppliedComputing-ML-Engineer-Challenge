@@ -264,7 +264,32 @@ def test_detection_ab_refuses_promote():
         run_ab_test(cfg)
 
 
+def test_ab_promote_requires_passing_evaluation(ab_setup, mlflow_env, catalog_db):
+    from models.db.repositories.evaluations import EvaluationRequiredError
+
+    win = ABDecision(
+        challenger_wins=True,
+        primary_metric="top1",
+        baseline_primary=0.1,
+        candidate_primary=0.9,
+        delta_primary=0.8,
+        pvalue_primary=0.001,
+        alpha=0.05,
+        gates_passed=True,
+    )
+    cfg = load_ab_test_config(ab_setup["write_cfg"](promote=True))
+    with patch(
+        "models.validation.ab_pipeline.decide_winner",
+        return_value=win,
+    ):
+        with pytest.raises(EvaluationRequiredError, match="passing evaluation"):
+            run_ab_test(cfg)
+
+
 def test_ab_promote_moves_production_ready(ab_setup, mlflow_env, catalog_db):
+    from tests.models.conftest import record_passing_evaluation
+
+    record_passing_evaluation(ab_setup["row2_id"])
     win = ABDecision(
         challenger_wins=True,
         primary_metric="top1",

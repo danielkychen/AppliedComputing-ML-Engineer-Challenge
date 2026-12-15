@@ -158,6 +158,9 @@ def test_promote_by_model_id_alone(catalog_db: Path) -> None:
         artifact_uri=str(ckpt),
     )
     assert row is not None
+    from tests.models.conftest import record_passing_evaluation
+
+    record_passing_evaluation(str(row.id))
     promoted = promote_production_ready(model_id=str(row.id))
     assert promoted is not None
     assert promoted.model_id == str(row.id)
@@ -172,6 +175,9 @@ def test_promote_helper_and_mlflow_mirror(catalog_db: Path) -> None:
         artifact_uri=str(ckpt),
     )
     assert row is not None
+    from tests.models.conftest import record_passing_evaluation
+
+    record_passing_evaluation(str(row.id))
     attach_mlflow_mirror(
         row.id,
         mlflow_run_id="run123",
@@ -200,6 +206,16 @@ def test_model_cli_list_promote(
         artifact_uri=str(_write_ckpt(catalog_db / "cli.pt")),
     )
     assert row is not None
+    assert (
+        model_cli_main(
+            ["promote", "--id", str(row.id), "--alias", "production_ready", "--json"]
+        )
+        == 1
+    )
+    capsys.readouterr()
+    from tests.models.conftest import record_passing_evaluation
+
+    record_passing_evaluation(str(row.id))
     assert model_cli_main(["list", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert len(listed) == 1
@@ -235,6 +251,14 @@ def test_api_models_list_alias_retire(api_client: TestClient, catalog_db: Path) 
     assert listed.status_code == 200
     assert len(listed.json()) == 1
 
+    blocked = api_client.post(
+        f"/models/{row.id}/alias",
+        json={"alias": "production_ready"},
+    )
+    assert blocked.status_code == 422
+    from tests.models.conftest import record_passing_evaluation
+
+    record_passing_evaluation(str(row.id))
     alias = api_client.post(
         f"/models/{row.id}/alias",
         json={"alias": "production_ready"},

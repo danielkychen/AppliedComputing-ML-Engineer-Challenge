@@ -122,6 +122,7 @@ def test_validate_pass_sets_production_ready(tiny_validate_setup, mlflow_env, ca
     config = load_validate_config(cfg_path)
     summary = run_validate(config)
     assert summary["validation_passed"] == 1
+    assert summary["evaluation_id"]
     assert summary["production_ready_uri"] == "catalog:val_eff_demo/production_ready"
     assert summary["alias"] == "production_ready"
     out = Path(config.experiment.output_dir)
@@ -148,6 +149,7 @@ def test_validate_fail_does_not_set_production_ready(
     config = load_validate_config(cfg_path)
     summary = run_validate(config)
     assert summary["validation_passed"] == 0
+    assert summary["evaluation_id"]
     assert "production_ready_uri" not in summary
     assert summary["gates"]["failures"]
 
