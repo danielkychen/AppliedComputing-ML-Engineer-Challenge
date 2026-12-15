@@ -50,6 +50,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 │   ├── job_cli.py       # Later-job catalog CLI (list / get)
 │   ├── train.py         # Training CLI
 │   ├── loading.py       # Hash-checked catalog load + eval transform
+│   ├── reproduce.py     # Retrain from training_run.resolved_config
 │   ├── optimize.py      # Optimize / export CLI
 │   ├── validate.py      # Validate / release-gate CLI
 │   ├── ab_test.py       # Offline A/B test CLI
@@ -99,6 +100,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make tests` | Run the pytest suite with coverage for `models`, `monitoring`, and `api` |
 | `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
+| `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
 | `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
 | `make benchmarks` | Aggregate MLflow optimize metrics into `benchmarks/` |
 | `make validate CONFIG=...` | Release-gate validate; set `production_ready` on pass |
@@ -144,8 +146,9 @@ Wave 1 hardens train and later-job lineage without rewriting the stack:
 | 8 | CI for lint, shipped configs, golden transforms, and train smoke (`.github/workflows/ci.yml`) |
 | 9 | Alembic migrations — `make db-init` runs `upgrade head`; SQLModel stays the schema source |
 | 10 | `load_model` — verify `artifact_file_id`, rebuild from `training_run.resolved_config`, attach eval transform |
+| 11 | `reproduce` — retrain from a `training_run`, compare CPU metrics, link `source_run_id` |
 
-`make db-init` runs Alembic to `head` (baseline revision `0001_wave1_catalog`). Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 continues with reproduce, model cards, inference API, and detection A/B.
+`make db-init` runs Alembic to `head`. Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 continues with model cards, inference API, and detection A/B.
 
 ## Training
 
@@ -392,6 +395,17 @@ loaded = load_model(name="efficientnet_b0_tiny_imagenet", alias="production_read
 # or: load_model("<model_uuid>")
 tensor = loaded.preprocess(pil_image)  # classifiers
 logits = loaded.module(tensor.unsqueeze(0))
+```
+
+### Reproduce a training run
+
+`make reproduce RUN_ID=<uuid>` (or `python -m models.reproduce --run-id <uuid>`) rebuilds a train YAML from `training_run.resolved_config`, refuses a git SHA mismatch unless `--allow-mismatch` / `ALLOW_MISMATCH=1`, retrains, and writes `reproduce_report.json` with metric diffs under the stated CPU tolerance (default atol/rtol `1e-3`). The new catalog row sets `source_run_id` to the original run. Bit-exact GPU tensors are not required.
+
+```bash
+make run-list
+make reproduce RUN_ID=<training_run_uuid>
+# different checkout:
+make reproduce RUN_ID=<uuid> ALLOW_MISMATCH=1
 ```
 
 ### Predictions (inference logs)

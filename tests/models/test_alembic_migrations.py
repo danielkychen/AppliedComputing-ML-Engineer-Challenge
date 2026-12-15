@@ -92,7 +92,7 @@ def test_init_db_stamps_alembic_version(
 def test_upgrade_head_url_helper(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'helper.db'}"
     head = upgrade_head_url(url)
-    assert head == "0001_wave1_catalog"
+    assert head == "0002_source_run_id"
 
 
 def test_alembic_upgrade_postgres_when_available(
