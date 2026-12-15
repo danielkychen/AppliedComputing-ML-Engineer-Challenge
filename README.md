@@ -94,6 +94,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make api-down` | Stop the Compose catalog API |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
 | `make tests` | Run the pytest suite with coverage for `models`, `monitoring`, and `api` |
+| `make ci` | Targeted CI suite (lint contracts, shipped configs, transform golden, train smoke) |
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
 | `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
 | `make benchmarks` | Aggregate MLflow optimize metrics into `benchmarks/` |
@@ -115,6 +116,31 @@ make tests
 ```
 
 This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models`, `monitoring`, and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup).
+
+For a faster lineage-contract check (what GitHub Actions runs after `make lint`):
+
+```bash
+make ci
+```
+
+That suite loads every shipped job YAML under `configs/`, asserts unknown keys fail, checks transform golden hashes, and runs the CPU train smoke. A deliberately unknown YAML key or a silent transform-recipe edit fails CI.
+
+## Lineage contracts (wave 1)
+
+Wave 1 hardens train and later-job lineage without rewriting the stack:
+
+| PR | Contract |
+|----|----------|
+| 1 | Strict train YAML — unknown keys are errors |
+| 2 | Immutable hashed `files` catalog on local storage |
+| 3 | `training_runs` with submitted/resolved config, git SHA, hashed weights |
+| 4 | Append-only dataset versions with content hashes |
+| 5 | Versioned transform recipes + golden tensor hashes |
+| 6 | Same `dataset_id` / strict YAML / file hashes on optimize, validate, A/B, drift, regression |
+| 7 | Passing `evaluations` row required before `production_ready` |
+| 8 | CI for lint, shipped configs, golden transforms, and train smoke (`.github/workflows/ci.yml`) |
+
+Re-run `make db-init` after pulling schema changes from this wave. Wave 2 (Alembic, `load_model`, reproduce, model cards, inference API, detection A/B) starts after wave 1.
 
 ## Training
 
