@@ -47,6 +47,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 │   ├── db/              # Postgres catalog settings, session, tables, repos
 │   ├── dataset_cli.py   # Dataset catalog CLI (register / list / seed)
 │   ├── run_cli.py       # Training-run catalog CLI (list / get)
+│   ├── job_cli.py       # Later-job catalog CLI (list / get)
 │   ├── train.py         # Training CLI
 │   ├── optimize.py      # Optimize / export CLI
 │   ├── validate.py      # Validate / release-gate CLI
@@ -88,6 +89,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make dataset-list` | List registered datasets |
 | `make model-list` | List registered model records |
 | `make run-list` | List catalog training runs |
+| `make job-list` | List catalog optimize/validate/A-B/drift/regression runs |
 | `make api-up` | Build/start Compose `postgres` + catalog `api` (waits until healthy) |
 | `make api-down` | Stop the Compose catalog API |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
@@ -215,7 +217,7 @@ uv run python -m models.optimize \
   --model-uri models:/efficientnet_b0_tiny_imagenet/1
 ```
 
-Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `model.mlflow_model_name` (+ optional version/alias), or CLI `--model-uri`. Optional `model.weights_path` overrides the downloaded checkpoint with a local file. There is no pretrained / `<output_dir>/best.pt` fallthrough. Train and optimize always log to MLflow (`mlflow.enabled: false` is rejected). Calibration still needs a dataset (classifiers) or `yolo_data_yaml` (YOLO, from `coco_sample`). Artifacts are written under `<output_dir>/export/`:
+Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `model.mlflow_model_name` (+ optional version/alias), or CLI `--model-uri`. Optional `model.weights_path` overrides the downloaded checkpoint with a local file. There is no pretrained / `<output_dir>/best.pt` fallthrough. Train and optimize always log to MLflow (`mlflow.enabled: false` is rejected). INT8 calibration pins a catalog `dataset_id` (classifiers use an eval split; YOLO jobs resolve `data.yaml` from a `format=yolo` row). Unknown YAML keys fail at load. `make optimize` writes `submitted_config.yml` / `resolved_config.yml` with git SHA, inserts a `job_runs` row, and hashes export ONNX/engines, reports, and the resolved checkpoint into the `files` table. Artifact hashing is scoped to `<output_dir>/export/` so leftover train files in a shared output dir are not cataloged as optimize outputs. A dirty git tree is refused unless you pass `--allow-dirty` (or `make optimize CONFIG=... ALLOW_DIRTY=1`). Artifacts are written under `<output_dir>/export/`:
 
 - `model.onnx` — fp32 ONNX
 - `model_int8.onnx` — ORT static INT8 (classifiers) or Ultralytics INT8 ONNX (YOLO)
@@ -256,7 +258,7 @@ uv run python -m models.validate --config configs/validate/efficientnet_b0_tiny_
   --model-uri models:/efficientnet_b0_tiny_imagenet/1
 ```
 
-Validate always re-infers (never copies train metrics). Optional `artifacts: [pytorch, onnx, …]` also scores exports from the linked optimize run and checks `top1_drop`. On pass it logs `validation_passed=1` and sets the Postgres `production_ready` alias; on failure the CLI exits non-zero and leaves the alias alone.
+Validate always re-infers (never copies train metrics). Eval datasets pin catalog `dataset_id`; YOLO validate resolves `data.yaml` from that row. Unknown YAML keys fail at load. Optional `artifacts: [pytorch, onnx, …]` also scores exports from the linked optimize run and checks `top1_drop`. On pass it logs `validation_passed=1` and sets the Postgres `production_ready` alias; on failure the CLI exits non-zero and leaves the alias alone. Validate, A/B, drift, and regression use the same submitted/resolved snapshots, `job_runs` rows, file hashes (including embedding `.npy` / `.npz` references), and dirty-tree gate as optimize. Re-run `make db-init` after pulling this schema so `job_runs` exists.
 
 ### A/B test
 
@@ -323,18 +325,16 @@ Dataset rows are append-only versions. Registering the same slug with identical 
 
 The catalog also keeps an append-only `files` table. `store_file` hashes a local path with SHA-256 and reuses an existing row for the same `(kind, sha256)`. Reuse is content-addressed: a second path with the same bytes returns the original row even if the first URI is gone. `verify_file` recomputes the digest of the stored URI and fails if those on-disk bytes changed. After `make train`, configs, recipes, `metrics.json`, and `best.pt` are hashed into this table. Re-run `make db-init` after pulling this schema so the `files` table, CHECK constraints, and immutability triggers exist.
 
-Training configs must reference a catalog `dataset_id`. Validate / optimize / drift / A/B / regression may still use `slug` or path fallback:
+Train, optimize, validate, A/B, drift, and regression configs must pin a catalog `dataset_id`. `name` / `root` / `slug` and YOLO path fallbacks such as `yolo_data_yaml` are rejected on those jobs.
 
 ```yaml
 eval:
   dataset:
-    slug: tiny_imagenet
-    version: "1"
+    dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
     split: val
-# or: dataset_id: "<uuid>"
 ```
 
-Shipped train configs pin seed IDs (`make dataset-seed`). Validate sample [`configs/validate/efficientnet_b0_tiny_imagenet.yml`](configs/validate/efficientnet_b0_tiny_imagenet.yml) still uses `slug`. YOLO train uses catalog `format=yolo`; optimize/validate calibration can still point at `yolo_data_yaml`.
+Shipped configs pin seed IDs (`make dataset-seed`). YOLO jobs resolve `data.yaml` from the registered `format=yolo` root.
 
 ### Model records (Postgres SoT)
 

@@ -8,7 +8,7 @@ from models.optimize import main, parse_args
 
 
 def test_parse_args_requires_config():
-    args = parse_args(["--config", "configs/optimize/eff.yml"])
+    args = parse_args(["--config", "configs/optimize/eff.yml", "--allow-dirty"])
     assert args.config == "configs/optimize/eff.yml"
 
 
@@ -25,10 +25,13 @@ def test_main_prints_summary_and_skipped(capsys):
         "export_metrics": "models/artifacts/x/export/export_metrics.json",
     }
     with patch("models.optimize.optimize_from_path", return_value=summary) as mocked:
-        code = main(["--config", "configs/optimize/eff.yml"])
+        code = main(["--config", "configs/optimize/eff.yml", "--allow-dirty"])
 
     assert code == 0
-    mocked.assert_called_once_with("configs/optimize/eff.yml", model_uri=None)
+    mocked.assert_called_once()
+    assert mocked.call_args.args[0] == "configs/optimize/eff.yml"
+    assert mocked.call_args.kwargs["model_uri"] is None
+    assert mocked.call_args.kwargs["git"] is not None
     out = capsys.readouterr().out
     assert "Optimization complete." in out
     assert "engine_fp16" in out
@@ -41,7 +44,13 @@ def test_main_prints_summary_and_skipped(capsys):
 
 def test_parse_args_model_uri():
     args = parse_args(
-        ["--config", "configs/optimize/eff.yml", "--model-uri", "models:/demo/1"]
+        [
+            "--config",
+            "configs/optimize/eff.yml",
+            "--model-uri",
+            "models:/demo/1",
+            "--allow-dirty",
+        ]
     )
     assert args.model_uri == "models:/demo/1"
 
@@ -58,13 +67,14 @@ def test_main_passes_model_uri(capsys):
                     "configs/optimize/eff.yml",
                     "--model-uri",
                     "models:/demo/1",
+                    "--allow-dirty",
                 ]
             )
             == 0
         )
-    mocked.assert_called_once_with(
-        "configs/optimize/eff.yml", model_uri="models:/demo/1"
-    )
+    mocked.assert_called_once()
+    assert mocked.call_args.args[0] == "configs/optimize/eff.yml"
+    assert mocked.call_args.kwargs["model_uri"] == "models:/demo/1"
 
 
 def test_optimization_package_lazy_pipeline_exports():
