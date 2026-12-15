@@ -94,7 +94,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make api-down` | Stop the Compose catalog API |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
 | `make tests` | Run the pytest suite with coverage for `models`, `monitoring`, and `api` |
-| `make ci` | Targeted CI suite (lint contracts, shipped configs, transform golden, train smoke) |
+| `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
 | `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
 | `make benchmarks` | Aggregate MLflow optimize metrics into `benchmarks/` |

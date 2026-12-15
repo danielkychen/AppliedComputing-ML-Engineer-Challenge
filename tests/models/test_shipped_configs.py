@@ -44,11 +44,11 @@ def _job_yaml_paths() -> list[tuple[str, Path]]:
     return paths
 
 
-@pytest.mark.parametrize(
-    ("stage", "path"),
-    _job_yaml_paths(),
-    ids=[f"{stage}:{path.name}" for stage, path in _job_yaml_paths()],
-)
+_JOB_YAML_PATHS = _job_yaml_paths()
+_JOB_YAML_IDS = [f"{stage}:{path.name}" for stage, path in _JOB_YAML_PATHS]
+
+
+@pytest.mark.parametrize(("stage", "path"), _JOB_YAML_PATHS, ids=_JOB_YAML_IDS)
 def test_shipped_job_yaml_loads(
     stage: str, path: Path, seeded_catalog: dict[str, str]
 ) -> None:
@@ -57,6 +57,21 @@ def test_shipped_job_yaml_loads(
     config = loader(path)
     assert config.source_path is not None
     assert Path(config.source_path).resolve() == path.resolve()
+
+
+@pytest.mark.parametrize(("stage", "path"), _JOB_YAML_PATHS, ids=_JOB_YAML_IDS)
+def test_shipped_job_yaml_rejects_unknown_key(
+    stage: str, path: Path, tmp_path: Path, seeded_catalog: dict[str, str]
+) -> None:
+    """Acceptance lock: unknown keys on every shipped job YAML fail at load."""
+    assert seeded_catalog
+    payload = yaml.safe_load(path.read_text())
+    assert isinstance(payload, dict)
+    payload["typo_extra"] = True
+    bad_path = tmp_path / path.name
+    bad_path.write_text(yaml.safe_dump(payload))
+    with pytest.raises(ValueError, match="Unknown config key"):
+        _JOB_LOADERS[stage](bad_path)
 
 
 def test_shipped_transform_recipes_resolve() -> None:
@@ -79,17 +94,3 @@ def test_shipped_transform_recipes_resolve() -> None:
 def test_shipped_settings_yaml_parses(path: Path) -> None:
     payload = yaml.safe_load(path.read_text())
     assert isinstance(payload, dict)
-
-
-def test_unknown_key_in_train_yaml_fails_ci_contract(
-    tmp_path: Path, seeded_catalog: dict[str, str]
-) -> None:
-    """Acceptance lock: an unknown train YAML key must raise at load time."""
-    assert seeded_catalog
-    source = _CONFIGS / "train" / "resnet50_cifar100.yml"
-    payload = yaml.safe_load(source.read_text())
-    payload["data"]["typo_extra"] = True
-    path = tmp_path / "bad_train.yml"
-    path.write_text(yaml.safe_dump(payload))
-    with pytest.raises(ValueError, match="Unknown config key"):
-        load_train_config(path)
