@@ -192,6 +192,11 @@ def main(argv: list[str] | None = None) -> int:
     if history:
         metrics_path = Path(summary["output_dir"]) / "metrics.json"
         print(f"Wrote metrics to {metrics_path}")
+    from models.model_cards import maybe_write_model_card
+
+    card_path = maybe_write_model_card(summary.get("model_id"))
+    if card_path is not None:
+        print(f"Model card: {card_path}")
     return 0
 
 

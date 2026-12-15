@@ -476,4 +476,9 @@ def _run_validate_body(
     summary["resolved_weights_path"] = str(weights_path)
     if resolved.model_id and "model_id" not in summary:
         summary["model_id"] = resolved.model_id
+    from models.model_cards import maybe_write_model_card
+
+    card_path = maybe_write_model_card(summary.get("model_id"))
+    if card_path is not None:
+        summary["model_card"] = str(card_path)
     return summary

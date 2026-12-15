@@ -51,6 +51,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 │   ├── train.py         # Training CLI
 │   ├── loading.py       # Hash-checked catalog load + eval transform
 │   ├── reproduce.py     # Retrain from training_run.resolved_config
+│   ├── model_cards.py   # Markdown model cards from catalog / shipped configs
 │   ├── optimize.py      # Optimize / export CLI
 │   ├── validate.py      # Validate / release-gate CLI
 │   ├── ab_test.py       # Offline A/B test CLI
@@ -68,6 +69,8 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 ├── configs/database.yml # Operational catalog (Postgres) defaults
 ├── alembic/             # Alembic env + catalog schema revisions
 ├── alembic.ini          # Alembic config (URL from DATABASE_URL / database.yml)
+├── docs/model_cards/    # Shipped starter model cards (ResNet / EfficientNet / YOLO)
+├── outputs/model_cards/ # Catalog-backed cards from train/validate (gitignored)
 ├── benchmarks/          # Aggregated comparison reports (make benchmarks)
 ├── tests/               # Test suite
 ├── scripts/             # Utility scripts (download, setup, docker helpers)
@@ -92,6 +95,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make dataset-seed` | Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults |
 | `make dataset-list` | List registered datasets |
 | `make model-list` | List registered model records |
+| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`SHIPPED=1` for ResNet/EfficientNet/YOLO starters in `docs/`) |
 | `make run-list` | List catalog training runs |
 | `make job-list` | List catalog optimize/validate/A-B/drift/regression runs |
 | `make api-up` | Build/start Compose `postgres` + catalog `api` (waits until healthy) |
@@ -147,8 +151,9 @@ Wave 1 hardens train and later-job lineage without rewriting the stack:
 | 9 | Alembic migrations — `make db-init` runs `upgrade head`; SQLModel stays the schema source |
 | 10 | `load_model` — verify `artifact_file_id`, rebuild from `training_run.resolved_config`, attach eval transform |
 | 11 | `reproduce` — retrain from a `training_run`, compare CPU metrics, link `source_run_id` |
+| 12 | Model cards — catalog cards under `outputs/model_cards/`; starters in `docs/`; CLI `model_cli card` |
 
-`make db-init` runs Alembic to `head`. Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 continues with model cards, inference API, and detection A/B.
+`make db-init` runs Alembic to `head`. Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR. Wave 2 continues with inference API and detection A/B.
 
 ## Training
 
@@ -407,6 +412,20 @@ make reproduce RUN_ID=<training_run_uuid>
 # different checkout:
 make reproduce RUN_ID=<uuid> ALLOW_MISMATCH=1
 ```
+
+### Model cards
+
+Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (dataset id/version, transform pin, train + evaluation metrics, intended use, limitations). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. Starter cards for the three shipped experiments (ResNet CIFAR-100, EfficientNet Tiny-ImageNet, YOLOv8n COCO sample) live in `docs/model_cards/`:
+
+```bash
+make model-card SHIPPED=1
+# after train/validate:
+make model-card ID=<model_uuid>
+# or:
+uv run python -m models.model_cli card --id <model_uuid>
+```
+
+Known limits always include slower CPU INT8 and TensorRT skipped without GPU; head-only fine-tune is noted when `freeze.backbone` was set.
 
 ### Predictions (inference logs)
 

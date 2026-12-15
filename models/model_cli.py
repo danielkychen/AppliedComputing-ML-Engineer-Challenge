@@ -1,4 +1,4 @@
-"""CLI for the model catalog: list, get, promote, retire."""
+"""CLI for the model catalog: list, get, promote, retire, card."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from models.db.repositories.models import (
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
 from models.db.tables.models import MODEL_ALIASES, ModelRecord
+from models.model_cards import write_model_card, write_shipped_model_cards
 
 
 def _model_to_dict(row: ModelRecord) -> dict:
@@ -129,6 +130,24 @@ def _cmd_retire(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_card(args: argparse.Namespace) -> int:
+    try:
+        if args.shipped:
+            written = write_shipped_model_cards()
+            for item in written:
+                print(f"Wrote {item.path}")
+            return 0
+        if not args.id:
+            print("Provide --id <uuid> or --shipped", file=sys.stderr)
+            return 2
+        paths = write_model_card(args.id)
+        print(f"Wrote {paths.path}")
+        return 0
+    except (FileNotFoundError, ModelNotFoundError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the model CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -171,6 +190,18 @@ def build_parser() -> argparse.ArgumentParser:
     retire.add_argument("--id", required=True)
     retire.set_defaults(func=_cmd_retire)
 
+    card = sub.add_parser(
+        "card",
+        help="Write outputs/model_cards/<name>.md from catalog lineage",
+    )
+    card.add_argument("--id", default=None, help="Model UUID")
+    card.add_argument(
+        "--shipped",
+        action="store_true",
+        help="Write starter cards under docs/model_cards/ for shipped configs",
+    )
+    card.set_defaults(func=_cmd_card)
+
     return parser
 
 
@@ -178,6 +209,10 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point for ``python -m models.model_cli``."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "card":
+        # Starter cards / arg errors do not need the catalog DB.
+        if getattr(args, "shipped", False) or not args.id:
+            return int(args.func(args))
     settings = load_database_settings(args.config)
     if not settings.enabled:
         print("database.enabled is false; model catalog CLI disabled", file=sys.stderr)
