@@ -62,6 +62,7 @@ def create_training_run(
     git_sha: str | None = None,
     git_dirty: bool = False,
     reproducible: bool = True,
+    source_run_id: uuid.UUID | str | None = None,
 ) -> TrainingRun:
     """Insert a ``running`` training-run row.
 
@@ -82,6 +83,7 @@ def create_training_run(
         git_sha: ``HEAD`` SHA when available.
         git_dirty: Whether the working tree was dirty.
         reproducible: False when the tree was dirty or ``HEAD`` was missing.
+        source_run_id: Optional parent training run (reproduce lineage).
 
     Returns:
         Persisted ``TrainingRun``.
@@ -108,6 +110,7 @@ def create_training_run(
         git_sha=git_sha,
         git_dirty=bool(git_dirty),
         reproducible=bool(reproducible),
+        source_run_id=_optional_uuid(source_run_id),
         created_at=now,
         updated_at=now,
     )

@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests ci check-all train optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list run-list job-list api-dev api-up api-down
+.PHONY: download_all_datasets lint format docstrings tests ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list run-list job-list api-dev api-up api-down
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -27,6 +27,7 @@ ci: ## Targeted CI suite: contracts, shipped configs, transform golden, train sm
 	uv run pytest \
 		tests/models/test_alembic_migrations.py \
 		tests/models/test_load_model.py \
+		tests/models/test_reproduce.py \
 		tests/models/test_train_config.py \
 		tests/models/test_job_contracts.py \
 		tests/models/test_shipped_configs.py \
@@ -38,6 +39,12 @@ ci: ## Targeted CI suite: contracts, shipped configs, transform golden, train sm
 train: ## Train from a YAML config (CONFIG=configs/train/....yml; ALLOW_DIRTY=1 to permit a dirty tree)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make train CONFIG=configs/train/resnet50_cifar100.yml"; exit 1; fi
 	uv run python -m models.train --config $(CONFIG) $(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,)
+
+reproduce: ## Reproduce a training_run (RUN_ID=<uuid>; ALLOW_MISMATCH=1 / ALLOW_DIRTY=1 optional)
+	@if [ -z "$(RUN_ID)" ]; then echo "Usage: make reproduce RUN_ID=<training_run_uuid>"; exit 1; fi
+	uv run python -m models.reproduce --run-id $(RUN_ID) \
+		$(if $(filter 1 true yes TRUE YES,$(ALLOW_MISMATCH)),--allow-mismatch,) \
+		$(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,)
 
 optimize: ## Export/quantize from a YAML config (CONFIG=configs/optimize/....yml; ALLOW_DIRTY=1 to permit a dirty tree)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make optimize CONFIG=configs/optimize/efficientnet_b0_tiny_imagenet.yml"; exit 1; fi

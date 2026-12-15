@@ -94,6 +94,7 @@ def start_training_run(
     *,
     git: GitState,
     reproducible: bool,
+    source_run_id: uuid.UUID | str | None = None,
 ) -> TrainingRun | None:
     """Snapshot configs, catalog them, and insert a ``running`` run.
 
@@ -101,6 +102,7 @@ def start_training_run(
         config: Loaded train config.
         git: Git SHA / dirty state for this invocation.
         reproducible: Whether the run is considered reproducible.
+        source_run_id: Optional parent run when this train is a reproduce.
 
     Returns:
         Created ``TrainingRun``, or ``None`` when the catalog is disabled.
@@ -161,6 +163,7 @@ def start_training_run(
             git_sha=git.sha,
             git_dirty=git.dirty,
             reproducible=reproducible,
+            source_run_id=source_run_id,
         )
 
 

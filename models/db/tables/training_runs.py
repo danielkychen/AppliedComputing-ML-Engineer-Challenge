@@ -59,6 +59,11 @@ class TrainingRun(SQLModel, table=True):
     mlflow_run_id: str | None = Field(default=None, max_length=128)
     model_id: uuid.UUID | None = Field(default=None, foreign_key="model_records.id")
     artifact_file_id: uuid.UUID | None = Field(default=None, foreign_key="files.id")
+    source_run_id: uuid.UUID | None = Field(
+        default=None,
+        foreign_key="training_runs.id",
+        index=True,
+    )
     error: str | None = Field(default=None, max_length=16384)
     created_at: datetime = Field(
         default_factory=_utc_now,
@@ -98,6 +103,7 @@ class TrainingRunRead(SQLModel):
     mlflow_run_id: str | None = None
     model_id: uuid.UUID | None = None
     artifact_file_id: uuid.UUID | None = None
+    source_run_id: uuid.UUID | None = None
     error: str | None = None
     created_at: datetime
     updated_at: datetime
