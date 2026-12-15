@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests check-all train optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list run-list job-list api-dev api-up api-down
+.PHONY: download_all_datasets lint format docstrings tests ci check-all train optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list run-list job-list api-dev api-up api-down
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -22,6 +22,16 @@ tests: ## Run the pytest suite with coverage
 	# with current torch/triton builds. Measure first-party packages only.
 	uv run coverage run -m pytest tests/ -v
 	uv run coverage report --include='models/*,monitoring/*,api/*' --show-missing --fail-under=90
+
+ci: ## Targeted CI suite: contracts, shipped configs, transform golden, train smoke
+	uv run pytest \
+		tests/models/test_train_config.py \
+		tests/models/test_job_contracts.py \
+		tests/models/test_shipped_configs.py \
+		tests/models/test_transform_golden.py \
+		tests/models/test_transforms.py \
+		tests/models/test_train_smoke.py \
+		-v --tb=short
 
 train: ## Train from a YAML config (CONFIG=configs/train/....yml; ALLOW_DIRTY=1 to permit a dirty tree)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make train CONFIG=configs/train/resnet50_cifar100.yml"; exit 1; fi
