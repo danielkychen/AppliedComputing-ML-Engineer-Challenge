@@ -74,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Gates PASSED — production_ready set to {uri}")
     else:
         print("Gates PASSED — promote_production_ready disabled; alias unchanged.")
+    card = summary.get("model_card")
+    if card:
+        print(f"Model card: {card}")
     return 0
 
 

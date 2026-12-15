@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list run-list job-list api-dev api-up api-down
+.PHONY: download_all_datasets lint format docstrings tests ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -28,6 +28,7 @@ ci: ## Targeted CI suite: contracts, shipped configs, transform golden, train sm
 		tests/models/test_alembic_migrations.py \
 		tests/models/test_load_model.py \
 		tests/models/test_reproduce.py \
+		tests/models/test_model_cards.py \
 		tests/models/test_train_config.py \
 		tests/models/test_job_contracts.py \
 		tests/models/test_shipped_configs.py \
@@ -86,6 +87,16 @@ dataset-list: ## List registered datasets
 
 model-list: ## List registered model records
 	uv run python -m models.model_cli list
+
+model-card: ## Write model card(s): ID=<uuid> or SHIPPED=1 for the three starter cards
+	@if [ "$(SHIPPED)" = "1" ] || [ "$(SHIPPED)" = "true" ]; then \
+		uv run python -m models.model_cli card --shipped; \
+	elif [ -z "$(ID)" ]; then \
+		echo "Usage: make model-card ID=<model_uuid>   OR   make model-card SHIPPED=1"; \
+		exit 1; \
+	else \
+		uv run python -m models.model_cli card --id $(ID); \
+	fi
 
 run-list: ## List catalog training runs
 	uv run python -m models.run_cli list
