@@ -70,18 +70,31 @@ def transforms_search_dirs() -> list[Path]:
     return dirs
 
 
-def _recipe_identity(path: Path) -> tuple[str, str] | None:
-    """Return ``(name, version)`` from a recipe YAML, or ``None`` if incomplete."""
+def _recipe_identity(path: Path) -> tuple[str, str]:
+    """Return ``(name, version)`` from a recipe YAML.
+
+    Args:
+        path: Recipe file to inspect.
+
+    Returns:
+        Declared recipe name and version.
+
+    Raises:
+        ValueError: The file cannot be read, is not a mapping, or omits
+            ``name`` / ``version``.
+    """
     try:
-        raw = yaml.safe_load(path.read_text()) or {}
-    except (OSError, yaml.YAMLError):
-        return None
+        raw = yaml.safe_load(path.read_text())
+    except OSError as exc:
+        raise ValueError(f"Cannot read transform recipe {path}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in transform recipe {path}: {exc}") from exc
     if not isinstance(raw, dict):
-        return None
+        raise ValueError(f"Transform recipe must be a mapping: {path}")
     name = str(raw.get("name") or "").strip()
     version = str(raw.get("version") or "").strip()
     if not name or not version:
-        return None
+        raise ValueError(f"Transform recipe {path} must declare name and version")
     return name, version
 
 
@@ -92,7 +105,8 @@ def list_transform_recipes() -> dict[tuple[str, str], Path]:
         Mapping of recipe identity to the YAML path.
 
     Raises:
-        ValueError: Two files declare the same name and version.
+        ValueError: A recipe file is incomplete, or two files declare the
+            same name and version.
     """
     index: dict[tuple[str, str], Path] = {}
     for directory in transforms_search_dirs():
@@ -101,8 +115,6 @@ def list_transform_recipes() -> dict[tuple[str, str], Path]:
         paths = sorted(directory.glob("*.yml")) + sorted(directory.glob("*.yaml"))
         for path in paths:
             identity = _recipe_identity(path)
-            if identity is None:
-                continue
             resolved = path.resolve()
             existing = index.get(identity)
             if existing is not None and existing != resolved:
@@ -144,6 +156,61 @@ def resolve_recipe_version(name: str, version: str) -> Path:
             f"Valid recipes: {format_valid_recipes()}"
         )
     return path
+
+
+def parse_recipe_pin(raw: Any, *, field: str) -> tuple[str, str, Path]:
+    """Require a ``{name, version}`` mapping and resolve the released recipe.
+
+    Args:
+        raw: Config value expected to be a mapping with ``name`` and ``version``.
+        field: Dotted config path used in error messages.
+
+    Returns:
+        ``(name, version, recipe_path)`` for the released recipe.
+
+    Raises:
+        ValueError: The pin is missing, malformed, unknown, or has extra keys.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(f"{field} must be a mapping with name and version")
+    extra = sorted(set(raw) - {"name", "version"})
+    if extra:
+        extra_txt = ", ".join(extra)
+        raise ValueError(
+            f"Unknown config key(s) under {field}: {extra_txt}. Allowed: name, version"
+        )
+    name = str(raw.get("name") or "").strip()
+    version = str(raw.get("version") or "").strip()
+    if not name or not version:
+        raise ValueError(f"{field} requires name and version")
+    return name, version, resolve_recipe_version(name, version)
+
+
+def resolve_config_recipe_pin(
+    data: dict[str, Any], *, field: str
+) -> tuple[str, str, str]:
+    """Resolve a required ``transforms`` pin from a config mapping.
+
+    Args:
+        data: Mapping that should contain ``transforms: {name, version}``.
+        field: Parent config path, for example ``eval`` or ``calibration``.
+
+    Returns:
+        ``(name, version, recipe_path)`` with ``recipe_path`` as a string.
+
+    Raises:
+        ValueError: The legacy ``transforms_recipe`` key is present, or the
+            pin is missing / unknown.
+    """
+    if "transforms_recipe" in data:
+        raise ValueError(
+            f"{field}.transforms_recipe is no longer supported; "
+            f"pin {field}.transforms.name and {field}.transforms.version"
+        )
+    name, version, path = parse_recipe_pin(
+        data.get("transforms"), field=f"{field}.transforms"
+    )
+    return name, version, str(path)
 
 
 def resolve_recipe_path(recipe: str | Path) -> Path:

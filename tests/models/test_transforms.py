@@ -7,10 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import yaml
 from PIL import Image
 
 from models.data.transforms import (
     build_compose_from_steps,
+    list_transform_recipes,
     load_transform_recipe,
     resolve_recipe_path,
     resolve_recipe_version,
@@ -110,6 +112,84 @@ data:
     )
     with pytest.raises(ValueError, match="data.transforms must be a mapping"):
         load_train_config(path)
+
+
+def test_omitted_train_transforms_rejected(catalog_db: Path, tmp_path: Path):
+    from tests.models.conftest import register_catalog_dataset
+
+    dataset_id = register_catalog_dataset(
+        slug="cifar_omitted_transforms",
+        format="cifar100",
+        root=tmp_path / "cifar",
+        num_classes=100,
+    )
+    path = tmp_path / "cfg.yml"
+    path.write_text(
+        f"""
+model:
+  architecture: resnet
+  variant: resnet18
+data:
+  train_dataset: {{dataset_id: {dataset_id}, split: train}}
+  val_dataset: {{dataset_id: {dataset_id}, split: test}}
+"""
+    )
+    with pytest.raises(ValueError, match="data.transforms must be a mapping"):
+        load_train_config(path)
+
+
+def test_incomplete_recipe_yaml_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    recipes_dir = tmp_path / "transforms"
+    recipes_dir.mkdir()
+    (recipes_dir / "broken.yml").write_text("name: broken\ntrain: []\nval: []\n")
+    monkeypatch.setenv("TRANSFORMS_DIRS", str(recipes_dir))
+    with pytest.raises(ValueError, match="must declare name and version"):
+        list_transform_recipes()
+
+
+def test_validate_eval_pin_survives_second_recipe_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from models.validation.config import load_validate_config
+    from tests.models.conftest import publish_transform_recipe
+
+    source = resolve_recipe_version("imagenet_classify", "1")
+    raw = yaml.safe_load(source.read_text())
+    raw["version"] = "2"
+    publish_transform_recipe(tmp_path, monkeypatch, raw, filename="imagenet_v2.yml")
+
+    data_root = tmp_path / "images"
+    for cls in ("a", "b"):
+        (data_root / cls).mkdir(parents=True)
+        Image.new("RGB", (16, 16), color=(1, 2, 3)).save(data_root / cls / "0.png")
+    cfg_path = tmp_path / "validate.yml"
+    cfg_path.write_text(
+        f"""
+experiment:
+  name: pin_v1
+  output_dir: {tmp_path / "out"}
+model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 2
+  mlflow_model_name: demo
+  mlflow_model_version: "1"
+eval:
+  dataset:
+    name: image_folder
+    root: {data_root}
+    split: val
+  transforms:
+    name: imagenet_classify
+    version: "1"
+"""
+    )
+    config = load_validate_config(cfg_path)
+    assert config.eval.transforms_name == "imagenet_classify"
+    assert config.eval.transforms_version == "1"
+    assert Path(config.eval.transforms_recipe).name == "imagenet_classify.yml"
 
 
 def test_transforms_recipe_key_rejected(catalog_db: Path, tmp_path: Path):

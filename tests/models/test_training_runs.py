@@ -177,6 +177,8 @@ def test_train_cli_records_run_and_survives_source_edit(
     assert (output_dir / "resolved_config.yml").is_file()
     resolved = yaml.safe_load((output_dir / "resolved_config.yml").read_text())
     assert resolved["data"]["train_dataset"]["root"]
+    assert resolved["data"]["transforms"]["name"] == "smoke_recipe"
+    assert resolved["data"]["transforms"]["version"] == "1"
     assert resolved["data"]["transforms"]["recipe_path"]
 
     config_path.write_text(config_path.read_text() + "\n# edited after train\n")
@@ -327,6 +329,8 @@ def test_dump_resolved_classify_includes_roots(seeded_catalog: dict[str, str]) -
     config = load_train_config("configs/train/resnet50_cifar100.yml")
     payload = dump_resolved_train_config(config)
     assert payload["data"]["train_dataset"]["root"]
+    assert payload["data"]["transforms"]["name"] == "cifar100_classify"
+    assert payload["data"]["transforms"]["version"] == "1"
     assert payload["data"]["transforms"]["recipe_path"]
     assert payload["train"]["epochs"] == 20
 

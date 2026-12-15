@@ -89,7 +89,9 @@ def test_classifier_config_requires_datasets(tmp_path: Path):
         yaml.dump(
             {
                 "model": {"architecture": "resnet", "variant": "resnet18"},
-                "data": {},
+                "data": {
+                    "transforms": {"name": "cifar100_classify", "version": "1"},
+                },
             }
         )
     )
@@ -106,6 +108,7 @@ def test_classifier_config_requires_dataset_id(tmp_path: Path):
                 "data": {
                     "train_dataset": {"split": "train"},
                     "val_dataset": {"split": "test"},
+                    "transforms": {"name": "cifar100_classify", "version": "1"},
                 },
             }
         )
