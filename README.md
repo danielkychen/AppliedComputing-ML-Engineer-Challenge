@@ -22,6 +22,16 @@ make download_all_datasets
 
 Datasets already present under `datasets/<name>/` are skipped on re-run.
 
+### CPU-only PyTorch (and the GPU override)
+
+On Linux, `uv sync` installs CPU-only `torch` / `torchvision` wheels from the PyTorch CPU index (`[tool.uv.sources]` in `pyproject.toml`). This skips about 3 GB of CUDA libraries that Part 1 never uses. macOS and Windows get CPU wheels from PyPI as before.
+
+To use a CUDA GPU on Linux (TensorRT export, CUDA training or latency):
+
+1. Change the `pytorch-cpu` index `url` in `pyproject.toml` to the CUDA index for your driver. Pick it with the selector on pytorch.org; for example `https://download.pytorch.org/whl/cu<version>`.
+2. Run `uv lock && uv sync`.
+3. Don't commit those two changes. CI and the shared lock stay CPU-only.
+
 ### Download a single dataset
 
 ```bash

@@ -544,7 +544,7 @@ Phase F removes noise and makes the repo cheap to run and check. F2 and F3 land 
 
 ### F2 · CPU-only PyTorch wheels
 
-**Why:** `uv sync` on Linux pulls about 3 GB of CUDA wheels. CI frees runner disk space just to install them, and the Docker image carries them.
+**Why:** `uv sync` on Linux pulls about 3 GB of CUDA wheels, and CI frees runner disk space just to install them. (The Docker image builds only the catalog API and already leaves PyTorch out.)
 
 **Change:**
 
@@ -552,7 +552,7 @@ Phase F removes noise and makes the repo cheap to run and check. F2 and F3 land 
 - Relock, and remove the "Free disk space" CI step.
 - Document a GPU override in the README.
 
-**Done when:** CI sync time and the Docker image size both drop, recorded in the PR description.
+**Done when:** `uv.lock` has no `nvidia-*` CUDA wheels (only the pure-Python `nvidia-ml-py` that Ultralytics needs), `torch.version.cuda` is `None` on Linux, and the CI sync time drops, recorded in the PR description.
 
 ### F3 · Full test suite with coverage in CI
 
