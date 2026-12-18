@@ -186,7 +186,9 @@ def list_yolo_val_pairs(
     if not val_path.is_absolute():
         val_path = (root / val_path).resolve()
     image_paths = _resolve_yolo_image_paths(val_path, root=root)
-    pairs = [(image_path, _image_to_label_path(image_path)) for image_path in image_paths]
+    pairs = [
+        (image_path, _image_to_label_path(image_path)) for image_path in image_paths
+    ]
     pairs.sort(key=lambda item: str(item[0]))
     if max_images is not None:
         pairs = pairs[: max(0, int(max_images))]
