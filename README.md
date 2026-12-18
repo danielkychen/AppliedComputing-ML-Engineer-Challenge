@@ -136,6 +136,8 @@ make tests
 
 This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models`, `monitoring`, and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup).
 
+GitHub Actions runs `make tests` as its own job ("Full test suite + coverage") on every PR, with the 90% gate enforced, and uploads `coverage.xml` and `htmlcov/` as the `coverage-report` artifact. To write those files locally after `make tests`, run `make coverage-files`. CI has no `datasets/`, so tests that need downloaded data are skipped there.
+
 For a faster lineage-contract check (what GitHub Actions runs after `make lint`):
 
 ```bash
