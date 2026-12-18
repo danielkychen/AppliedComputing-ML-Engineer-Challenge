@@ -196,6 +196,162 @@ def test_train_yaml_from_resolved_keeps_pins_only() -> None:
     assert set(payload["data"]["transforms"]) == {"name", "version"}
 
 
+def _classifier_resolved() -> dict:
+    return {
+        "experiment": {"name": "x", "output_dir": "old", "seed": 1, "device": "cpu"},
+        "model": {
+            "architecture": "resnet",
+            "variant": "resnet18",
+            "num_classes": 2,
+            "pretrained": False,
+            "freeze": {"backbone": True},
+        },
+        "data": {
+            "train_dataset": {
+                "dataset_id": "11111111-1111-1111-1111-111111111111",
+                "split": "train",
+            },
+            "val_dataset": {
+                "dataset_id": "22222222-2222-2222-2222-222222222222",
+            },
+            "transforms": {"name": "smoke_recipe", "version": "1"},
+        },
+        "train": {
+            "epochs": 1,
+            "batch_size": 2,
+            "optimizer": {"name": "sgd", "lr": 0.01},
+            "scheduler": {"name": "none", "t_max": None},
+        },
+        "logging": {},
+    }
+
+
+def test_train_yaml_from_resolved_keeps_optional_classifier_knobs() -> None:
+    resolved = _classifier_resolved()
+    resolved["mlflow"] = {"enabled": False}
+    resolved["train"]["amp"] = False
+    resolved["train"]["grad_clip"] = 1.0
+    resolved["train"]["early_stopping"] = {
+        "patience": 3,
+        "monitor": "val_loss",
+        "mode": "min",
+    }
+    payload = train_yaml_from_resolved(resolved, output_dir="/tmp/repro")
+    assert payload["mlflow"] == {"enabled": False}
+    assert payload["train"]["amp"] is False
+    assert payload["train"]["grad_clip"] == 1.0
+    assert payload["train"]["early_stopping"] == {
+        "patience": 3,
+        "monitor": "val_loss",
+        "mode": "min",
+    }
+    assert payload["data"]["val_dataset"]["split"] == "val"
+    assert "t_max" not in payload["train"]["scheduler"]
+
+
+def test_train_yaml_from_resolved_projects_yolo() -> None:
+    resolved = {
+        "model": {
+            "architecture": "YOLO",
+            "variant": "yolov8n",
+            "pretrained": False,
+            "weights_path": None,
+            "num_classes": 80,
+        },
+        "data": {"dataset_id": "33333333-3333-3333-3333-333333333333"},
+        "train": {
+            "epochs": 2,
+            "mixed_precision": {"enabled": True},
+            "yolo_kwargs": {"mosaic": 0.0},
+        },
+    }
+    payload = train_yaml_from_resolved(resolved, output_dir="/tmp/yolo-repro")
+    assert payload["model"]["architecture"] == "yolo"
+    assert "num_classes" not in payload["model"]
+    assert payload["model"]["weights_path"] is None
+    assert payload["data"] == {
+        "dataset_id": "33333333-3333-3333-3333-333333333333",
+        "image_size": 640,
+        "num_workers": 4,
+    }
+    assert payload["train"]["mixed_precision"] == {"enabled": True}
+    assert payload["train"]["yolo_kwargs"] == {"mosaic": 0.0}
+    assert payload["experiment"]["name"] == "reproduce"
+
+
+@pytest.mark.parametrize(
+    ("mutate", "match"),
+    [
+        (lambda _r: "not-a-mapping", "resolved_config must be a mapping"),
+        (lambda r: {**r, "model": "resnet"}, "model must be a mapping"),
+        (
+            lambda r: {**r, "model": {**r["model"], "architecture": "  "}},
+            "architecture is required",
+        ),
+        (lambda r: {**r, "experiment": ["cpu"]}, "experiment must be a mapping"),
+        (lambda r: {**r, "logging": ["info"]}, "logging must be a mapping"),
+        (
+            lambda r: {**r, "model": {**r["model"], "freeze": "backbone"}},
+            "freeze must be a mapping",
+        ),
+        (lambda r: {**r, "data": ["train"]}, "data must be a mapping"),
+        (
+            lambda r: {
+                **r,
+                "data": {**r["data"], "train_dataset": "id-only"},
+            },
+            "train_dataset must be a mapping",
+        ),
+        (
+            lambda r: {
+                **r,
+                "data": {
+                    **r["data"],
+                    "train_dataset": {"split": "train"},
+                },
+            },
+            "train_dataset.dataset_id is required",
+        ),
+        (
+            lambda r: {**r, "data": {**r["data"], "transforms": "smoke"}},
+            "transforms must be a mapping",
+        ),
+        (
+            lambda r: {
+                **r,
+                "data": {**r["data"], "transforms": {"name": "smoke_recipe"}},
+            },
+            "transforms requires name and version",
+        ),
+        (lambda r: {**r, "train": ["epochs"]}, "train must be a mapping"),
+        (
+            lambda r: {**r, "train": {**r["train"], "optimizer": "sgd"}},
+            "optimizer must be a mapping",
+        ),
+        (
+            lambda r: {**r, "train": {**r["train"], "scheduler": "none"}},
+            "scheduler must be a mapping",
+        ),
+    ],
+)
+def test_train_yaml_from_resolved_rejects_malformed_classifier(
+    mutate, match: str
+) -> None:
+    resolved = mutate(_classifier_resolved())
+    with pytest.raises(ValueError, match=match):
+        train_yaml_from_resolved(resolved, output_dir="/tmp/repro")  # type: ignore[arg-type]
+
+
+def test_train_yaml_from_resolved_requires_yolo_dataset_id() -> None:
+    resolved = {
+        "model": {"architecture": "yolo", "variant": "yolov8n"},
+        "data": {"image_size": 640},
+        "train": {"epochs": 1},
+    }
+    with pytest.raises(ValueError, match="dataset_id is required for YOLO"):
+        train_yaml_from_resolved(resolved, output_dir="/tmp/repro")
+
+
 def test_compare_metrics_match_and_diff() -> None:
     assert compare_metrics({"a": 1.0}, {"a": 1.0000001}, atol=1e-3) == []
     diffs = compare_metrics({"a": 1.0}, {"a": 1.5}, atol=1e-3)
@@ -318,7 +474,10 @@ def test_main_exits_nonzero_on_metric_mismatch(
     (tmp_path / "repro_out" / "best.pt").write_bytes(b"ckpt")
 
     with (
-        patch("models.reproduce.inspect_git", return_value=GitState(sha="same_sha", dirty=False)),
+        patch(
+            "models.reproduce.inspect_git",
+            return_value=GitState(sha="same_sha", dirty=False),
+        ),
         patch("models.reproduce.train_classifier", return_value=fake_summary),
     ):
         assert (

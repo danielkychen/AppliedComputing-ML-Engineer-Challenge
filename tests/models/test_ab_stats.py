@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
+import pytest
 
 from models.validation.ab import (
     bootstrap_macro_f1_ci,
@@ -185,7 +188,9 @@ def test_list_yolo_val_pairs_nested_and_txt_list(tmp_path):
     (root / "labels" / "val" / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n")
 
     nested_yaml = root / "data_nested.yaml"
-    nested_yaml.write_text("path: .\ntrain: images/train\nval: images/val\nnames: {0: a}\n")
+    nested_yaml.write_text(
+        "path: .\ntrain: images/train\nval: images/val\nnames: {0: a}\n"
+    )
     pairs = list_yolo_val_pairs(nested_yaml)
     assert len(pairs) == 1
     assert pairs[0][0] == img.resolve()
@@ -194,7 +199,117 @@ def test_list_yolo_val_pairs_nested_and_txt_list(tmp_path):
     list_txt = root / "val_list.txt"
     list_txt.write_text(f"{img}\n")
     list_yaml = root / "data_list.yaml"
-    list_yaml.write_text(f"path: .\ntrain: images/train\nval: {list_txt.name}\nnames: {{0: a}}\n")
+    list_yaml.write_text(
+        f"path: .\ntrain: images/train\nval: {list_txt.name}\nnames: {{0: a}}\n"
+    )
     list_pairs = list_yolo_val_pairs(list_yaml)
     assert len(list_pairs) == 1
     assert list_pairs[0][1] == (root / "labels" / "val" / "a.txt").resolve()
+
+
+def _write_yolo_pair(root: Path, name: str = "a.jpg"):
+    from PIL import Image
+
+    (root / "images" / "val").mkdir(parents=True, exist_ok=True)
+    (root / "labels" / "val").mkdir(parents=True, exist_ok=True)
+    img = root / "images" / "val" / name
+    Image.new("RGB", (8, 8), color=(1, 2, 3)).save(img)
+    label = root / "labels" / "val" / f"{Path(name).stem}.txt"
+    label.write_text("0 0.5 0.5 0.2 0.2\n")
+    return img, label
+
+
+def test_list_yolo_val_pairs_single_image_relative_list_and_max_images(tmp_path):
+    from models.validation.detect_eval import list_yolo_val_pairs
+
+    root = tmp_path / "ds"
+    img_a, _label_a = _write_yolo_pair(root, "a.jpg")
+    img_b, _label_b = _write_yolo_pair(root, "b.jpg")
+
+    image_yaml = root / "data_image.yaml"
+    image_yaml.write_text(
+        f"path: {root}\ntrain: images/val\nval: {img_a}\nnames: {{0: a}}\n"
+    )
+    image_pairs = list_yolo_val_pairs(image_yaml)
+    assert image_pairs == [
+        (img_a.resolve(), (root / "labels" / "val" / "a.txt").resolve())
+    ]
+
+    list_txt = root / "val_rel.txt"
+    list_txt.write_text(
+        "# skip me\n\nimages/val/b.jpg\nimages/val/missing.jpg\nnotes.md\n"
+    )
+    list_yaml = root / "data_rel.yaml"
+    list_yaml.write_text("path: .\nval: val_rel.txt\nnames: {0: a}\n")
+    rel_pairs = list_yolo_val_pairs(list_yaml, max_images=1)
+    assert len(rel_pairs) == 1
+    assert rel_pairs[0][0] == img_b.resolve()
+
+    capped = list_yolo_val_pairs(image_yaml.parent / "data_rel.yaml", max_images=0)
+    assert capped == []
+
+
+def test_list_yolo_val_pairs_fallback_label_beside_image(tmp_path):
+    from PIL import Image
+
+    from models.validation.detect_eval import list_yolo_val_pairs
+
+    root = tmp_path / "flat"
+    root.mkdir()
+    img = root / "solo.jpg"
+    Image.new("RGB", (4, 4), color=(9, 8, 7)).save(img)
+    yaml_path = root / "data.yaml"
+    yaml_path.write_text("path: .\nval: .\nnames: {0: a}\n")
+    pairs = list_yolo_val_pairs(yaml_path)
+    assert len(pairs) == 1
+    assert pairs[0][0] == img.resolve()
+    assert pairs[0][1] == (root / "solo.txt").resolve()
+
+
+def test_list_yolo_val_pairs_rejects_bad_yaml_and_paths(tmp_path):
+    from models.validation.detect_eval import list_yolo_val_pairs
+
+    not_mapping = tmp_path / "list.yaml"
+    not_mapping.write_text("- images/val\n")
+    with pytest.raises(ValueError, match="must be a mapping"):
+        list_yolo_val_pairs(not_mapping)
+
+    missing_split = tmp_path / "no_split.yaml"
+    missing_split.write_text("path: .\nnames: {0: a}\n")
+    with pytest.raises(ValueError, match="missing val/train"):
+        list_yolo_val_pairs(missing_split)
+
+    missing_path = tmp_path / "missing.yaml"
+    missing_path.write_text("path: .\nval: images/val\nnames: {0: a}\n")
+    with pytest.raises(ValueError, match="does not exist"):
+        list_yolo_val_pairs(missing_path)
+
+    bad_entry = tmp_path / "notes.yaml"
+    notes = tmp_path / "notes.md"
+    notes.write_text("not labels\n")
+    bad_entry.write_text("path: .\nval: notes.md\nnames: {0: a}\n")
+    with pytest.raises(ValueError, match="image dir, image file, or .txt list"):
+        list_yolo_val_pairs(bad_entry)
+
+
+def test_load_yolo_labels_converts_xywhn_and_skips_invalid_lines(tmp_path):
+    from models.validation.detect_eval import load_yolo_labels
+
+    missing_boxes, missing_cls = load_yolo_labels(
+        tmp_path / "missing.txt", img_w=100, img_h=50
+    )
+    assert missing_boxes.shape == (0, 4)
+    assert missing_cls.shape == (0,)
+
+    empty = tmp_path / "empty.txt"
+    empty.write_text("# no boxes\nbad line\n")
+    empty_boxes, empty_cls = load_yolo_labels(empty, img_w=100, img_h=50)
+    assert empty_boxes.shape == (0, 4)
+    assert empty_cls.tolist() == []
+
+    labels = tmp_path / "ok.txt"
+    labels.write_text("0 0.5 0.5 0.2 0.4\n1 0.25 0.25 0.5 0.5\nshort\n")
+    boxes, classes = load_yolo_labels(labels, img_w=100, img_h=50)
+    assert classes.tolist() == [0, 1]
+    np.testing.assert_allclose(boxes[0], [40.0, 15.0, 60.0, 35.0], atol=1e-5)
+    np.testing.assert_allclose(boxes[1], [0.0, 0.0, 50.0, 25.0], atol=1e-5)

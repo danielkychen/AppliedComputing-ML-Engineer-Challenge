@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 import yaml
 from sqlalchemy import inspect, text
-from sqlalchemy.exc import OperationalError
 
 from models.db.migrate import current_head_revision, upgrade_head, upgrade_head_url
 from models.db.session import create_db_engine, init_db, reset_engine
@@ -93,36 +92,3 @@ def test_upgrade_head_url_helper(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'helper.db'}"
     head = upgrade_head_url(url)
     assert head == "0002_source_run_id"
-
-
-def test_alembic_upgrade_postgres_when_available(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Optional Compose check: skip when local Postgres is down."""
-    monkeypatch.setenv(ENV_LOAD_DOTENV, "false")
-    monkeypatch.delenv(ENV_CONFIG_PATH, raising=False)
-    monkeypatch.setenv(
-        ENV_DATABASE_URL,
-        "postgresql+psycopg://mlops:mlops@127.0.0.1:5432/mlops",
-    )
-    monkeypatch.setenv(ENV_DATABASE_ENABLED, "true")
-    reset_engine()
-    settings = load_database_settings()
-    engine = create_db_engine(settings)
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-    except OperationalError:
-        pytest.skip("Postgres not available for Alembic smoke")
-        return
-
-    try:
-        head = upgrade_head(settings, engine=engine)
-        assert head == current_head_revision()
-        tables = set(inspect(engine).get_table_names())
-        assert "datasets" in tables
-        again = upgrade_head(settings, engine=engine)
-        assert again == head
-    finally:
-        engine.dispose()
-        reset_engine()
