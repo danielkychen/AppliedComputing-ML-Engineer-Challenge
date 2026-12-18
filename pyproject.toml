@@ -34,6 +34,19 @@ dev = [
     "ruff>=0.8",
 ]
 
+# CPU-only PyTorch on Linux: the default PyPI torch wheel pulls ~3 GB of
+# CUDA/NVIDIA libraries this project never uses (Part 1 is CPU only, and
+# TensorRT is skipped without CUDA). macOS and Windows already get CPU
+# wheels from PyPI. For a GPU machine, see "GPU override" in the README.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
