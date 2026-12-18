@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down
+.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -17,11 +17,17 @@ format: ## Format code with ruff
 docstrings: ## Check docstring coverage (interrogate)
 	uv run interrogate models api
 
+COVERAGE_INCLUDE := 'models/*,monitoring/*,api/*'
+
 tests: ## Run the pytest suite with coverage
 	# Prefer ``coverage run`` over pytest-cov: the pytest-cov plugin can abort
 	# with current torch/triton builds. Measure first-party packages only.
 	uv run coverage run -m pytest tests/ -v
-	uv run coverage report --include='models/*,monitoring/*,api/*' --show-missing --fail-under=90
+	uv run coverage report --include=$(COVERAGE_INCLUDE) --show-missing --fail-under=90
+
+coverage-files: ## Write coverage.xml and htmlcov/ from the last `make tests` run
+	uv run coverage xml --include=$(COVERAGE_INCLUDE) --fail-under=0 -o coverage.xml
+	uv run coverage html --include=$(COVERAGE_INCLUDE) --fail-under=0 -d htmlcov
 
 ci: ## Targeted CI suite: contracts, shipped configs, transform golden, train smoke
 	uv run pytest \
