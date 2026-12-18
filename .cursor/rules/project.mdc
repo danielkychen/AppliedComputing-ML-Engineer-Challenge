@@ -1,0 +1,48 @@
+---
+description: Repo rules for every agent working on the ML Engineer Challenge
+alwaysApply: true
+---
+
+# Repo rules
+
+## Stack
+
+- Python 3.12, managed with uv (`uv.lock` is committed). Install with `uv sync --frozen`.
+- First-party packages: `models/` and `api/`. Tests live in `tests/`.
+- ruff for linting and formatting (line length 88). interrogate checks docstring coverage.
+- Use Google-style docstrings on every new public function, class and module.
+
+## Scope
+
+- Each branch implements exactly one PR from `docs/plans/part1_remediation.md`. Read that PR's section (Why / Change / Tests / Done when) before you start.
+- Touch only the files and areas the PR names. If you must change anything else, say why in your reply and in the PR description.
+- Don't edit `docs/plans/`, `.cursor/`, `.github/` or branch settings unless the PR is about them.
+- Don't regenerate `benchmarks/`, `reports/` or `docs/model_cards/` unless the PR is E3 or E4.
+
+## Conventions
+
+- YAML configs are strict. Every new key must be parsed and validated, and unknown keys must still fail. Extend `tests/models/test_shipped_configs.py` when you add a config file.
+- Transform recipes are versioned. To change one, add a new version with golden hashes in `tests/models/test_transform_golden.py`. Never edit a shipped recipe in place.
+- Configs pin catalog `dataset_id` UUIDs. Don't change existing pins.
+- Any change to a catalog table needs a new Alembic revision under `alembic/versions/`.
+- Every behaviour change needs tests. Prefer tiny models and fake loaders, so tests run without datasets, a GPU or network access.
+
+## Running things
+
+- Don't run training, optimize, validate, A/B, drift or regression on real data. Those runs are long, the CPU is shared with other agents, and they refuse a dirty git tree.
+- Run tests the way CI does, off the developer database:
+
+  ```bash
+  export DATABASE_LOAD_DOTENV=false DATABASE_ENABLED=false
+  make lint
+  make ci
+  uv run pytest <the test files you added or changed> -q
+  ```
+
+- The full suite (`make tests`, about 20 minutes, 90% coverage gate) runs in CI. Run it locally only when asked.
+
+## Finishing
+
+- Report the output of the checks above.
+- List the files you changed and how each change maps to the PR's "Done when".
+- Leave `git status` clean of artifacts, datasets, `.env`, `mlruns/` and `models/artifacts/`.
