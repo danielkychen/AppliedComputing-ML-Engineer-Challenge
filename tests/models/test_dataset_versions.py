@@ -80,6 +80,24 @@ def test_remote_uri_hash_is_rejected() -> None:
         compute_dataset_content_hash("s3://bucket/data")
 
 
+def test_file_root_manifest_hash_changes_with_bytes(tmp_path: Path) -> None:
+    root = tmp_path / "single.bin"
+    root.write_bytes(b"aaaa")
+    first = compute_dataset_content_hash(root)
+    assert first == compute_dataset_content_hash(root)
+    root.write_bytes(b"bbbb")
+    second = compute_dataset_content_hash(root)
+    assert first != second
+    assert first != compute_dataset_content_hash(tmp_path)
+
+
+def test_non_file_dataset_root_is_rejected(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    with pytest.raises(ValueError, match="file or directory"):
+        compute_dataset_content_hash(fifo)
+
+
 def test_reregister_identical_content_reuses_version(catalog_db: Path) -> None:
     root = catalog_db / "same"
     root.mkdir()
