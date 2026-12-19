@@ -98,6 +98,7 @@ def _write_manifest(
             "warmup": config.benchmark.warmup,
             "runs": config.benchmark.runs,
             "intra_op_threads": config.benchmark.intra_op_threads,
+            "batch_sizes": list(config.benchmark.batch_sizes),
         },
         "environment": environment,
         "weights_resolution": (
@@ -136,6 +137,7 @@ def _optimize_params(
         "variant": config.model.variant,
         "image_size": config.export.image_size,
         "batch_size": config.export.batch_size,
+        "batch_sizes": ",".join(str(size) for size in config.benchmark.batch_sizes),
         "opset": config.export.opset,
         "formats": ",".join(config.export.formats),
         "weights_source": resolved.source,

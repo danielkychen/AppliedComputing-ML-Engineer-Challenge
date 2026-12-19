@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ _METRIC_KEYS = _SCALAR_METRIC_KEYS + _CPU_STAT_KEYS + _GPU_STAT_KEYS
 _METRIC_SUFFIXES = tuple(
     sorted((f"__{key}" for key in _METRIC_KEYS), key=len, reverse=True)
 )
+_BATCH_STEM_RE = re.compile(r"^(?P<stem>.+)__b(?P<batch>[1-9]\d*)$")
 
 
 @dataclass(frozen=True)
@@ -90,11 +92,26 @@ def metric_stem_to_artifact(stem: str) -> str:
     return stem
 
 
+def _split_batch_stem(stem: str) -> tuple[str, int | None]:
+    """Split ``model_onnx__b8`` into ``(model_onnx, 8)`` when present."""
+    match = _BATCH_STEM_RE.match(stem)
+    if match is None:
+        return stem, None
+    return match.group("stem"), int(match.group("batch"))
+
+
 def _artifacts_from_flat_metrics(
     metrics: dict[str, float],
-) -> dict[str, dict[str, float]]:
-    """Group ``model_onnx__size_mb``-style metrics back into per-file dicts."""
+) -> tuple[dict[str, dict[str, float]], dict[tuple[str, int], dict[str, float]]]:
+    """Group flat metrics into primary artifacts and per-batch entries.
+
+    Returns:
+        ``(legacy_files, batched_files)`` where ``legacy_files`` uses
+        unprefixed stems and ``batched_files`` is keyed by
+        ``(artifact, batch_size)``.
+    """
     files: dict[str, dict[str, float]] = {}
+    batched: dict[tuple[str, int], dict[str, float]] = {}
     for key, value in metrics.items():
         matched_suffix = next(
             (suffix for suffix in _METRIC_SUFFIXES if key.endswith(suffix)),
@@ -104,15 +121,19 @@ def _artifacts_from_flat_metrics(
             continue
         stem = key[: -len(matched_suffix)]
         metric_name = matched_suffix[2:]  # strip leading __
-        artifact = metric_stem_to_artifact(stem)
-        files.setdefault(artifact, {})[metric_name] = float(value)
-    return files
+        base_stem, batch_size = _split_batch_stem(stem)
+        artifact = metric_stem_to_artifact(base_stem)
+        if batch_size is None:
+            files.setdefault(artifact, {})[metric_name] = float(value)
+        else:
+            batched.setdefault((artifact, batch_size), {})[metric_name] = float(value)
+    return files, batched
 
 
 def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
     """Build benchmark rows from one MLflow optimize ``RunSummary``."""
-    files = _artifacts_from_flat_metrics(run.metrics)
-    if not files:
+    files, batched = _artifacts_from_flat_metrics(run.metrics)
+    if not files and not batched:
         return []
 
     params = run.params
@@ -139,47 +160,82 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
     if model_uri == "":
         model_uri = None
 
-    rows: list[BenchmarkRow] = []
-    for artifact, entry in sorted(files.items(), key=lambda item: item[0]):
-        stem = artifact.replace(".", "_")
-        latency_error = params.get(f"{stem}__latency_error") or None
+    batched_artifacts = {artifact for artifact, _batch in batched}
+
+    def _make_row(
+        artifact: str,
+        entry: dict[str, float],
+        *,
+        batch_size: int | None,
+        latency_error: str | None,
+    ) -> BenchmarkRow:
         p50 = _optional_float(entry.get("cpu_p50"))
         latency_ms_cpu = _optional_float(entry.get("latency_ms_cpu"))
         if p50 is None:
             p50 = latency_ms_cpu
         if latency_ms_cpu is None:
             latency_ms_cpu = p50
+        return BenchmarkRow(
+            experiment=str(experiment),
+            model_type=str(model_type),
+            variant=str(variant),
+            artifact=artifact,
+            export_dir=export_dir,
+            image_size=_optional_int(params.get("image_size")),
+            batch_size=batch_size,
+            size_mb=_optional_float(entry.get("size_mb")),
+            latency_ms_cpu=latency_ms_cpu,
+            latency_ms_gpu=_optional_float(entry.get("latency_ms_gpu")),
+            p50=p50,
+            p90=_optional_float(entry.get("cpu_p90")),
+            p99=_optional_float(entry.get("cpu_p99")),
+            mean=_optional_float(entry.get("cpu_mean")),
+            std=_optional_float(entry.get("cpu_std")),
+            throughput_ips=_optional_float(entry.get("cpu_throughput_ips")),
+            latency_error=latency_error,
+            run_id=run.run_id,
+            model_uri=model_uri,
+            source="mlflow",
+        )
+
+    rows: list[BenchmarkRow] = []
+    for artifact, batch_size in sorted(batched, key=lambda item: (item[0], item[1])):
+        entry = batched[(artifact, batch_size)]
+        stem = artifact.replace(".", "_")
+        latency_error = (
+            params.get(f"{stem}__b{batch_size}__latency_error")
+            or params.get(f"{stem}__latency_error")
+            or None
+        )
         rows.append(
-            BenchmarkRow(
-                experiment=str(experiment),
-                model_type=str(model_type),
-                variant=str(variant),
-                artifact=artifact,
-                export_dir=export_dir,
-                image_size=_optional_int(params.get("image_size")),
-                batch_size=_optional_int(params.get("batch_size")),
-                size_mb=_optional_float(entry.get("size_mb")),
-                latency_ms_cpu=latency_ms_cpu,
-                latency_ms_gpu=_optional_float(entry.get("latency_ms_gpu")),
-                p50=p50,
-                p90=_optional_float(entry.get("cpu_p90")),
-                p99=_optional_float(entry.get("cpu_p99")),
-                mean=_optional_float(entry.get("cpu_mean")),
-                std=_optional_float(entry.get("cpu_std")),
-                throughput_ips=_optional_float(entry.get("cpu_throughput_ips")),
+            _make_row(
+                artifact,
+                entry,
+                batch_size=batch_size,
                 latency_error=latency_error,
-                run_id=run.run_id,
-                model_uri=model_uri,
-                source="mlflow",
+            )
+        )
+    for artifact, entry in sorted(files.items(), key=lambda item: item[0]):
+        if artifact in batched_artifacts:
+            continue
+        stem = artifact.replace(".", "_")
+        latency_error = params.get(f"{stem}__latency_error") or None
+        rows.append(
+            _make_row(
+                artifact,
+                entry,
+                batch_size=_optional_int(params.get("batch_size")),
+                latency_error=latency_error,
             )
         )
     return rows
 
 
 def _row_key(row: BenchmarkRow) -> str:
+    batch = row.batch_size if row.batch_size is not None else "na"
     if row.export_dir:
-        return f"export:{row.export_dir}::{row.artifact}"
-    return f"experiment:{row.experiment}::{row.artifact}"
+        return f"export:{row.export_dir}::{row.artifact}::b{batch}"
+    return f"experiment:{row.experiment}::{row.artifact}::b{batch}"
 
 
 def collect_mlflow_optimize_rows(
@@ -195,7 +251,14 @@ def collect_mlflow_optimize_rows(
             if key not in by_key:
                 by_key[key] = row
     rows = list(by_key.values())
-    rows.sort(key=lambda row: (row.experiment, row.artifact, row.export_dir))
+    rows.sort(
+        key=lambda row: (
+            row.experiment,
+            row.artifact,
+            row.batch_size if row.batch_size is not None else -1,
+            row.export_dir,
+        )
+    )
     return rows
 
 

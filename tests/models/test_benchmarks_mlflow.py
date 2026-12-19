@@ -196,6 +196,112 @@ def test_write_benchmark_report_includes_mlflow_count(mlflow_env: Path, tmp_path
     assert "run_id" in (out / "comparison.md").read_text()
 
 
+def test_rows_from_optimize_run_emits_one_row_per_batch(mlflow_env: Path):
+    from models.mlflow_tracking.stage_runs import flatten_export_file_metrics
+
+    files = {
+        "pytorch": {
+            "size_mb": 5.0,
+            "batch_size": 1,
+            "latency_ms_cpu": 7.0,
+            "latency_cpu": {
+                "p50": 7.0,
+                "p90": 8.0,
+                "p99": 9.0,
+                "mean": 7.2,
+                "std": 0.3,
+                "throughput_ips": 140.0,
+            },
+            "batches": {
+                "1": {
+                    "size_mb": 5.0,
+                    "batch_size": 1,
+                    "latency_ms_cpu": 7.0,
+                    "latency_cpu": {
+                        "p50": 7.0,
+                        "p90": 8.0,
+                        "p99": 9.0,
+                        "mean": 7.2,
+                        "std": 0.3,
+                        "throughput_ips": 140.0,
+                    },
+                },
+                "8": {
+                    "size_mb": 5.0,
+                    "batch_size": 8,
+                    "latency_ms_cpu": 18.0,
+                    "latency_cpu": {
+                        "p50": 18.0,
+                        "p90": 19.0,
+                        "p99": 20.0,
+                        "mean": 18.1,
+                        "std": 0.4,
+                        "throughput_ips": 440.0,
+                    },
+                },
+            },
+        },
+        "model.onnx": {
+            "size_mb": 2.0,
+            "batch_size": 1,
+            "latency_ms_cpu": 4.0,
+            "latency_cpu": {
+                "p50": 4.0,
+                "p90": 4.5,
+                "p99": 5.0,
+                "mean": 4.1,
+                "std": 0.2,
+                "throughput_ips": 250.0,
+            },
+            "batches": {
+                "1": {
+                    "size_mb": 2.0,
+                    "latency_ms_cpu": 4.0,
+                    "latency_cpu": {
+                        "p50": 4.0,
+                        "p90": 4.5,
+                        "p99": 5.0,
+                        "mean": 4.1,
+                        "std": 0.2,
+                        "throughput_ips": 250.0,
+                    },
+                },
+                "8": {
+                    "size_mb": 2.0,
+                    "latency_ms_cpu": 11.0,
+                    "latency_cpu": {
+                        "p50": 11.0,
+                        "p90": 12.0,
+                        "p99": 13.0,
+                        "mean": 11.2,
+                        "std": 0.3,
+                        "throughput_ips": 720.0,
+                    },
+                },
+            },
+        },
+    }
+    flat = flatten_export_file_metrics({"files": files})
+    assert flat["model_onnx__latency_ms_cpu"] == 4.0
+    assert flat["latency_ms_cpu"] == 4.0
+    assert flat["model_onnx__b8__cpu_p50"] == 11.0
+    assert flat["pytorch__b1__cpu_p50"] == 7.0
+    _log_optimize(
+        experiment_name="sweep_opt",
+        export_dir=None,
+        files=files,
+    )
+    run = search_runs_by_stage(STAGE_OPTIMIZE)[0]
+    rows = rows_from_optimize_run(run)
+    keys = {(row.artifact, row.batch_size) for row in rows}
+    assert keys == {
+        ("pytorch", 1),
+        ("pytorch", 8),
+        ("model.onnx", 1),
+        ("model.onnx", 8),
+    }
+
+
 def test_flatten_stem_inverse_matches_logging():
     files = {
         "model.onnx": {"size_mb": 1.0},

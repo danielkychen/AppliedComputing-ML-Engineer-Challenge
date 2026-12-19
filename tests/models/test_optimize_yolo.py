@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from models.optimization.config import (
+    BenchmarkConfig,
     DetectCalibrationConfig,
     DetectOptimizeConfig,
     ExportConfig,
@@ -302,3 +303,68 @@ def test_yolo_int8_export_failure_is_skipped(tmp_path: Path):
 
     assert result.artifacts["onnx_int8"] is None
     assert "export failed" in result.skipped["onnx_int8"]
+
+
+def test_yolo_batch_sweep_uses_dynamic_export_and_one_row_per_size(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"weights")
+    produced_onnx = tmp_path / "best.onnx"
+    mock_model = MagicMock()
+    seen_batches: list[int] = []
+
+    def fake_export(**kwargs):
+        produced_onnx.write_bytes(b"fake-onnx")
+        return str(produced_onnx)
+
+    def fake_metrics(path, *, image_size, batch_size, **kwargs):
+        seen_batches.append(batch_size)
+        return {
+            "size_mb": 0.1,
+            "latency_ms_cpu": float(batch_size),
+            "latency_cpu": {
+                "p50": float(batch_size),
+                "p90": float(batch_size),
+                "p99": float(batch_size),
+                "mean": float(batch_size),
+                "std": 0.0,
+                "throughput_ips": 100.0,
+            },
+        }
+
+    mock_model.export.side_effect = fake_export
+    mock_model.nn_module = MagicMock()
+
+    config = DetectOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="y", output_dir=str(tmp_path / "out")),
+        model=OptimizeModelConfig(
+            architecture="yolo",
+            variant="yolov8n",
+            weights_path=str(weights),
+        ),
+        export=ExportConfig(formats=["onnx"], image_size=32, batch_size=1, opset=18),
+        calibration=DetectCalibrationConfig(),
+        benchmark=BenchmarkConfig(
+            warmup=0, runs=1, intra_op_threads=1, batch_sizes=[1, 8]
+        ),
+    )
+
+    with (
+        patch("models.optimization.yolo_export.YoloModel", return_value=mock_model),
+        patch(
+            "models.optimization.yolo_export.onnx_file_metrics",
+            side_effect=fake_metrics,
+        ),
+        patch(
+            "models.optimization.yolo_export.sweep_pytorch_file_metrics",
+            return_value={"size_mb": 0.2, "batch_size": 1, "latency_ms_cpu": 3.0},
+        ),
+    ):
+        result = export_yolo(config)
+
+    assert mock_model.export.call_args.kwargs["dynamic"] is True
+    assert seen_batches == [1, 8]
+    onnx_metrics = result.metrics["files"]["model.onnx"]
+    assert onnx_metrics["latency_ms_cpu"] == 1.0
+    assert set(onnx_metrics["batches"]) == {"1", "8"}
+    assert onnx_metrics["batches"]["8"]["latency_ms_cpu"] == 8.0
+    assert "pytorch" in result.metrics["files"]

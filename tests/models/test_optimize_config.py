@@ -49,6 +49,7 @@ def test_load_optimize_config_benchmark_defaults(tmp_path: Path):
     assert loaded.benchmark.warmup == 10
     assert loaded.benchmark.runs == 100
     assert loaded.benchmark.intra_op_threads == 0
+    assert loaded.benchmark.batch_sizes == [1]
 
 
 def test_load_optimize_config_parses_benchmark_block(tmp_path: Path):
@@ -63,12 +64,18 @@ def test_load_optimize_config_parses_benchmark_block(tmp_path: Path):
             weights_path=str(weights),
         ),
         "export": {"formats": ["onnx"]},
-        "benchmark": {"warmup": 2, "runs": 8, "intra_op_threads": 4},
+        "benchmark": {
+            "warmup": 2,
+            "runs": 8,
+            "intra_op_threads": 4,
+            "batch_sizes": [1, 8],
+        },
     }
     loaded = load_optimize_config(_write_optimize_yaml(tmp_path / "opt.yml", cfg))
     assert loaded.benchmark.warmup == 2
     assert loaded.benchmark.runs == 8
     assert loaded.benchmark.intra_op_threads == 4
+    assert loaded.benchmark.batch_sizes == [1, 8]
 
 
 def test_load_optimize_config_rejects_unknown_benchmark_keys(tmp_path: Path):
@@ -87,6 +94,29 @@ def test_load_optimize_config_rejects_unknown_benchmark_keys(tmp_path: Path):
     }
     path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
     with pytest.raises(ValueError, match="Unknown config key"):
+        load_optimize_config(path)
+
+
+@pytest.mark.parametrize(
+    "batch_sizes",
+    [[], [0], [-1], [1, 1], [1.5], "1", [True]],
+)
+def test_load_optimize_config_rejects_invalid_batch_sizes(tmp_path: Path, batch_sizes):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+        "benchmark": {"batch_sizes": batch_sizes},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="benchmark.batch_sizes"):
         load_optimize_config(path)
 
 

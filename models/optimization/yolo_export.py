@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from models.architectures.yolo import YoloModel
-from models.optimization.benchmark import engine_file_metrics, onnx_file_metrics
+from models.optimization.benchmark import (
+    engine_file_metrics,
+    onnx_file_metrics,
+    sweep_onnx_file_metrics,
+    sweep_pytorch_file_metrics,
+)
 from models.optimization.config import DetectOptimizeConfig
 from models.optimization.formats import (
     ENGINE_FP16,
@@ -112,6 +117,16 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
     artifacts: dict[str, str | None] = {}
     skipped: dict[str, str] = {}
     metrics: dict = {"files": {}}
+    batch_sizes = list(config.benchmark.batch_sizes)
+    metrics["files"]["pytorch"] = sweep_pytorch_file_metrics(
+        model,
+        weights_path=config.model.weights_path,
+        image_size=config.export.image_size,
+        batch_sizes=batch_sizes,
+        warmup=config.benchmark.warmup,
+        runs=config.benchmark.runs,
+        intra_op_threads=config.benchmark.intra_op_threads,
+    )
 
     # Ultralytics writes exports next to the checkpoint; pretrained defaults land
     # in CWD. Search both locations, and exclude int8 names for FP32 picks.
@@ -130,6 +145,9 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
 
     imgsz = config.export.image_size
     data_yaml = config.calibration.yolo_data_yaml
+    # Ultralytics ONNX is static batch-1 unless dynamic=True. Only flip that
+    # when the benchmark sweep needs more than one batch size.
+    onnx_dynamic = len(batch_sizes) > 1
 
     if ONNX in formats:
         result = model.export(
@@ -137,6 +155,7 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
             imgsz=imgsz,
             simplify=True,
             opset=config.export.opset,
+            dynamic=onnx_dynamic,
         )
         src = resolve_export_path(
             result,
@@ -146,13 +165,14 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
         )
         dest = _copy_if_needed(src, export_dir / "model.onnx")
         artifacts[ONNX_FP32] = str(dest)
-        metrics["files"]["model.onnx"] = onnx_file_metrics(
+        metrics["files"]["model.onnx"] = sweep_onnx_file_metrics(
             dest,
             image_size=imgsz,
-            batch_size=config.export.batch_size,
+            batch_sizes=batch_sizes,
             warmup=config.benchmark.warmup,
             runs=config.benchmark.runs,
             intra_op_threads=config.benchmark.intra_op_threads,
+            measure=onnx_file_metrics,
         )
 
     if ONNX_INT8 in formats:
@@ -166,6 +186,7 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
                 data=data_yaml,
                 simplify=True,
                 opset=config.export.opset,
+                dynamic=onnx_dynamic,
             )
             src = resolve_export_path(
                 result,
@@ -175,13 +196,14 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
             )
             dest = _copy_if_needed(src, export_dir / "model_int8.onnx")
             artifacts[ONNX_INT8] = str(dest)
-            metrics["files"]["model_int8.onnx"] = onnx_file_metrics(
+            metrics["files"]["model_int8.onnx"] = sweep_onnx_file_metrics(
                 dest,
                 image_size=imgsz,
-                batch_size=config.export.batch_size,
+                batch_sizes=batch_sizes,
                 warmup=config.benchmark.warmup,
                 runs=config.benchmark.runs,
                 intra_op_threads=config.benchmark.intra_op_threads,
+                measure=onnx_file_metrics,
             )
         except Exception as exc:  # noqa: BLE001
             skipped[ONNX_INT8] = str(exc)

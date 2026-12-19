@@ -8,6 +8,8 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -566,6 +568,239 @@ def onnx_file_metrics(
     return metrics
 
 
+@contextmanager
+def _torch_thread_limit(intra_op_threads: int):
+    """Temporarily match PyTorch intra-op threads to the ORT setting."""
+    import torch
+
+    previous: int | None = None
+    if intra_op_threads > 0:
+        previous = int(torch.get_num_threads())
+        torch.set_num_threads(int(intra_op_threads))
+    try:
+        yield
+    finally:
+        if previous is not None:
+            torch.set_num_threads(previous)
+
+
+def _resolve_benchmark_module(model: Any) -> Any:
+    """Return the torch module timed for the PyTorch eager baseline."""
+    if hasattr(model, "backbone"):
+        return model.backbone
+    if hasattr(model, "nn_module"):
+        return model.nn_module
+    return model
+
+
+def benchmark_pytorch(
+    model: Any,
+    *,
+    image_size: int,
+    batch_size: int,
+    warmup: int = _DEFAULT_WARMUP,
+    runs: int = _DEFAULT_RUNS,
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
+) -> dict[str, float]:
+    """Return CPU eager latency stats for a loaded checkpoint.
+
+    Args:
+        model: Classifier wrapper, YOLO wrapper, or ``nn.Module``.
+        image_size: Spatial size of the dummy NCHW input.
+        batch_size: Leading dimension of the dummy input.
+        warmup: Untimed warmup iterations.
+        runs: Timed iterations.
+        intra_op_threads: Torch thread count (``0`` = runtime default).
+
+    Returns:
+        Stats dict from :func:`latency_stats`.
+    """
+    import torch
+
+    module = _resolve_benchmark_module(model)
+    device = torch.device("cpu")
+    if hasattr(module, "to"):
+        module = module.to(device)
+    if hasattr(module, "eval"):
+        module.eval()
+    dummy = torch.randn(batch_size, 3, image_size, image_size, device=device)
+    with _torch_thread_limit(intra_op_threads), torch.inference_mode():
+        for _ in range(warmup):
+            module(dummy)
+        times: list[float] = []
+        for _ in range(runs):
+            start = time.perf_counter()
+            module(dummy)
+            times.append((time.perf_counter() - start) * 1000.0)
+    return latency_stats(times, batch_size=batch_size)
+
+
+def pytorch_file_metrics(
+    model: Any,
+    *,
+    weights_path: str | Path | None,
+    image_size: int,
+    batch_size: int,
+    benchmark: bool = True,
+    warmup: int = _DEFAULT_WARMUP,
+    runs: int = _DEFAULT_RUNS,
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
+) -> dict[str, Any]:
+    """Size (+ optional CPU eager latency stats) metrics for a checkpoint.
+
+    Args:
+        model: Loaded classifier, YOLO wrapper, or ``nn.Module``.
+        weights_path: Checkpoint file used for ``size_mb``.
+        image_size: Spatial size of the dummy input.
+        batch_size: Batch size for the timed forward pass.
+        benchmark: When false, record size only.
+        warmup: Untimed warmup iterations.
+        runs: Timed iterations.
+        intra_op_threads: Torch thread count (``0`` = runtime default).
+
+    Returns:
+        Metrics mapping with ``size_mb`` and optional CPU latency stats.
+    """
+    size_mb = 0.0
+    if weights_path is not None:
+        path = Path(weights_path)
+        if path.is_file():
+            size_mb = file_size_mb(path)
+    metrics: dict[str, Any] = {"size_mb": size_mb, "batch_size": int(batch_size)}
+    if not benchmark:
+        return metrics
+    try:
+        cpu_stats = benchmark_pytorch(
+            model,
+            image_size=image_size,
+            batch_size=batch_size,
+            warmup=warmup,
+            runs=runs,
+            intra_op_threads=intra_op_threads,
+        )
+        _store_latency_stats(metrics, device="cpu", stats=cpu_stats)
+    except Exception as exc:  # noqa: BLE001 — keep export successful
+        metrics["latency_error"] = f"cpu: {exc}"
+    return metrics
+
+
+def _attach_batch_metrics(
+    primary: dict[str, Any],
+    *,
+    batch_sizes: Sequence[int],
+    measure: Callable[[int], dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep the first batch at the top level and nest a sweep under ``batches``."""
+    sizes = [int(size) for size in batch_sizes] or [1]
+    metrics = dict(primary)
+    metrics["batch_size"] = sizes[0]
+    if len(sizes) == 1:
+        return metrics
+    batches: dict[str, Any] = {str(sizes[0]): dict(primary)}
+    batches[str(sizes[0])]["batch_size"] = sizes[0]
+    for size in sizes[1:]:
+        entry = dict(measure(size))
+        entry["batch_size"] = size
+        batches[str(size)] = entry
+    metrics["batches"] = batches
+    return metrics
+
+
+def sweep_onnx_file_metrics(
+    path: Path,
+    *,
+    image_size: int,
+    batch_sizes: Sequence[int],
+    benchmark: bool = True,
+    warmup: int = _DEFAULT_WARMUP,
+    runs: int = _DEFAULT_RUNS,
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
+    measure: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Run :func:`onnx_file_metrics` for each requested batch size.
+
+    Args:
+        path: Exported ONNX graph.
+        image_size: Spatial size used when an input dim is dynamic.
+        batch_sizes: Batch sizes to time; the first is the primary result.
+        benchmark: When false, record size only.
+        warmup: Untimed warmup iterations.
+        runs: Timed iterations.
+        intra_op_threads: ORT intra-op thread count (``0`` = runtime default).
+        measure: Optional metrics function with the ``onnx_file_metrics``
+            signature. Defaults to :func:`onnx_file_metrics`.
+
+    Returns:
+        Primary-batch metrics, plus a ``batches`` map when sweeping.
+    """
+    metric_fn = measure or onnx_file_metrics
+    sizes = [int(size) for size in batch_sizes] or [1]
+
+    def _measure(batch_size: int) -> dict[str, Any]:
+        return metric_fn(
+            path,
+            image_size=image_size,
+            batch_size=batch_size,
+            benchmark=benchmark,
+            warmup=warmup,
+            runs=runs,
+            intra_op_threads=intra_op_threads,
+        )
+
+    return _attach_batch_metrics(
+        _measure(sizes[0]),
+        batch_sizes=sizes,
+        measure=_measure,
+    )
+
+
+def sweep_pytorch_file_metrics(
+    model: Any,
+    *,
+    weights_path: str | Path | None,
+    image_size: int,
+    batch_sizes: Sequence[int],
+    benchmark: bool = True,
+    warmup: int = _DEFAULT_WARMUP,
+    runs: int = _DEFAULT_RUNS,
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
+) -> dict[str, Any]:
+    """Run :func:`pytorch_file_metrics` for each requested batch size.
+
+    Args:
+        model: Loaded classifier, YOLO wrapper, or ``nn.Module``.
+        weights_path: Checkpoint file used for ``size_mb``.
+        image_size: Spatial size of the dummy input.
+        batch_sizes: Batch sizes to time; the first is the primary result.
+        benchmark: When false, record size only.
+        warmup: Untimed warmup iterations.
+        runs: Timed iterations.
+        intra_op_threads: Torch thread count (``0`` = runtime default).
+
+    Returns:
+        Primary-batch metrics, plus a ``batches`` map when sweeping.
+    """
+    sizes = [int(size) for size in batch_sizes] or [1]
+
+    def _measure(batch_size: int) -> dict[str, Any]:
+        return pytorch_file_metrics(
+            model,
+            weights_path=weights_path,
+            image_size=image_size,
+            batch_size=batch_size,
+            benchmark=benchmark,
+            warmup=warmup,
+            runs=runs,
+            intra_op_threads=intra_op_threads,
+        )
+
+    return _attach_batch_metrics(
+        _measure(sizes[0]),
+        batch_sizes=sizes,
+        measure=_measure,
+    )
+
+
 def engine_file_metrics(
     path: Path,
     *,
@@ -609,34 +844,50 @@ def format_benchmark_report(metrics: dict[str, Any]) -> str:
 
     lines = ["Benchmark results:"]
     for name, entry in files.items():
-        parts = [f"size={float(entry.get('size_mb', 0.0)):.3f} MB"]
-        cpu_p50 = _cpu_p50_ms(entry)
-        raw_stats = entry.get("latency_cpu")
-        stats = raw_stats if isinstance(raw_stats, dict) else {}
-        if cpu_p50 is not None:
-            parts.append(f"cpu={cpu_p50:.3f} ms")
-            if stats.get("p90") is not None:
-                parts.append(f"p90={float(stats['p90']):.3f} ms")
-            if stats.get("throughput_ips") is not None:
-                parts.append(f"{float(stats['throughput_ips']):.2f} img/s")
-        gpu_stats = (
-            entry.get("latency_gpu")
-            if isinstance(entry.get("latency_gpu"), dict)
-            else {}
+        batches = (
+            entry.get("batches") if isinstance(entry.get("batches"), dict) else None
         )
-        if "latency_ms_gpu" in entry:
-            parts.append(f"gpu={float(entry['latency_ms_gpu']):.3f} ms")
-        elif gpu_stats.get("p50") is not None:
-            parts.append(f"gpu={float(gpu_stats['p50']):.3f} ms")
-        skipped = entry.get("skipped") if isinstance(entry.get("skipped"), dict) else {}
-        if skipped.get("gpu") and "latency_ms_gpu" not in entry:
-            parts.append("gpu=n/a")
-        if "latency_error" in entry and (
-            cpu_p50 is None and "latency_ms_gpu" not in entry
-        ):
-            parts.append(f"latency skipped ({entry['latency_error']})")
-        elif "latency_error" in entry and "latency_ms_gpu" not in entry:
-            # CPU succeeded but GPU failed — only note GPU skip briefly.
-            parts.append("gpu=n/a")
-        lines.append(f"  {name}: " + ", ".join(parts))
+        if batches:
+            for batch_key, batch_entry in batches.items():
+                if not isinstance(batch_entry, dict):
+                    continue
+                label = f"{name} batch={batch_key}"
+                lines.append(
+                    "  " + label + ": " + ", ".join(_format_metric_parts(batch_entry))
+                )
+            continue
+        parts = _format_metric_parts(entry)
+        batch_size = entry.get("batch_size")
+        label = f"{name} batch={batch_size}" if batch_size is not None else name
+        lines.append(f"  {label}: " + ", ".join(parts))
     return "\n".join(lines)
+
+
+def _format_metric_parts(entry: dict[str, Any]) -> list[str]:
+    """Format size / latency fragments for one benchmark metrics entry."""
+    parts = [f"size={float(entry.get('size_mb', 0.0)):.3f} MB"]
+    cpu_p50 = _cpu_p50_ms(entry)
+    raw_stats = entry.get("latency_cpu")
+    stats = raw_stats if isinstance(raw_stats, dict) else {}
+    if cpu_p50 is not None:
+        parts.append(f"cpu={cpu_p50:.3f} ms")
+        if stats.get("p90") is not None:
+            parts.append(f"p90={float(stats['p90']):.3f} ms")
+        if stats.get("throughput_ips") is not None:
+            parts.append(f"{float(stats['throughput_ips']):.2f} img/s")
+    gpu_stats = (
+        entry.get("latency_gpu") if isinstance(entry.get("latency_gpu"), dict) else {}
+    )
+    if "latency_ms_gpu" in entry:
+        parts.append(f"gpu={float(entry['latency_ms_gpu']):.3f} ms")
+    elif gpu_stats.get("p50") is not None:
+        parts.append(f"gpu={float(gpu_stats['p50']):.3f} ms")
+    skipped = entry.get("skipped") if isinstance(entry.get("skipped"), dict) else {}
+    if skipped.get("gpu") and "latency_ms_gpu" not in entry:
+        parts.append("gpu=n/a")
+    if "latency_error" in entry and (cpu_p50 is None and "latency_ms_gpu" not in entry):
+        parts.append(f"latency skipped ({entry['latency_error']})")
+    elif "latency_error" in entry and "latency_ms_gpu" not in entry:
+        # CPU succeeded but GPU failed — only note GPU skip briefly.
+        parts.append("gpu=n/a")
+    return parts
