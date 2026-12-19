@@ -150,6 +150,9 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
             dest,
             image_size=imgsz,
             batch_size=config.export.batch_size,
+            warmup=config.benchmark.warmup,
+            runs=config.benchmark.runs,
+            intra_op_threads=config.benchmark.intra_op_threads,
         )
 
     if ONNX_INT8 in formats:
@@ -176,6 +179,9 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
                 dest,
                 image_size=imgsz,
                 batch_size=config.export.batch_size,
+                warmup=config.benchmark.warmup,
+                runs=config.benchmark.runs,
+                intra_op_threads=config.benchmark.intra_op_threads,
             )
         except Exception as exc:  # noqa: BLE001
             skipped[ONNX_INT8] = str(exc)
@@ -198,7 +204,7 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
         # Pass image_size so timing can fall back to Ultralytics when trtexec
         # is absent (YOLO engines may be built via the tensorrt Python package).
         metrics["files"]["model_fp16.engine"] = engine_file_metrics(
-            dest, image_size=imgsz
+            dest, image_size=imgsz, runs=config.benchmark.runs
         )
         return dest
 
@@ -220,7 +226,7 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
         )
         dest = _copy_if_needed(src, export_dir / "model_int8.engine")
         metrics["files"]["model_int8.engine"] = engine_file_metrics(
-            dest, image_size=imgsz
+            dest, image_size=imgsz, runs=config.benchmark.runs
         )
         return dest
 

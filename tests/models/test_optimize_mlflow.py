@@ -146,6 +146,7 @@ def test_optimize_from_mlflow_uri(
             "batch_size": 1,
             "opset": 18,
         },
+        "benchmark": {"warmup": 1, "runs": 3, "intra_op_threads": 1},
         "calibration": {},
     }
     config_path = tmp_path / "opt.yml"
@@ -180,6 +181,10 @@ def test_optimize_from_mlflow_uri(
     run = client.get_run(summary["mlflow_run_id"])
     assert run.data.tags.get("stage") == STAGE_OPTIMIZE
     assert run.data.tags.get("source_run_id")
+    assert run.data.params.get("env_cpu_model")
+    assert run.data.params.get("env_vnni") in {"true", "false"}
+    assert "model_onnx__cpu_p50" in run.data.metrics
+    assert "model_onnx__cpu_throughput_ips" in run.data.metrics
 
 
 def test_optimize_from_path_model_uri_override(
@@ -197,6 +202,7 @@ def test_optimize_from_path_model_uri_override(
             "mlflow_model_uri": "models:/test_model/1",
         },
         "export": {"formats": ["onnx"], "image_size": 64},
+        "benchmark": {"warmup": 1, "runs": 3, "intra_op_threads": 1},
         "calibration": {},
     }
     config_path = tmp_path / "opt.yml"

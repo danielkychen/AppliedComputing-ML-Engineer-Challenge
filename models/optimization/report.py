@@ -11,10 +11,30 @@ from typing import Any
 from models.mlflow_tracking.lineage import STAGE_OPTIMIZE
 from models.mlflow_tracking.search import RunSummary, search_runs_by_stage
 from models.mlflow_tracking.settings import MlflowSettings
+from models.optimization.benchmark import environment_from_mlflow_params
 from models.optimization.formats import write_json
 
-_METRIC_KEYS = ("size_mb", "latency_ms_cpu", "latency_ms_gpu")
-_METRIC_SUFFIXES = tuple(f"__{key}" for key in _METRIC_KEYS)
+_SCALAR_METRIC_KEYS = ("size_mb", "latency_ms_cpu", "latency_ms_gpu")
+_CPU_STAT_KEYS = (
+    "cpu_p50",
+    "cpu_p90",
+    "cpu_p99",
+    "cpu_mean",
+    "cpu_std",
+    "cpu_throughput_ips",
+)
+_GPU_STAT_KEYS = (
+    "gpu_p50",
+    "gpu_p90",
+    "gpu_p99",
+    "gpu_mean",
+    "gpu_std",
+    "gpu_throughput_ips",
+)
+_METRIC_KEYS = _SCALAR_METRIC_KEYS + _CPU_STAT_KEYS + _GPU_STAT_KEYS
+_METRIC_SUFFIXES = tuple(
+    sorted((f"__{key}" for key in _METRIC_KEYS), key=len, reverse=True)
+)
 
 
 @dataclass(frozen=True)
@@ -31,6 +51,12 @@ class BenchmarkRow:
     size_mb: float | None
     latency_ms_cpu: float | None
     latency_ms_gpu: float | None
+    p50: float | None = None
+    p90: float | None = None
+    p99: float | None = None
+    mean: float | None = None
+    std: float | None = None
+    throughput_ips: float | None = None
     latency_error: str | None = None
     run_id: str | None = None
     model_uri: str | None = None
@@ -117,6 +143,12 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
     for artifact, entry in sorted(files.items(), key=lambda item: item[0]):
         stem = artifact.replace(".", "_")
         latency_error = params.get(f"{stem}__latency_error") or None
+        p50 = _optional_float(entry.get("cpu_p50"))
+        latency_ms_cpu = _optional_float(entry.get("latency_ms_cpu"))
+        if p50 is None:
+            p50 = latency_ms_cpu
+        if latency_ms_cpu is None:
+            latency_ms_cpu = p50
         rows.append(
             BenchmarkRow(
                 experiment=str(experiment),
@@ -127,8 +159,14 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
                 image_size=_optional_int(params.get("image_size")),
                 batch_size=_optional_int(params.get("batch_size")),
                 size_mb=_optional_float(entry.get("size_mb")),
-                latency_ms_cpu=_optional_float(entry.get("latency_ms_cpu")),
+                latency_ms_cpu=latency_ms_cpu,
                 latency_ms_gpu=_optional_float(entry.get("latency_ms_gpu")),
+                p50=p50,
+                p90=_optional_float(entry.get("cpu_p90")),
+                p99=_optional_float(entry.get("cpu_p99")),
+                mean=_optional_float(entry.get("cpu_mean")),
+                std=_optional_float(entry.get("cpu_std")),
+                throughput_ips=_optional_float(entry.get("cpu_throughput_ips")),
                 latency_error=latency_error,
                 run_id=run.run_id,
                 model_uri=model_uri,
@@ -172,13 +210,59 @@ def collect_rows(
         return []
 
 
+def collect_report_environment(
+    *,
+    settings: MlflowSettings | None = None,
+) -> dict[str, Any] | None:
+    """Return environment metadata from the newest optimize run that logged it."""
+    try:
+        runs = search_runs_by_stage(STAGE_OPTIMIZE, settings=settings)
+    except Exception:  # noqa: BLE001 — header is optional
+        return None
+    for run in runs:
+        environment = environment_from_mlflow_params(run.params)
+        if environment is not None:
+            return environment
+    return None
+
+
 def _fmt_num(value: float | None, digits: int = 3) -> str:
     if value is None:
         return "n/a"
     return f"{value:.{digits}f}"
 
 
-def render_markdown(rows: list[BenchmarkRow]) -> str:
+def _yes_no(value: Any) -> str:
+    return "yes" if bool(value) else "no"
+
+
+def _environment_header_lines(environment: dict[str, Any] | None) -> list[str]:
+    if not environment:
+        return []
+    cores = environment.get("cpu_physical_cores")
+    cores_txt = f"{cores} physical cores" if cores is not None else "unknown cores"
+    providers = environment.get("ort_providers") or []
+    if isinstance(providers, (list, tuple)):
+        providers_txt = ", ".join(str(item) for item in providers) or "n/a"
+    else:
+        providers_txt = str(providers) or "n/a"
+    return [
+        f"CPU: {environment.get('cpu_model') or 'unknown'} ({cores_txt})",
+        (
+            f"AVX2: {_yes_no(environment.get('avx2'))}; "
+            f"AVX-512: {_yes_no(environment.get('avx512'))}; "
+            f"VNNI: {_yes_no(environment.get('vnni'))}"
+        ),
+        (f"ONNX Runtime: {environment.get('ort_version') or 'n/a'} ({providers_txt})"),
+        "",
+    ]
+
+
+def render_markdown(
+    rows: list[BenchmarkRow],
+    *,
+    environment: dict[str, Any] | None = None,
+) -> str:
     """Render a Markdown comparison table from aggregated rows."""
     lines = [
         "# Optimization benchmark comparison",
@@ -186,6 +270,7 @@ def render_markdown(rows: list[BenchmarkRow]) -> str:
         f"Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}",
         "",
     ]
+    lines.extend(_environment_header_lines(environment))
     if not rows:
         lines.extend(
             [
@@ -199,12 +284,13 @@ def render_markdown(rows: list[BenchmarkRow]) -> str:
 
     header = (
         "| experiment | model | variant | artifact | image_size | batch | "
-        "size_mb | latency_ms_cpu | latency_ms_gpu | run_id | model_uri |"
+        "size_mb | p50 | p90 | p99 | mean | std | throughput_ips | "
+        "latency_ms_cpu | latency_ms_gpu | run_id | model_uri |"
     )
     lines.extend(
         [
             header,
-            "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
         ]
     )
     for row in rows:
@@ -219,6 +305,12 @@ def render_markdown(rows: list[BenchmarkRow]) -> str:
                     str(row.image_size) if row.image_size is not None else "n/a",
                     str(row.batch_size) if row.batch_size is not None else "n/a",
                     _fmt_num(row.size_mb),
+                    _fmt_num(row.p50),
+                    _fmt_num(row.p90),
+                    _fmt_num(row.p99),
+                    _fmt_num(row.mean),
+                    _fmt_num(row.std),
+                    _fmt_num(row.throughput_ips, digits=2),
                     _fmt_num(row.latency_ms_cpu),
                     _fmt_num(row.latency_ms_gpu),
                     row.run_id or "n/a",
@@ -230,7 +322,9 @@ def render_markdown(rows: list[BenchmarkRow]) -> str:
     lines.append("")
 
     with_gpu = [row for row in rows if row.latency_ms_gpu is not None]
-    with_cpu = [row for row in rows if row.latency_ms_cpu is not None]
+    with_cpu = [
+        row for row in rows if row.p50 is not None or row.latency_ms_cpu is not None
+    ]
     with_size = [row for row in rows if row.size_mb is not None]
     lines.append("## Highlights")
     lines.append("")
@@ -241,10 +335,16 @@ def render_markdown(rows: list[BenchmarkRow]) -> str:
             f"({_fmt_num(best.latency_ms_gpu)} ms)"
         )
     if with_cpu:
-        best = min(with_cpu, key=lambda row: row.latency_ms_cpu or float("inf"))
+        best = min(
+            with_cpu,
+            key=lambda row: (
+                row.p50 if row.p50 is not None else (row.latency_ms_cpu or float("inf"))
+            ),
+        )
+        fastest = best.p50 if best.p50 is not None else best.latency_ms_cpu
         lines.append(
             f"- Fastest CPU: `{best.experiment}` / `{best.artifact}` "
-            f"({_fmt_num(best.latency_ms_cpu)} ms)"
+            f"({_fmt_num(fastest)} ms p50)"
         )
     if with_size:
         best = min(with_size, key=lambda row: row.size_mb or float("inf"))
@@ -270,6 +370,12 @@ def write_csv(path: Path, rows: list[BenchmarkRow]) -> None:
         "image_size",
         "batch_size",
         "size_mb",
+        "p50",
+        "p90",
+        "p99",
+        "mean",
+        "std",
+        "throughput_ips",
         "latency_ms_cpu",
         "latency_ms_gpu",
         "latency_error",
@@ -288,11 +394,13 @@ def build_summary(
     rows: list[BenchmarkRow],
     *,
     mlflow_runs: int,
+    environment: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the machine-readable summary payload."""
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "mlflow_optimize_runs": mlflow_runs,
+        "environment": environment,
         "rows": [asdict(row) for row in rows],
         "metric_keys": list(_METRIC_KEYS),
     }
@@ -320,14 +428,15 @@ def write_benchmark_report(
         mlflow_run_count = 0
 
     rows = collect_rows(settings=settings)
-    summary = build_summary(rows, mlflow_runs=mlflow_run_count)
+    environment = collect_report_environment(settings=settings)
+    summary = build_summary(rows, mlflow_runs=mlflow_run_count, environment=environment)
 
     summary_path = output_dir / "summary.json"
     markdown_path = output_dir / "comparison.md"
     csv_path = output_dir / "comparison.csv"
 
     write_json(summary_path, summary)
-    markdown_path.write_text(render_markdown(rows))
+    markdown_path.write_text(render_markdown(rows, environment=environment))
     write_csv(csv_path, rows)
 
     return {

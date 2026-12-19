@@ -22,6 +22,10 @@ from models.mlflow_tracking.stage_runs import (
     flatten_export_file_metrics,
     log_optimize_run,
 )
+from models.optimization.benchmark import (
+    collect_benchmark_environment,
+    environment_mlflow_params,
+)
 from models.optimization.classify_export import export_classifier
 from models.optimization.config import (
     ClassifyOptimizeConfig,
@@ -68,6 +72,7 @@ def _write_manifest(
     result: ExportResult,
     *,
     resolved: ResolvedCheckpoint | None = None,
+    environment: dict[str, Any] | None = None,
 ) -> Path:
     """Write ``manifest.json`` describing produced / skipped artifacts."""
     manifest = {
@@ -83,6 +88,12 @@ def _write_manifest(
         "skipped": result.skipped,
         "tensorrt": result.tensorrt,
         "calibration": _calibration_manifest(config),
+        "benchmark": {
+            "warmup": config.benchmark.warmup,
+            "runs": config.benchmark.runs,
+            "intra_op_threads": config.benchmark.intra_op_threads,
+        },
+        "environment": environment,
         "weights_resolution": (
             {
                 "source": resolved.source,
@@ -157,6 +168,7 @@ def _log_optimize_to_mlflow(
     result: ExportResult,
     metrics_path: Path,
     manifest_path: Path,
+    environment: dict[str, Any],
 ) -> dict[str, str] | None:
     model_type = (
         MODEL_TYPE_DETECTION
@@ -190,6 +202,7 @@ def _log_optimize_to_mlflow(
     ds = _dataset_tags(config)
     params = {
         **_optimize_params(config, resolved, export_dir=export_dir),
+        **environment_mlflow_params(environment),
         **flatten_export_file_latency_errors(result.metrics),
     }
     tracking = log_optimize_run(
@@ -272,7 +285,14 @@ def run_optimize(
         else:
             result = export_classifier(config)
 
-        manifest_path = _write_manifest(export_dir, config, result, resolved=resolved)
+        environment = collect_benchmark_environment()
+        manifest_path = _write_manifest(
+            export_dir,
+            config,
+            result,
+            resolved=resolved,
+            environment=environment,
+        )
         metrics_path = export_dir / "export_metrics.json"
         write_json(metrics_path, result.metrics)
 
@@ -296,6 +316,7 @@ def run_optimize(
             result=result,
             metrics_path=metrics_path,
             manifest_path=manifest_path,
+            environment=environment,
         )
         if mlflow_info:
             summary.update(mlflow_info)

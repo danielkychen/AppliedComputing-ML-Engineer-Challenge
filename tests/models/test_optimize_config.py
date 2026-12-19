@@ -32,6 +32,64 @@ def _model(**kwargs) -> dict:
     return model
 
 
+def test_load_optimize_config_benchmark_defaults(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+    }
+    loaded = load_optimize_config(_write_optimize_yaml(tmp_path / "opt.yml", cfg))
+    assert loaded.benchmark.warmup == 10
+    assert loaded.benchmark.runs == 100
+    assert loaded.benchmark.intra_op_threads == 0
+
+
+def test_load_optimize_config_parses_benchmark_block(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+        "benchmark": {"warmup": 2, "runs": 8, "intra_op_threads": 4},
+    }
+    loaded = load_optimize_config(_write_optimize_yaml(tmp_path / "opt.yml", cfg))
+    assert loaded.benchmark.warmup == 2
+    assert loaded.benchmark.runs == 8
+    assert loaded.benchmark.intra_op_threads == 4
+
+
+def test_load_optimize_config_rejects_unknown_benchmark_keys(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+        "benchmark": {"warmup": 10, "runs": 100, "mystery": True},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="Unknown config key"):
+        load_optimize_config(path)
+
+
 def test_load_optimize_config_classifier_onnx_only(tmp_path: Path):
     weights = tmp_path / "best.pt"
     weights.write_bytes(b"fake")

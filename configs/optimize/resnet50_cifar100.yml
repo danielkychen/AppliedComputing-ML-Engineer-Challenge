@@ -19,6 +19,11 @@ export:
   batch_size: 1
   opset: 18
 
+benchmark:
+  warmup: 10
+  runs: 100
+  intra_op_threads: 0  # 0 = ONNX Runtime default (all available threads)
+
 calibration:
   dataset:
     dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9  # cifar100_test@1

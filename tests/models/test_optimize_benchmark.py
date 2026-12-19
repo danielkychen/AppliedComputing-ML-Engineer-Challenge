@@ -8,9 +8,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from models.optimization.benchmark import (
+    _time_ort_session,
     benchmark_engine,
+    collect_benchmark_environment,
     engine_file_metrics,
     format_benchmark_report,
+    latency_stats,
     onnx_file_metrics,
 )
 from models.optimization.formats import (
@@ -75,6 +78,59 @@ def test_onnx_artifact_files_and_size_include_external_data(tmp_path: Path):
         graph, image_size=32, batch_size=1, benchmark=False
     )
     assert metrics["size_mb"] == pytest.approx(expected)
+
+
+def test_latency_stats_from_fixed_samples():
+    stats = latency_stats([10.0, 20.0, 30.0, 40.0, 50.0], batch_size=2)
+    assert stats["p50"] == pytest.approx(30.0)
+    assert stats["p90"] == pytest.approx(46.0)
+    assert stats["p99"] == pytest.approx(49.6)
+    assert stats["mean"] == pytest.approx(30.0)
+    assert stats["std"] == pytest.approx(np_std([10.0, 20.0, 30.0, 40.0, 50.0]))
+    assert stats["throughput_ips"] == pytest.approx(2 * 1000.0 / 30.0)
+
+
+def np_std(values: list[float]) -> float:
+    mean = sum(values) / len(values)
+    return (sum((item - mean) ** 2 for item in values) / len(values)) ** 0.5
+
+
+def test_time_ort_session_stats_on_fake_session():
+    session = MagicMock()
+    clock = iter(
+        [
+            0.000,
+            0.010,  # 10 ms
+            0.010,
+            0.030,  # 20 ms
+            0.030,
+            0.060,  # 30 ms
+        ]
+    )
+    with patch(
+        "models.optimization.benchmark.time.perf_counter",
+        side_effect=lambda: next(clock),
+    ):
+        stats = _time_ort_session(
+            session, {"input": None}, warmup=2, runs=3, batch_size=1
+        )
+    assert session.run.call_count == 5
+    assert stats["p50"] == pytest.approx(20.0)
+    assert stats["mean"] == pytest.approx(20.0)
+    assert stats["p90"] == pytest.approx(28.0)
+    assert stats["throughput_ips"] == pytest.approx(50.0)
+    assert set(stats) == {"p50", "p90", "p99", "mean", "std", "throughput_ips"}
+
+
+def test_collect_benchmark_environment_has_cpu_and_ort_fields():
+    environment = collect_benchmark_environment()
+    assert environment["cpu_model"]
+    assert environment["cpu_physical_cores"] >= 1
+    assert isinstance(environment["avx2"], bool)
+    assert isinstance(environment["avx512"], bool)
+    assert isinstance(environment["vnni"], bool)
+    assert environment["ort_version"]
+    assert "CPUExecutionProvider" in environment["ort_providers"]
 
 
 def test_format_benchmark_report_includes_cpu_and_gpu():
@@ -251,7 +307,7 @@ def test_format_benchmark_report_cpu_only_marks_gpu_na():
                 "model.onnx": {
                     "size_mb": 1.0,
                     "latency_ms_cpu": 2.0,
-                    "latency_error": "gpu: CUDAExecutionProvider is not available",
+                    "skipped": {"gpu": "CUDA not available"},
                 }
             }
         }
@@ -260,17 +316,54 @@ def test_format_benchmark_report_cpu_only_marks_gpu_na():
     assert "gpu=n/a" in report
 
 
-def test_onnx_file_metrics_keeps_latency_error_when_gpu_fails(tmp_path: Path):
+def test_onnx_file_metrics_records_cuda_unavailable_as_skipped(tmp_path: Path):
     onnx = tmp_path / "model.onnx"
     onnx.write_bytes(b"onnx")
+    cpu_stats = {
+        "p50": 4.5,
+        "p90": 5.0,
+        "p99": 5.5,
+        "mean": 4.6,
+        "std": 0.2,
+        "throughput_ips": 222.2,
+    }
     with (
         patch(
             "models.optimization.benchmark.benchmark_onnx_cpu",
-            return_value=4.5,
+            return_value=cpu_stats,
         ),
         patch(
             "models.optimization.benchmark.benchmark_onnx_gpu",
             side_effect=RuntimeError("CUDAExecutionProvider is not available"),
+        ),
+    ):
+        metrics = onnx_file_metrics(onnx, image_size=32, batch_size=1)
+    assert metrics["latency_ms_cpu"] == 4.5
+    assert metrics["latency_cpu"]["p90"] == 5.0
+    assert "latency_ms_gpu" not in metrics
+    assert metrics["skipped"]["gpu"] == "CUDA not available"
+    assert "latency_error" not in metrics
+
+
+def test_onnx_file_metrics_keeps_latency_error_when_gpu_fails(tmp_path: Path):
+    onnx = tmp_path / "model.onnx"
+    onnx.write_bytes(b"onnx")
+    cpu_stats = {
+        "p50": 4.5,
+        "p90": 5.0,
+        "p99": 5.5,
+        "mean": 4.6,
+        "std": 0.2,
+        "throughput_ips": 222.2,
+    }
+    with (
+        patch(
+            "models.optimization.benchmark.benchmark_onnx_cpu",
+            return_value=cpu_stats,
+        ),
+        patch(
+            "models.optimization.benchmark.benchmark_onnx_gpu",
+            side_effect=RuntimeError("CUDA session exploded"),
         ),
     ):
         metrics = onnx_file_metrics(onnx, image_size=32, batch_size=1)
@@ -290,6 +383,8 @@ def test_benchmark_onnx_gpu_rejects_cpu_fallback(tmp_path: Path):
         "CUDAExecutionProvider",
         "CPUExecutionProvider",
     ]
+    fake_ort.SessionOptions.return_value = MagicMock()
+    fake_ort.GraphOptimizationLevel.ORT_ENABLE_ALL = "all"
     session = MagicMock()
     session.get_providers.return_value = ["CPUExecutionProvider"]
     onnx_input = MagicMock()

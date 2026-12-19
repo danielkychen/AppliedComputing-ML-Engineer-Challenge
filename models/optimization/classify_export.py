@@ -128,6 +128,9 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
             onnx_path,
             image_size=config.export.image_size,
             batch_size=config.export.batch_size,
+            warmup=config.benchmark.warmup,
+            runs=config.benchmark.runs,
+            intra_op_threads=config.benchmark.intra_op_threads,
         )
 
     if need_ort_int8:
@@ -144,6 +147,9 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
                 int8_path,
                 image_size=config.export.image_size,
                 batch_size=config.export.batch_size,
+                warmup=config.benchmark.warmup,
+                runs=config.benchmark.runs,
+                intra_op_threads=config.benchmark.intra_op_threads,
             )
 
     def build_fp16() -> Path:
@@ -155,7 +161,9 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
             workspace_gb=config.tensorrt.workspace_gb,
         )
         path = Path(status_path["engine_path"])
-        metrics["files"]["model_fp16.engine"] = engine_file_metrics(path)
+        metrics["files"]["model_fp16.engine"] = engine_file_metrics(
+            path, runs=config.benchmark.runs
+        )
         return path
 
     def build_int8() -> Path:
@@ -175,7 +183,9 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
             calib_cache=cache,
         )
         path = Path(status_path["engine_path"])
-        metrics["files"]["model_int8.engine"] = engine_file_metrics(path)
+        metrics["files"]["model_int8.engine"] = engine_file_metrics(
+            path, runs=config.benchmark.runs
+        )
         return path
 
     engine_artifacts, engine_skipped, trt_meta = attempt_engines(

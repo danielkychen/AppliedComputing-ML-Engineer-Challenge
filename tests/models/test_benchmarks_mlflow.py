@@ -80,6 +80,14 @@ def test_rows_from_optimize_run_roundtrip(mlflow_env: Path):
             "model.onnx": {
                 "size_mb": 2.0,
                 "latency_ms_cpu": 4.0,
+                "latency_cpu": {
+                    "p50": 4.0,
+                    "p90": 4.5,
+                    "p99": 5.0,
+                    "mean": 4.1,
+                    "std": 0.2,
+                    "throughput_ips": 250.0,
+                },
                 "latency_error": err,
             },
             "model_fp16.engine": {"size_mb": 1.0, "latency_ms_gpu": 0.5},
@@ -92,6 +100,10 @@ def test_rows_from_optimize_run_roundtrip(mlflow_env: Path):
     by_artifact = {row.artifact: row for row in rows}
     assert by_artifact["model.onnx"].size_mb == 2.0
     assert by_artifact["model.onnx"].latency_ms_cpu == 4.0
+    assert by_artifact["model.onnx"].p50 == 4.0
+    assert by_artifact["model.onnx"].p90 == 4.5
+    assert by_artifact["model.onnx"].p99 == 5.0
+    assert by_artifact["model.onnx"].throughput_ips == 250.0
     assert by_artifact["model.onnx"].latency_error == err
     assert by_artifact["model_fp16.engine"].latency_ms_gpu == 0.5
     assert by_artifact["model_fp16.engine"].latency_error is None

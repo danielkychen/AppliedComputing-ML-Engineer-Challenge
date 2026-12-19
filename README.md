@@ -278,12 +278,14 @@ Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `mo
 - `model.onnx` — fp32 ONNX
 - `model_int8.onnx` — ORT static INT8 (classifiers) or Ultralytics INT8 ONNX (YOLO)
 - `model_fp16.engine` / `model_int8.engine` — TensorRT engines when CUDA + TensorRT/`trtexec` are available
-- `manifest.json` — produced/skipped formats + environment metadata
+- `manifest.json` — produced/skipped formats, the resolved `benchmark:` knobs, and an `environment` block (CPU model, physical cores, AVX2 / AVX-512 / VNNI, ORT version and execution providers)
 - `export_metrics.json` — per-artifact size and inference latency for every produced format:
-  - ONNX / ONNX INT8: median ORT latency (`latency_ms_cpu`, and `latency_ms_gpu` when CUDA EP is available)
+  - ONNX / ONNX INT8: ORT latency stats (`latency_cpu` with `p50`, `p90`, `p99`, `mean`, `std`, `throughput_ips`; `latency_ms_cpu` remains the p50 for release gates). GPU stats are recorded the same way when CUDA EP is available
   - TensorRT engines: GPU latency via `trtexec --loadEngine` (`latency_ms_gpu`) when TensorRT tooling is present
 
-After export finishes, the CLI also prints a benchmark summary to the terminal. Latency collection is best-effort: if a runtime is unavailable for a given artifact, size is still recorded and the failure reason is stored under `latency_error` without failing the optimize run.
+Optional `benchmark:` YAML keys (defaults shown): `warmup: 10`, `runs: 100`, `intra_op_threads: 0` (`0` lets ONNX Runtime use its default thread count). Sessions always set `graph_optimization_level` to `ORT_ENABLE_ALL`.
+
+After export finishes, the CLI also prints a benchmark summary to the terminal. Latency collection is best-effort: if a runtime is unavailable for a given artifact, size is still recorded without failing the optimize run. Missing CUDA is recorded under `skipped` (`CUDA not available`); `latency_error` is reserved for real timing failures.
 
 TensorRT **system** libraries and `trtexec` are outside uv package management (NVIDIA driver/CUDA/TensorRT install). If engines are requested but TensorRT/CUDA is missing, those formats are **skipped** (ONNX outputs still succeed) and reasons are recorded in `manifest.json`.
 
@@ -297,10 +299,10 @@ make benchmarks
 uv run python -m models.benchmarks_report
 ```
 
-The report reads only MLflow runs tagged `stage=optimize` (via `search_runs_by_stage`), reconstructing size/latency from logged `<stem>__size_mb` / `<stem>__latency_ms_*` metrics. When multiple optimize runs share the same `export_dir` + artifact, the newest run wins. Optimize still writes `export_metrics.json` next to the engines (and logs it as an MLflow artifact) for local inspection; that file is not used as a report input. Outputs include `run_id` and `model_uri` when available:
+The report reads only MLflow runs tagged `stage=optimize` (via `search_runs_by_stage`), reconstructing size/latency from logged `<stem>__size_mb` / `<stem>__latency_ms_*` / `<stem>__cpu_*` metrics. When multiple optimize runs share the same `export_dir` + artifact, the newest run wins. Optimize still writes `export_metrics.json` next to the engines (and logs it as an MLflow artifact) for local inspection; that file is not used as a report input. Outputs include `run_id` and `model_uri` when available:
 
-- `benchmarks/summary.json` — machine-readable rows
-- `benchmarks/comparison.md` — Markdown table + fastest/smallest highlights
+- `benchmarks/summary.json` — machine-readable rows plus the environment header
+- `benchmarks/comparison.md` — environment header (CPU, VNNI) + Markdown table with p50/p90/p99/throughput + fastest/smallest highlights
 - `benchmarks/comparison.csv` — spreadsheet-friendly export
 
 ### Validate (release gate)

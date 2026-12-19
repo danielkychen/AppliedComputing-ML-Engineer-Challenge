@@ -36,6 +36,47 @@ def test_write_benchmark_report_empty(tmp_path: Path, mlflow_env: Path):
     assert summary["mlflow_optimize_runs"] == 0
 
 
+def test_render_markdown_includes_percentile_columns_and_environment():
+    rows = [
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="model.onnx",
+            export_dir="x",
+            image_size=224,
+            batch_size=1,
+            size_mb=10.0,
+            latency_ms_cpu=5.0,
+            latency_ms_gpu=None,
+            p50=5.0,
+            p90=6.0,
+            p99=7.0,
+            mean=5.2,
+            std=0.4,
+            throughput_ips=200.0,
+        )
+    ]
+    environment = {
+        "cpu_model": "Example CPU",
+        "cpu_physical_cores": 4,
+        "avx2": True,
+        "avx512": False,
+        "vnni": False,
+        "ort_version": "1.32.0",
+        "ort_providers": ["CPUExecutionProvider"],
+    }
+    text = render_markdown(rows, environment=environment)
+    assert "p50" in text
+    assert "p90" in text
+    assert "p99" in text
+    assert "throughput_ips" in text
+    assert "CPU: Example CPU (4 physical cores)" in text
+    assert "VNNI: no" in text
+    assert "6.000" in text
+    assert "200.00" in text
+
+
 def test_render_markdown_highlights():
     rows = [
         BenchmarkRow(

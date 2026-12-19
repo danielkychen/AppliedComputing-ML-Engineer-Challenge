@@ -106,6 +106,7 @@ def test_classifier_onnx_export_skips_tensorrt(
             "batch_size": 1,
             "opset": 18,
         },
+        "benchmark": {"warmup": 1, "runs": 3, "intra_op_threads": 1},
         "calibration": {},
         "tensorrt": {"workspace_gb": 1},
     }
@@ -133,7 +134,14 @@ def test_classifier_onnx_export_skips_tensorrt(
     assert not (export_dir / "model_fp16.engine").exists()
     assert "metrics" in summary
     assert "model.onnx" in summary["metrics"]["files"]
-    assert "size_mb" in summary["metrics"]["files"]["model.onnx"]
+    onnx_metrics = summary["metrics"]["files"]["model.onnx"]
+    assert "size_mb" in onnx_metrics
+    cpu_stats = onnx_metrics["latency_cpu"]
+    assert {"p50", "p90", "p99", "throughput_ips"} <= set(cpu_stats)
+    assert onnx_metrics["latency_ms_cpu"] == cpu_stats["p50"]
+    manifest = json.loads((export_dir / "manifest.json").read_text())
+    assert manifest["environment"]["cpu_model"]
+    assert "vnni" in manifest["environment"]
 
 
 def test_export_onnx_helper_runs(tiny_checkpoint: Path, tmp_path: Path):

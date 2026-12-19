@@ -37,7 +37,15 @@ _CLASSIFY_ARCHITECTURES = frozenset({"resnet", "efficientnet"})
 _DETECT_ARCHITECTURES = frozenset({"yolo"})
 _SUPPORTED_ARCHITECTURES = _CLASSIFY_ARCHITECTURES | _DETECT_ARCHITECTURES
 _TOP_LEVEL_KEYS = frozenset(
-    {"experiment", "model", "export", "calibration", "tensorrt", "mlflow"}
+    {
+        "experiment",
+        "model",
+        "export",
+        "calibration",
+        "benchmark",
+        "tensorrt",
+        "mlflow",
+    }
 )
 _EXPERIMENT_KEYS = frozenset({"name", "output_dir"})
 _EXPORT_KEYS = frozenset({"formats", "image_size", "batch_size", "opset"})
@@ -45,8 +53,12 @@ _CLASSIFY_CALIB_KEYS = frozenset(
     {"dataset", "transforms", "max_batches", "num_workers"}
 )
 _DETECT_CALIB_KEYS = frozenset({"dataset", "max_batches"})
+_BENCHMARK_KEYS = frozenset({"warmup", "runs", "intra_op_threads"})
 _TENSORRT_KEYS = frozenset({"workspace_gb"})
 _MLFLOW_KEYS = frozenset({"enabled"})
+_DEFAULT_BENCHMARK_WARMUP = 10
+_DEFAULT_BENCHMARK_RUNS = 100
+_DEFAULT_INTRA_OP_THREADS = 0
 
 
 @dataclass
@@ -114,6 +126,15 @@ class DetectCalibrationConfig:
 
 
 @dataclass
+class BenchmarkConfig:
+    """ORT latency measurement knobs."""
+
+    warmup: int = _DEFAULT_BENCHMARK_WARMUP
+    runs: int = _DEFAULT_BENCHMARK_RUNS
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS
+
+
+@dataclass
 class TensorRTConfig:
     """TensorRT builder knobs (used when engines are requested)."""
 
@@ -128,6 +149,7 @@ class ClassifyOptimizeConfig:
     model: OptimizeModelConfig
     export: ExportConfig
     calibration: ClassifyCalibrationConfig
+    benchmark: BenchmarkConfig = field(default_factory=BenchmarkConfig)
     tensorrt: TensorRTConfig = field(default_factory=TensorRTConfig)
     source_path: Path | None = None
 
@@ -140,6 +162,7 @@ class DetectOptimizeConfig:
     model: OptimizeModelConfig
     export: ExportConfig
     calibration: DetectCalibrationConfig
+    benchmark: BenchmarkConfig = field(default_factory=BenchmarkConfig)
     tensorrt: TensorRTConfig = field(default_factory=TensorRTConfig)
     source_path: Path | None = None
 
@@ -190,6 +213,23 @@ def _parse_export(export_raw: dict[str, Any]) -> ExportConfig:
         image_size=image_size,
         batch_size=batch_size,
         opset=opset,
+    )
+
+
+def _parse_benchmark(bench_raw: dict[str, Any]) -> BenchmarkConfig:
+    warmup = int(bench_raw.get("warmup", _DEFAULT_BENCHMARK_WARMUP))
+    runs = int(bench_raw.get("runs", _DEFAULT_BENCHMARK_RUNS))
+    intra_op_threads = int(bench_raw.get("intra_op_threads", _DEFAULT_INTRA_OP_THREADS))
+    if warmup < 0:
+        raise ValueError("benchmark.warmup must be >= 0")
+    if runs <= 0:
+        raise ValueError("benchmark.runs must be > 0")
+    if intra_op_threads < 0:
+        raise ValueError("benchmark.intra_op_threads must be >= 0")
+    return BenchmarkConfig(
+        warmup=warmup,
+        runs=runs,
+        intra_op_threads=intra_op_threads,
     )
 
 
@@ -276,6 +316,9 @@ def _reject_optimize_keys(raw: dict[str, Any], *, detect: bool) -> None:
         reject_unknown_keys(
             transforms, frozenset({"name", "version"}), path="calibration.transforms"
         )
+    bench = optional_mapping(raw, "benchmark", path="config")
+    if bench is not None:
+        reject_unknown_keys(bench, _BENCHMARK_KEYS, path="benchmark")
     trt = optional_mapping(raw, "tensorrt", path="config")
     if trt is not None:
         reject_unknown_keys(trt, _TENSORRT_KEYS, path="tensorrt")
@@ -369,6 +412,9 @@ def load_optimize_config(
     calib_raw = raw.get("calibration") or {}
     if not isinstance(calib_raw, dict):
         raise ValueError("calibration must be a mapping")
+    bench_raw = raw.get("benchmark") or {}
+    if not isinstance(bench_raw, dict):
+        raise ValueError("benchmark must be a mapping")
     trt_raw = raw.get("tensorrt") or {}
     if not isinstance(trt_raw, dict):
         raise ValueError("tensorrt must be a mapping")
@@ -406,6 +452,7 @@ def load_optimize_config(
     experiment = _parse_experiment(exp_raw, config_path)
     weights_path = _parse_weights(model_raw)
     mlflow_fields = _parse_mlflow_model_fields(model_raw)
+    benchmark = _parse_benchmark(bench_raw)
     tensorrt = _parse_tensorrt(trt_raw)
 
     if architecture in _CLASSIFY_ARCHITECTURES:
@@ -426,6 +473,7 @@ def load_optimize_config(
             ),
             export=export,
             calibration=_parse_classify_calibration(calib_raw, export.formats),
+            benchmark=benchmark,
             tensorrt=tensorrt,
             source_path=config_path,
         )
@@ -445,6 +493,7 @@ def load_optimize_config(
         ),
         export=export,
         calibration=_parse_detect_calibration(calib_raw, export.formats),
+        benchmark=benchmark,
         tensorrt=tensorrt,
         source_path=config_path,
     )
