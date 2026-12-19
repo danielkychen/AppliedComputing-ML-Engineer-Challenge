@@ -240,10 +240,12 @@ train:
     max_norm: 1.0
   scheduler:
     name: cosine            # cosine | step | plateau | none
-    warmup_epochs: 2        # linear warmup before cosine
+    interval: step          # step | epoch; cosine defaults to step
+    warmup_epochs: 2        # linear warmup; may be fractional when interval is step
+    # warmup_steps: 100     # optional; sets warmup length in optimizer steps
     eta_min: 0.00001
     # step: step_size, gamma
-    # plateau: monitor, patience, factor, mode
+    # plateau: monitor, patience, factor, mode (always stepped per epoch)
 ```
 
 Legacy scalars still work: `amp: true` and `grad_clip: 1.0`.

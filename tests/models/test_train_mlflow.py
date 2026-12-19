@@ -119,6 +119,92 @@ def train_mlflow_paths(
     return config_path, output_dir, mlflow_env
 
 
+def test_train_cli_logs_per_step_lr_curve(
+    tmp_path: Path,
+    mlflow_env: Path,
+    catalog_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    train_root = _make_image_folder(tmp_path / "train", per_class=8)
+    val_root = _make_image_folder(tmp_path / "val", per_class=4)
+    train_id = register_catalog_dataset(
+        slug="mlflow_lr_train",
+        format="image_folder",
+        root=train_root,
+        num_classes=2,
+    )
+    val_id = register_catalog_dataset(
+        slug="mlflow_lr_val",
+        format="image_folder",
+        root=val_root,
+        num_classes=2,
+    )
+    publish_smoke_recipe(tmp_path, monkeypatch)
+    output_dir = tmp_path / "out"
+    config_path = tmp_path / "train.yml"
+    config_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {
+                    "name": "mlflow_lr_curve",
+                    "output_dir": str(output_dir),
+                    "device": "cpu",
+                    "seed": 0,
+                    "deterministic": True,
+                },
+                "model": {
+                    "architecture": "resnet",
+                    "variant": "resnet18",
+                    "num_classes": 2,
+                    "pretrained": False,
+                    "freeze": {"backbone": True},
+                },
+                "data": {
+                    "train_dataset": {
+                        "dataset_id": train_id,
+                        "split": "train",
+                    },
+                    "val_dataset": {
+                        "dataset_id": val_id,
+                        "split": "val",
+                    },
+                    "image_size": 64,
+                    "num_workers": 0,
+                    "transforms": {
+                        "name": SMOKE_RECIPE_NAME,
+                        "version": SMOKE_RECIPE_VERSION,
+                    },
+                },
+                "train": {
+                    "epochs": 1,
+                    "batch_size": 2,
+                    "optimizer": {"name": "sgd", "lr": 0.01},
+                    "scheduler": {
+                        "name": "cosine",
+                        "interval": "step",
+                        "warmup_epochs": 0.25,
+                        "eta_min": 0.0001,
+                    },
+                    "mixed_precision": {"enabled": False},
+                    "grad_clip": {"enabled": False},
+                },
+                "logging": {"log_every_n_steps": 1},
+            }
+        )
+    )
+    assert mlflow_env
+    assert catalog_db
+    assert main(["--config", str(config_path), "--allow-dirty"]) == 0
+
+    client = MlflowClient()
+    versions = client.search_model_versions("name='mlflow_lr_curve'")
+    history = client.get_metric_history(versions[0].run_id, "lr")
+    lrs = [point.value for point in sorted(history, key=lambda p: p.step)]
+    assert len(lrs) >= 4
+    assert max(lrs) > min(lrs)
+    assert lrs[-1] < max(lrs)
+
+
 def test_train_cli_registers_model_without_production_ready(train_mlflow_paths):
     config_path, output_dir, _ = train_mlflow_paths
     assert main(["--config", str(config_path), "--allow-dirty"]) == 0
