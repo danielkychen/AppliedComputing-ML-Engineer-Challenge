@@ -74,6 +74,11 @@ def _classify_params(
         "transforms_recipe": (
             f"{config.data.transforms.name}@{config.data.transforms.version}"
         ),
+        "label_smoothing": train.label_smoothing,
+        "mixup_alpha": train.mixing.mixup_alpha,
+        "cutmix_alpha": train.mixing.cutmix_alpha,
+        "mixing_prob": train.mixing.prob,
+        "mixing_switch_prob": train.mixing.switch_prob,
     }
     if summary is not None:
         params.update(amp_effective_fields(summary))

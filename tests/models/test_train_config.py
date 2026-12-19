@@ -355,9 +355,7 @@ def _selection_payload(dataset_id: str, **data_overrides) -> dict:
     }
 
 
-def test_selection_rejects_official_val_split(
-    catalog_db: Path, tmp_path: Path
-) -> None:
+def test_selection_rejects_official_val_split(catalog_db: Path, tmp_path: Path) -> None:
     root = tmp_path / "cifar"
     root.mkdir()
     dataset_id = register_catalog_dataset(
@@ -428,6 +426,158 @@ def test_holdout_split_requires_selection(catalog_db: Path, tmp_path: Path) -> N
         )
     )
     with pytest.raises(ValueError, match="require data.selection"):
+        load_train_config(path)
+
+
+def _minimal_classify_payload(dataset_id: str, train: dict | None = None) -> dict:
+    payload = {
+        "model": {"architecture": "resnet", "variant": "resnet18"},
+        "data": {
+            "train_dataset": {"dataset_id": dataset_id, "split": "train"},
+            "val_dataset": {"dataset_id": dataset_id, "split": "test"},
+            "transforms": {"name": "cifar100_classify", "version": "1"},
+        },
+        "train": {"epochs": 1, "scheduler": {"name": "none"}},
+    }
+    if train:
+        payload["train"].update(train)
+    return payload
+
+
+def test_omitted_mixing_stays_off(seeded_catalog: dict[str, str]) -> None:
+    config = load_train_config("configs/train/resnet50_cifar100.yml")
+    assert isinstance(config, ClassifyTrainConfig)
+    assert config.train.label_smoothing == 0.0
+    assert config.train.mixing.prob == 0.0
+    assert seeded_catalog["cifar100"]
+
+
+def test_parse_mixing_and_label_smoothing(
+    seeded_catalog: dict[str, str], tmp_path: Path
+) -> None:
+    path = tmp_path / "mix.yml"
+    path.write_text(
+        yaml.dump(
+            _minimal_classify_payload(
+                seeded_catalog["cifar100"],
+                {
+                    "label_smoothing": 0.1,
+                    "mixing": {
+                        "mixup_alpha": 0.2,
+                        "cutmix_alpha": 1.0,
+                        "prob": 0.5,
+                        "switch_prob": 0.3,
+                    },
+                },
+            )
+        )
+    )
+    config = load_train_config(path)
+    assert isinstance(config, ClassifyTrainConfig)
+    assert config.train.label_smoothing == 0.1
+    assert config.train.mixing.mixup_alpha == 0.2
+    assert config.train.mixing.cutmix_alpha == 1.0
+    assert config.train.mixing.prob == 0.5
+    assert config.train.mixing.switch_prob == 0.3
+
+
+def test_present_mixing_block_uses_on_defaults(
+    seeded_catalog: dict[str, str], tmp_path: Path
+) -> None:
+    path = tmp_path / "mix_defaults.yml"
+    path.write_text(
+        yaml.dump(_minimal_classify_payload(seeded_catalog["cifar100"], {"mixing": {}}))
+    )
+    config = load_train_config(path)
+    assert isinstance(config, ClassifyTrainConfig)
+    assert config.train.mixing.mixup_alpha == 0.8
+    assert config.train.mixing.cutmix_alpha == 1.0
+    assert config.train.mixing.prob == 1.0
+    assert config.train.mixing.switch_prob == 0.5
+
+
+def test_unknown_mixing_key_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "mix_unknown.yml"
+    path.write_text(
+        yaml.dump(
+            {
+                "model": {"architecture": "resnet", "variant": "resnet18"},
+                "data": {
+                    "train_dataset": {
+                        "dataset_id": "00000000-0000-0000-0000-000000000001",
+                        "split": "train",
+                    },
+                    "val_dataset": {
+                        "dataset_id": "00000000-0000-0000-0000-000000000001",
+                        "split": "test",
+                    },
+                },
+                "train": {"mixing": {"prob": 1.0, "alpha": 0.2}},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="Unknown config key"):
+        load_train_config(path)
+
+
+def test_label_smoothing_out_of_range_rejected(
+    seeded_catalog: dict[str, str], tmp_path: Path
+) -> None:
+    path = tmp_path / "smooth.yml"
+    path.write_text(
+        yaml.dump(
+            _minimal_classify_payload(
+                seeded_catalog["cifar100"], {"label_smoothing": 1.0}
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="label_smoothing"):
+        load_train_config(path)
+
+
+def test_mixing_prob_out_of_range_rejected(
+    seeded_catalog: dict[str, str], tmp_path: Path
+) -> None:
+    path = tmp_path / "mix_prob.yml"
+    path.write_text(
+        yaml.dump(
+            _minimal_classify_payload(
+                seeded_catalog["cifar100"], {"mixing": {"prob": 1.5}}
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="mixing.prob"):
+        load_train_config(path)
+
+
+def test_mixing_requires_positive_alpha_when_prob_on(
+    seeded_catalog: dict[str, str], tmp_path: Path
+) -> None:
+    path = tmp_path / "mix_alpha.yml"
+    path.write_text(
+        yaml.dump(
+            _minimal_classify_payload(
+                seeded_catalog["cifar100"],
+                {"mixing": {"mixup_alpha": 0.0, "cutmix_alpha": 0.0, "prob": 1.0}},
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="mixup_alpha > 0 or cutmix_alpha > 0"):
+        load_train_config(path)
+
+
+def test_yolo_rejects_mixing_and_label_smoothing(tmp_path: Path) -> None:
+    path = tmp_path / "yolo_mix.yml"
+    path.write_text(
+        yaml.dump(
+            {
+                "model": {"architecture": "yolo", "variant": "yolov8n"},
+                "data": {"dataset_id": "00000000-0000-0000-0000-000000000002"},
+                "train": {"mixing": {"prob": 1.0}, "label_smoothing": 0.1},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="Unknown config key"):
         load_train_config(path)
 
 

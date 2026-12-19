@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from models.data.mixing import (
+    DEFAULT_CUTMIX_ALPHA,
+    DEFAULT_MIXUP_ALPHA,
+    DEFAULT_SWITCH_PROB,
+)
+
 
 def train_yaml_from_resolved(
     resolved: dict[str, Any],
@@ -171,6 +177,16 @@ def _project_train(raw: Any, *, architecture: str) -> dict[str, Any]:
         "scheduler": {k: v for k, v in scheduler.items() if v is not None},
         "loss": str(raw.get("loss", "cross_entropy")),
     }
+    if "label_smoothing" in raw:
+        out["label_smoothing"] = float(raw["label_smoothing"])
+    mixing = raw.get("mixing")
+    if isinstance(mixing, dict):
+        out["mixing"] = {
+            "mixup_alpha": float(mixing.get("mixup_alpha", DEFAULT_MIXUP_ALPHA)),
+            "cutmix_alpha": float(mixing.get("cutmix_alpha", DEFAULT_CUTMIX_ALPHA)),
+            "prob": float(mixing.get("prob", 0.0)),
+            "switch_prob": float(mixing.get("switch_prob", DEFAULT_SWITCH_PROB)),
+        }
     if "mixed_precision" in raw and isinstance(raw["mixed_precision"], dict):
         out["mixed_precision"] = dict(raw["mixed_precision"])
     elif "amp" in raw:
