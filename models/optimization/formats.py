@@ -9,6 +9,7 @@ from typing import Any
 
 ONNX = "onnx"
 ONNX_INT8 = "onnx_int8"
+ONNX_INT8_DYNAMIC = "onnx_int8_dynamic"
 ENGINE_FP16 = "engine_fp16"
 ENGINE_INT8 = "engine_int8"
 
@@ -16,8 +17,11 @@ ENGINE_INT8 = "engine_int8"
 ONNX_FP32 = "onnx_fp32"
 
 DEFAULT_FORMATS: list[str] = [ONNX, ONNX_INT8, ENGINE_FP16, ENGINE_INT8]
-SUPPORTED_FORMATS = frozenset(DEFAULT_FORMATS)
+SUPPORTED_FORMATS = frozenset([*DEFAULT_FORMATS, ONNX_INT8_DYNAMIC])
+# YOLO export does not implement dynamic INT8.
+DETECT_FORMATS = frozenset(DEFAULT_FORMATS)
 ENGINE_FORMATS = frozenset({ENGINE_FP16, ENGINE_INT8})
+# Static INT8 only. Dynamic INT8 needs no calibration dataset.
 INT8_FORMATS = frozenset({ONNX_INT8, ENGINE_INT8})
 
 
@@ -40,6 +44,7 @@ class ExportResult:
         return {
             "onnx_fp32": self.artifacts.get(ONNX_FP32),
             "onnx_int8": self.artifacts.get(ONNX_INT8),
+            "onnx_int8_dynamic": self.artifacts.get(ONNX_INT8_DYNAMIC),
             "trt_fp16": self.artifacts.get(ENGINE_FP16),
             "trt_int8": self.artifacts.get(ENGINE_INT8),
         }

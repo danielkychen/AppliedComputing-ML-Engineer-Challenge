@@ -1,4 +1,4 @@
-"""ONNX Runtime static INT8 quantization for classifiers."""
+"""ONNX Runtime INT8 quantization for classifiers."""
 
 from __future__ import annotations
 
@@ -245,3 +245,27 @@ def quantize_onnx_static(
         if preprocessed.exists() and preprocessed != fp32_onnx:
             preprocessed.unlink(missing_ok=True)
     return int8_onnx
+
+
+def quantize_onnx_dynamic(fp32_onnx: Path, dynamic_onnx: Path) -> Path:
+    """Dynamic INT8 quantization with ONNX Runtime (weights only).
+
+    Activations stay in float; only weights are quantized to signed INT8.
+    No calibration dataset is required.
+
+    Args:
+        fp32_onnx: Source FP32 ONNX graph.
+        dynamic_onnx: Destination dynamic INT8 ONNX path.
+
+    Returns:
+        ``dynamic_onnx`` after quantization.
+    """
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    dynamic_onnx.parent.mkdir(parents=True, exist_ok=True)
+    quantize_dynamic(
+        model_input=str(fp32_onnx),
+        model_output=str(dynamic_onnx),
+        weight_type=QuantType.QInt8,
+    )
+    return dynamic_onnx

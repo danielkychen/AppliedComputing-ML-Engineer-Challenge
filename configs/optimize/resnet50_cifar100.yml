@@ -14,7 +14,7 @@ model:
   # mlflow_model_version: "1"
 
 export:
-  formats: [onnx, onnx_int8, engine_fp16, engine_int8]
+  formats: [onnx, onnx_int8, onnx_int8_dynamic, engine_fp16, engine_int8]
   image_size: 224
   batch_size: 1
   opset: 18

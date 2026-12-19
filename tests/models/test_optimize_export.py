@@ -15,6 +15,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from models.architectures.efficientnet import EfficientNetModel
 from models.optimization.classify_export import export_classifier, load_classifier
 from models.optimization.config import (
+    BenchmarkConfig,
     ClassifyCalibrationConfig,
     ClassifyOptimizeConfig,
     ExportConfig,
@@ -27,6 +28,7 @@ from models.optimization.onnx_export import export_classifier_onnx
 from models.optimization.ort_quantize import (
     OrtCalibrationReader,
     build_calibration_loader,
+    quantize_onnx_dynamic,
     quantize_onnx_static,
 )
 from models.optimization.pipeline import run_optimize
@@ -456,6 +458,85 @@ def test_build_calibration_loader_and_quantize(
     )
     quantize_onnx_static(onnx_path, int8_path, loader, num_samples=1)
     assert int8_path.exists() and int8_path.stat().st_size > 0
+
+
+def test_quantize_dynamic_tiny_model_runs(
+    tmp_path: Path, tiny_checkpoint_three_class: Path
+):
+    import numpy as np
+    import onnxruntime as ort
+
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="qd", output_dir=str(tmp_path / "out")),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tiny_checkpoint_three_class),
+            num_classes=3,
+        ),
+        export=ExportConfig(
+            formats=["onnx", "onnx_int8_dynamic"],
+            image_size=32,
+            batch_size=1,
+            opset=18,
+        ),
+        calibration=ClassifyCalibrationConfig(),
+    )
+    model = load_classifier(config, torch.device("cpu"))
+    onnx_path = tmp_path / "model.onnx"
+    dynamic_path = tmp_path / "model_int8_dynamic.onnx"
+    export_classifier_onnx(
+        model,
+        onnx_path,
+        image_size=32,
+        batch_size=1,
+        opset=18,
+        device=torch.device("cpu"),
+    )
+    quantize_onnx_dynamic(onnx_path, dynamic_path)
+    assert dynamic_path.exists() and dynamic_path.stat().st_size > 0
+
+    session = ort.InferenceSession(
+        str(dynamic_path), providers=["CPUExecutionProvider"]
+    )
+    outputs = session.run(
+        None,
+        {"input": np.random.randn(1, 3, 32, 32).astype(np.float32)},
+    )
+    assert outputs[0].shape == (1, 3)
+
+
+def test_export_classifier_dynamic_int8_records_metrics(
+    tmp_path: Path, tiny_checkpoint_three_class: Path
+):
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(
+            name="dyn", output_dir=str(tmp_path / "out")
+        ),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tiny_checkpoint_three_class),
+            num_classes=3,
+        ),
+        export=ExportConfig(
+            formats=["onnx_int8_dynamic"],
+            image_size=32,
+            batch_size=1,
+            opset=18,
+        ),
+        calibration=ClassifyCalibrationConfig(),
+        benchmark=BenchmarkConfig(warmup=1, runs=3, intra_op_threads=1),
+    )
+    result = export_classifier(config)
+    dynamic_path = Path(result.artifacts["onnx_int8_dynamic"])
+    assert dynamic_path.is_file()
+    assert result.artifacts["onnx_fp32"]
+    metrics = result.metrics["files"]["model_int8_dynamic.onnx"]
+    assert "size_mb" in metrics
+    assert metrics["latency_ms_cpu"] == metrics["latency_cpu"]["p50"]
+    manifest = result.to_manifest_artifacts()
+    assert manifest["onnx_int8_dynamic"] == str(dynamic_path)
 
 
 def test_quantize_static_receives_default_ort_settings(tmp_path: Path):
