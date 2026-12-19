@@ -1,0 +1,46 @@
+# Semantic-shift drift: CIFAR-100 test images against a Tiny-ImageNet
+# embedding reference. Both windows use the ImageNet val recipe so the
+# embedder sees the same resize / normalisation.
+experiment:
+  name: efficientnet_b0_tiny_imagenet_drift_semantic
+  output_dir: models/artifacts/efficientnet_b0_tiny_imagenet/drift_semantic
+  device: auto
+
+embedding_model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 1000
+  pretrained: true
+
+reference:
+  eval:
+    dataset:
+      dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
+      split: val
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+    max_batches: 20
+
+current:
+  eval:
+    dataset:
+      dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9  # cifar100_test@1
+      split: test
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+
+include_prediction_drift: false
+gate_on_prediction_drift: false
+
+thresholds:
+  max_psi: 0.25
+  alpha: 0.05
+  max_ks_frac_failed: 0.1
