@@ -23,6 +23,7 @@ from tqdm import tqdm
 from models.architectures.efficientnet import EfficientNetModel
 from models.architectures.resnet import ResNetModel
 from models.data.dataloaders import build_dataloaders
+from models.data.mixing import dominant_labels, mix_batch, mixing_enabled
 from models.training.config import ClassifyTrainConfig
 
 
@@ -283,7 +284,8 @@ def step_scheduler(
 
 def _accuracy(logits: torch.Tensor, targets: torch.Tensor) -> float:
     preds = logits.argmax(dim=1)
-    return (preds == targets).float().mean().item()
+    hard = dominant_labels(targets)
+    return (preds == hard).float().mean().item()
 
 
 @torch.no_grad()
@@ -367,7 +369,12 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
 
     num_classes = config.model.num_classes or loaders.num_classes
     model = build_classifier(config, num_classes=num_classes, device=device)
-    criterion = nn.CrossEntropyLoss()
+    # Soft mixed targets use the same CrossEntropyLoss path as hard labels.
+    criterion = nn.CrossEntropyLoss(label_smoothing=config.train.label_smoothing)
+    mix_cfg = config.train.mixing
+    mix_on = mixing_enabled(mix_cfg)
+    mix_generator = torch.Generator()
+    mix_generator.manual_seed(int(config.experiment.seed))
     optimizer = build_optimizer(model, config)
     steps_per_epoch = len(loaders.train)
     scheduler = build_scheduler(optimizer, config, steps_per_epoch=steps_per_epoch)
@@ -393,7 +400,11 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         f"amp={use_amp} dtype={config.train.mixed_precision.dtype} | "
         f"grad_clip={clip_cfg.enabled} max_norm={clip_cfg.max_norm} | "
         f"scheduler={config.train.scheduler.name} "
-        f"interval={config.train.scheduler.interval}"
+        f"interval={config.train.scheduler.interval} | "
+        f"label_smoothing={config.train.label_smoothing} | "
+        f"mixing={'on' if mix_on else 'off'} "
+        f"mixup_alpha={mix_cfg.mixup_alpha} cutmix_alpha={mix_cfg.cutmix_alpha} "
+        f"prob={mix_cfg.prob} switch_prob={mix_cfg.switch_prob}"
     )
     print(f"Train batches: {len(loaders.train)} | Val batches: {len(loaders.val)}")
 
@@ -417,6 +428,14 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         for step, (images, targets) in enumerate(pbar, start=1):
             images = images.to(device, non_blocking=True)
             targets = targets.to(device, non_blocking=True)
+            if mix_on:
+                images, targets = mix_batch(
+                    images,
+                    targets,
+                    config=mix_cfg,
+                    num_classes=num_classes,
+                    generator=mix_generator,
+                )
             optimizer.zero_grad(set_to_none=True)
 
             with torch.autocast(device.type, enabled=use_amp, dtype=amp_dtype):
@@ -492,10 +511,13 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
             **val_metrics,
             "lr": optimizer.param_groups[0]["lr"],
         }
+        if mix_on:
+            row["train_accuracy_approximate"] = True
         history.append(row)
+        acc_note = " (approx)" if mix_on else ""
         print(
             f"epoch {epoch}: "
-            f"train_loss={train_loss:.4f} train_acc={train_acc:.4f} "
+            f"train_loss={train_loss:.4f} train_acc={train_acc:.4f}{acc_note} "
             f"val_loss={val_metrics['val_loss']:.4f} "
             f"val_acc={val_metrics['val_accuracy']:.4f}"
         )
@@ -541,9 +563,11 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         "amp_dtype_effective": amp_dtype_effective,
         "history": history,
     }
+    if mix_on:
+        metrics_payload["train_accuracy_approximate"] = True
     metrics_path.write_text(json.dumps(metrics_payload, indent=2))
 
-    return {
+    summary = {
         "output_dir": str(output_dir),
         "best_checkpoint": str(best_path),
         "last_checkpoint": str(last_path),
@@ -553,3 +577,6 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         "amp_effective": use_amp,
         "amp_dtype_effective": amp_dtype_effective,
     }
+    if mix_on:
+        summary["train_accuracy_approximate"] = True
+    return summary

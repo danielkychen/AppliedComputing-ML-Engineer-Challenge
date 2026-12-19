@@ -253,6 +253,25 @@ def test_train_yaml_from_resolved_keeps_optional_classifier_knobs() -> None:
     assert capped["data"]["max_samples"] == 64
 
 
+def test_train_yaml_from_resolved_keeps_mixing_and_label_smoothing() -> None:
+    resolved = _classifier_resolved()
+    resolved["train"]["label_smoothing"] = 0.1
+    resolved["train"]["mixing"] = {
+        "mixup_alpha": 0.2,
+        "cutmix_alpha": 1.0,
+        "prob": 0.5,
+        "switch_prob": 0.4,
+    }
+    payload = train_yaml_from_resolved(resolved, output_dir="/tmp/repro")
+    assert payload["train"]["label_smoothing"] == 0.1
+    assert payload["train"]["mixing"] == {
+        "mixup_alpha": 0.2,
+        "cutmix_alpha": 1.0,
+        "prob": 0.5,
+        "switch_prob": 0.4,
+    }
+
+
 def test_train_yaml_from_resolved_keeps_selection_and_restores_indices() -> None:
     labels = [0] * 10 + [1] * 10
     _fit, holdout = stratified_holdout_indices(labels, fraction=0.2, seed=7)

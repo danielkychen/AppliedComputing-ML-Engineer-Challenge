@@ -17,6 +17,13 @@ from models.architectures.efficientnet import _EFFICIENTNET_BUILDERS
 from models.architectures.resnet import _RESNET_BUILDERS
 from models.architectures.yolo import _YOLO_VARIANTS
 from models.data.datasets import DEFAULT_SELECTION_FRACTION, DEFAULT_SELECTION_SEED
+from models.data.mixing import (
+    DEFAULT_CUTMIX_ALPHA,
+    DEFAULT_MIXING_PROB,
+    DEFAULT_MIXUP_ALPHA,
+    DEFAULT_SWITCH_PROB,
+    MixingConfig,
+)
 from models.data.resolve import materialize_dataset_spec, parse_dataset_mapping
 from models.data.specs import DatasetSpec
 from models.data.transforms import load_transform_recipe, parse_recipe_pin
@@ -108,6 +115,8 @@ _CLASSIFY_TRAIN_KEYS = frozenset(
         "amp",
         "grad_clip",
         "loss",
+        "label_smoothing",
+        "mixing",
         "early_stopping",
     }
 )
@@ -130,6 +139,7 @@ _SCHEDULER_KEYS = frozenset(
 _SCHEDULER_INTERVALS = frozenset({"step", "epoch"})
 _MIXED_PRECISION_KEYS = frozenset({"enabled", "dtype"})
 _GRAD_CLIP_KEYS = frozenset({"enabled", "max_norm"})
+_MIXING_KEYS = frozenset({"mixup_alpha", "cutmix_alpha", "prob", "switch_prob"})
 _EARLY_STOPPING_KEYS = frozenset({"patience", "monitor", "mode"})
 _DETECT_MODEL_KEYS = frozenset(
     {"architecture", "variant", "pretrained", "weights_path"}
@@ -244,6 +254,11 @@ def _reject_unknown_train_keys(raw: dict[str, Any], *, detect: bool) -> None:
     grad_clip = train.get("grad_clip")
     if isinstance(grad_clip, dict):
         _reject_unknown_keys(grad_clip, _GRAD_CLIP_KEYS, path="train.grad_clip")
+    mixing = train.get("mixing")
+    if isinstance(mixing, dict):
+        _reject_unknown_keys(mixing, _MIXING_KEYS, path="train.mixing")
+    elif mixing not in (None, ""):
+        raise ValueError("train.mixing must be a mapping")
     early = train.get("early_stopping")
     if isinstance(early, dict):
         _reject_unknown_keys(early, _EARLY_STOPPING_KEYS, path="train.early_stopping")
@@ -384,6 +399,8 @@ class ClassifyTrainHyperParams:
     mixed_precision: MixedPrecisionConfig = field(default_factory=MixedPrecisionConfig)
     grad_clip: GradClipConfig = field(default_factory=GradClipConfig)
     loss: str = "cross_entropy"
+    label_smoothing: float = 0.0
+    mixing: MixingConfig = field(default_factory=MixingConfig)
     early_stopping: EarlyStoppingConfig | None = None
 
     @property
@@ -623,6 +640,53 @@ def _parse_detect_amp(train_raw: dict[str, Any]) -> bool:
     raise ValueError("train.mixed_precision must be a bool or mapping")
 
 
+def _parse_mixing_config(raw: Any) -> MixingConfig:
+    """Parse optional ``train.mixing`` mapping.
+
+    Omitting the block leaves mixing off (``prob=0``). A present mapping
+    fills MixUp / CutMix defaults so ``mixing: {}`` turns mixing on.
+
+    Args:
+        raw: YAML value, or ``None`` when the key is omitted.
+
+    Returns:
+        Parsed mixing settings.
+
+    Raises:
+        ValueError: The value is not a mapping.
+    """
+    if raw in (None, ""):
+        return MixingConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("train.mixing must be a mapping")
+    return MixingConfig(
+        mixup_alpha=float(raw.get("mixup_alpha", DEFAULT_MIXUP_ALPHA)),
+        cutmix_alpha=float(raw.get("cutmix_alpha", DEFAULT_CUTMIX_ALPHA)),
+        prob=float(raw.get("prob", DEFAULT_MIXING_PROB)),
+        switch_prob=float(raw.get("switch_prob", DEFAULT_SWITCH_PROB)),
+    )
+
+
+def _parse_label_smoothing(raw: Any) -> float:
+    """Parse ``train.label_smoothing``.
+
+    Args:
+        raw: YAML value, or ``None`` when the key is omitted.
+
+    Returns:
+        Label-smoothing factor in ``[0, 1)``. ``0`` means no smoothing.
+
+    Raises:
+        ValueError: The value is not a number.
+    """
+    if raw in (None, ""):
+        return 0.0
+    try:
+        return float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("train.label_smoothing must be a number") from exc
+
+
 def _parse_grad_clip_config(train_raw: dict[str, Any]) -> GradClipConfig:
     """Parse ``grad_clip`` block or legacy ``grad_clip: float|null``."""
     gc_raw = train_raw.get("grad_clip", 1.0)
@@ -826,6 +890,8 @@ def _load_classify_config(
         ),
         grad_clip=_parse_grad_clip_config(train_raw),
         loss=str(train_raw.get("loss", "cross_entropy")),
+        label_smoothing=_parse_label_smoothing(train_raw.get("label_smoothing")),
+        mixing=_parse_mixing_config(train_raw.get("mixing")),
         early_stopping=early,
     )
 
@@ -1093,6 +1159,21 @@ def _validate_classify_config(config: ClassifyTrainConfig) -> None:
         raise ValueError(
             f"Unsupported loss '{config.train.loss}'. "
             f"Use one of {sorted(_SUPPORTED_LOSSES)}."
+        )
+    if not 0.0 <= float(config.train.label_smoothing) < 1.0:
+        raise ValueError("train.label_smoothing must be in [0, 1)")
+    mixing = config.train.mixing
+    if mixing.mixup_alpha < 0:
+        raise ValueError("train.mixing.mixup_alpha must be >= 0")
+    if mixing.cutmix_alpha < 0:
+        raise ValueError("train.mixing.cutmix_alpha must be >= 0")
+    if not 0.0 <= float(mixing.prob) <= 1.0:
+        raise ValueError("train.mixing.prob must be in [0, 1]")
+    if not 0.0 <= float(mixing.switch_prob) <= 1.0:
+        raise ValueError("train.mixing.switch_prob must be in [0, 1]")
+    if mixing.prob > 0 and mixing.mixup_alpha <= 0 and mixing.cutmix_alpha <= 0:
+        raise ValueError(
+            "train.mixing requires mixup_alpha > 0 or cutmix_alpha > 0 when prob > 0"
         )
 
     sched = config.train.scheduler
