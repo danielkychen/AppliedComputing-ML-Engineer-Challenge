@@ -26,8 +26,9 @@ benchmark:
 calibration:
   dataset:
     dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144  # coco_sample@1
-    split: val
-  max_batches: 50
+    split: train
+  num_samples: 512
+  seed: 42
 
 tensorrt:
   workspace_gb: 4

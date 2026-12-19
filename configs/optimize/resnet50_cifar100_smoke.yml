@@ -23,12 +23,13 @@ benchmark:
 
 calibration:
   dataset:
-    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9
-    split: test
+    dataset_id: c726012c-7a30-5b42-9f9b-8b08e9779b7b
+    split: train
   transforms:
     name: cifar100_classify
     version: "1"
-  max_batches: 4
+  num_samples: 4
+  seed: 42
   num_workers: 2
 
 tensorrt:

@@ -113,6 +113,58 @@ def test_load_optimize_config_quantization_defaults(tmp_path: Path):
     assert quant.calibrate_method == "minmax"
     assert quant.nodes_to_exclude is None
     assert quant.op_types_to_quantize is None
+    assert loaded.calibration.num_samples == 512
+    assert loaded.calibration.seed == 42
+
+
+def test_load_optimize_config_rejects_unknown_calibration_keys(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+        "calibration": {"mystery": True},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="Unknown config key"):
+        load_optimize_config(path)
+
+    cfg["calibration"] = {"max_batches": 50}
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="Unknown config key"):
+        load_optimize_config(path)
+
+
+def test_load_optimize_config_rejects_invalid_calibration_sample_settings(
+    tmp_path: Path,
+):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+        "calibration": {"num_samples": 0},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="num_samples"):
+        load_optimize_config(path)
+
+    cfg["calibration"] = {"seed": "42"}
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="calibration.seed"):
+        load_optimize_config(path)
 
 
 def test_load_optimize_config_parses_quantization_block(tmp_path: Path):
@@ -483,7 +535,8 @@ def test_load_optimize_config_classifier_int8_with_image_folder(
         "calibration": {
             "dataset": {"dataset_id": dataset_id, "split": "val"},
             "transforms": {"name": "imagenet_classify", "version": "1"},
-            "max_batches": 2,
+            "num_samples": 2,
+            "seed": 7,
         },
     }
     path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
@@ -491,7 +544,8 @@ def test_load_optimize_config_classifier_int8_with_image_folder(
     assert isinstance(loaded, ClassifyOptimizeConfig)
     assert loaded.calibration.dataset is not None
     assert loaded.calibration.dataset.name == "image_folder"
-    assert loaded.calibration.max_batches == 2
+    assert loaded.calibration.num_samples == 2
+    assert loaded.calibration.seed == 7
 
 
 def test_probe_tensorrt_cuda_without_trtexec():

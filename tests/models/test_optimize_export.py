@@ -198,11 +198,11 @@ def test_load_classifier_pretrained_when_weights_omitted(tmp_path: Path):
         assert kwargs["num_classes"] == 7
 
 
-def test_ort_calibration_reader_limits_batches():
+def test_ort_calibration_reader_limits_samples():
     images = torch.randn(4, 3, 8, 8)
     targets = torch.zeros(4, dtype=torch.long)
     loader = DataLoader(TensorDataset(images, targets), batch_size=2)
-    reader = OrtCalibrationReader(loader, input_name="input", max_batches=1)
+    reader = OrtCalibrationReader(loader, input_name="input", num_samples=2)
 
     first = reader.get_next()
     assert first is not None
@@ -236,7 +236,8 @@ def test_classifier_int8_path_with_mocked_quantize(
         "calibration": {
             "dataset": {"dataset_id": dataset_id, "split": "val"},
             "transforms": {"name": "imagenet_classify", "version": "1"},
-            "max_batches": 1,
+            "num_samples": 1,
+            "seed": 42,
             "num_workers": 0,
         },
     }
@@ -249,9 +250,9 @@ def test_classifier_int8_path_with_mocked_quantize(
         batch_size=1,
     )
 
-    def fake_quantize(fp32_onnx, int8_onnx, loader, *, max_batches, **kwargs):
+    def fake_quantize(fp32_onnx, int8_onnx, loader, *, num_samples, **kwargs):
         assert fp32_onnx.exists()
-        assert max_batches == 1
+        assert num_samples == 1
         quant = kwargs["quantization"]
         assert quant.format == "qdq"
         assert quant.activation_type == "qint8"
@@ -280,6 +281,10 @@ def test_classifier_int8_path_with_mocked_quantize(
     assert summary["artifacts"]["onnx_int8"]
     export_metrics = json.loads((export_dir / "export_metrics.json").read_text())
     assert export_metrics["files"]["model_int8.onnx"]["latency_ms_cpu"] == 1.23
+    manifest = json.loads((export_dir / "manifest.json").read_text())
+    assert manifest["calibration"]["split"] == "val"
+    assert manifest["calibration"]["num_samples"] == 1
+    assert manifest["calibration"]["seed"] == 42
 
 
 def test_build_engine_with_trtexec_mocked_success(tmp_path: Path):
@@ -399,7 +404,7 @@ def test_ort_calibration_reader_stop_iteration():
         TensorDataset(torch.randn(1, 3, 8, 8), torch.zeros(1, dtype=torch.long)),
         batch_size=1,
     )
-    reader = OrtCalibrationReader(loader, "input", max_batches=5)
+    reader = OrtCalibrationReader(loader, "input", num_samples=5)
     assert reader.get_next() is not None
     assert reader.get_next() is None
 
@@ -429,7 +434,8 @@ def test_build_calibration_loader_and_quantize(
                 split="val",
             ),
             transforms_recipe="imagenet_classify@1",
-            max_batches=1,
+            num_samples=1,
+            seed=42,
             num_workers=0,
         ),
     )
@@ -448,7 +454,7 @@ def test_build_calibration_loader_and_quantize(
         opset=18,
         device=torch.device("cpu"),
     )
-    quantize_onnx_static(onnx_path, int8_path, loader, max_batches=1)
+    quantize_onnx_static(onnx_path, int8_path, loader, num_samples=1)
     assert int8_path.exists() and int8_path.stat().st_size > 0
 
 
@@ -482,7 +488,7 @@ def test_quantize_static_receives_default_ort_settings(tmp_path: Path):
             side_effect=fake_quantize_static,
         ),
     ):
-        result = quantize_onnx_static(fp32, int8, loader, max_batches=1)
+        result = quantize_onnx_static(fp32, int8, loader, num_samples=1)
 
     assert result == int8
     assert captured["quant_format"] == QuantFormat.QDQ
@@ -515,7 +521,7 @@ def test_quantize_static_receives_default_ort_settings(tmp_path: Path):
             side_effect=fake_quantize_static,
         ),
     ):
-        quantize_onnx_static(fp32, int8, loader, max_batches=1, quantization=settings)
+        quantize_onnx_static(fp32, int8, loader, num_samples=1, quantization=settings)
 
     assert captured["quant_format"] == QuantFormat.QOperator
     assert captured["activation_type"] == QuantType.QUInt8
@@ -551,7 +557,8 @@ def test_classify_engine_builders_invoked(
         calibration=ClassifyCalibrationConfig(
             dataset=DatasetSpec(name="image_folder", root=str(calib_root), split="val"),
             transforms_recipe="imagenet_classify@1",
-            max_batches=1,
+            num_samples=1,
+            seed=42,
             num_workers=0,
         ),
         tensorrt=TensorRTConfig(workspace_gb=1),
@@ -561,10 +568,11 @@ def test_classify_engine_builders_invoked(
         engine_path.write_bytes(b"engine")
         return {"engine_path": str(engine_path), "fp16": True, "int8": False}
 
-    def fake_quantize(fp32_onnx, int8_onnx, loader, *, max_batches, **kwargs):
-        # Calibration batches must match export.batch_size (1).
+    def fake_quantize(fp32_onnx, int8_onnx, loader, *, num_samples, **kwargs):
+        # Dynamic ONNX graphs may batch independently; one sample stays batch 1.
         batch = next(iter(loader))[0]
         assert batch.shape[0] == 1
+        assert num_samples == 1
         assert kwargs["quantization"].format == "qdq"
         int8_onnx.write_bytes(b"int8")
         return int8_onnx

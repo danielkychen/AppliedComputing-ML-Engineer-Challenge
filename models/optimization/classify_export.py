@@ -134,12 +134,12 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
         )
 
     if need_ort_int8:
-        loader = build_calibration_loader(config)
+        loader = build_calibration_loader(config, onnx_path=onnx_path)
         quantize_onnx_static(
             onnx_path,
             int8_path,
             loader,
-            max_batches=config.calibration.max_batches,
+            num_samples=config.calibration.num_samples,
             quantization=config.quantization,
         )
         if ONNX_INT8 in formats:

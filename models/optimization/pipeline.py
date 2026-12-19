@@ -52,18 +52,22 @@ def _calibration_manifest(config: OptimizeConfig) -> dict[str, Any]:
                 if dataset is not None
                 else None
             ),
+            "split": dataset.split if dataset is not None else None,
+            "num_samples": config.calibration.num_samples,
+            "seed": config.calibration.seed,
             "transforms_recipe": (
                 f"{config.calibration.transforms_name}@"
                 f"{config.calibration.transforms_version}"
                 if config.calibration.transforms_name
                 else config.calibration.transforms_recipe
             ),
-            "max_batches": config.calibration.max_batches,
-            "batch_size": config.export.batch_size,
         }
+    dataset = config.calibration.dataset
     return {
         "yolo_data_yaml": config.calibration.yolo_data_yaml,
-        "max_batches": config.calibration.max_batches,
+        "split": dataset.split if dataset is not None else None,
+        "num_samples": config.calibration.num_samples,
+        "seed": config.calibration.seed,
     }
 
 

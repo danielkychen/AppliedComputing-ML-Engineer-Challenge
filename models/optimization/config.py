@@ -51,9 +51,9 @@ _TOP_LEVEL_KEYS = frozenset(
 _EXPERIMENT_KEYS = frozenset({"name", "output_dir"})
 _EXPORT_KEYS = frozenset({"formats", "image_size", "batch_size", "opset"})
 _CLASSIFY_CALIB_KEYS = frozenset(
-    {"dataset", "transforms", "max_batches", "num_workers"}
+    {"dataset", "transforms", "num_samples", "seed", "num_workers"}
 )
-_DETECT_CALIB_KEYS = frozenset({"dataset", "max_batches"})
+_DETECT_CALIB_KEYS = frozenset({"dataset", "num_samples", "seed"})
 _BENCHMARK_KEYS = frozenset({"warmup", "runs", "intra_op_threads"})
 _QUANTIZATION_KEYS = frozenset(
     {
@@ -81,6 +81,8 @@ _DEFAULT_WEIGHT_TYPE = "qint8"
 _DEFAULT_PER_CHANNEL = False
 _DEFAULT_REDUCE_RANGE = False
 _DEFAULT_CALIBRATE_METHOD = "minmax"
+_DEFAULT_CALIB_NUM_SAMPLES = 512
+_DEFAULT_CALIB_SEED = 42
 
 
 @dataclass
@@ -125,15 +127,18 @@ class ExportConfig:
 class ClassifyCalibrationConfig:
     """Calibration data for classifier static int8.
 
-    The calibration DataLoader uses ``export.batch_size`` so feeds match the
-    static ONNX graph.
+    ``num_samples`` images are drawn from ``dataset.split`` with a
+    class-stratified sampler seeded by ``seed``. Loader batch size is chosen
+    from the exported ONNX graph, independently of ``export.batch_size`` when
+    the batch axis is dynamic.
     """
 
     dataset: DatasetSpec | None = None
     transforms_recipe: str = ""
     transforms_name: str = ""
     transforms_version: str = ""
-    max_batches: int = 50
+    num_samples: int = _DEFAULT_CALIB_NUM_SAMPLES
+    seed: int = _DEFAULT_CALIB_SEED
     num_workers: int = 4
 
 
@@ -144,7 +149,8 @@ class DetectCalibrationConfig:
     dataset: DatasetSpec | None = None
     dataset_id: str | None = None
     yolo_data_yaml: str | None = None
-    max_batches: int = 50
+    num_samples: int = _DEFAULT_CALIB_NUM_SAMPLES
+    seed: int = _DEFAULT_CALIB_SEED
 
 
 @dataclass
@@ -349,6 +355,33 @@ def _parse_bool(value: Any, *, field: str, default: bool) -> bool:
     return value
 
 
+def _parse_int(value: Any, *, field: str, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field} must be an integer")
+    return value
+
+
+def _parse_calibration_sample_settings(
+    calib_raw: dict[str, Any],
+) -> tuple[int, int]:
+    """Return ``(num_samples, seed)`` from a calibration mapping."""
+    num_samples = _parse_int(
+        calib_raw.get("num_samples"),
+        field="calibration.num_samples",
+        default=_DEFAULT_CALIB_NUM_SAMPLES,
+    )
+    seed = _parse_int(
+        calib_raw.get("seed"),
+        field="calibration.seed",
+        default=_DEFAULT_CALIB_SEED,
+    )
+    if num_samples <= 0:
+        raise ValueError("calibration.num_samples must be > 0")
+    return num_samples, seed
+
+
 def _parse_optional_name_list(value: Any, *, field: str) -> list[str] | None:
     if value is None:
         return None
@@ -523,12 +556,14 @@ def _parse_classify_calibration(
             resolve_config_recipe_pin(calib_raw, field="calibration")
         )
 
+    num_samples, seed = _parse_calibration_sample_settings(calib_raw)
     return ClassifyCalibrationConfig(
         dataset=dataset_spec,
         transforms_recipe=transforms_recipe,
         transforms_name=transforms_name,
         transforms_version=transforms_version,
-        max_batches=int(calib_raw.get("max_batches", 50)),
+        num_samples=num_samples,
+        seed=seed,
         num_workers=int(calib_raw.get("num_workers", 4)),
     )
 
@@ -548,11 +583,13 @@ def _parse_detect_calibration(
         )
         dataset_id = dataset_spec.dataset_id
 
+    num_samples, seed = _parse_calibration_sample_settings(calib_raw)
     return DetectCalibrationConfig(
         dataset=dataset_spec,
         dataset_id=dataset_id,
         yolo_data_yaml=yolo_data_yaml,
-        max_batches=int(calib_raw.get("max_batches", 50)),
+        num_samples=num_samples,
+        seed=seed,
     )
 
 
