@@ -649,14 +649,14 @@ These steps need a person, this machine and no agents running. Do them in order,
 D3, E4, E5 and E6 come after step 8, because they use E3's results.
 
 - [ ] **1. Set up the catalog:** run `make db-up`, `make db-init` and `make dataset-seed`. Training needs Postgres.
-- [ ] **2. C6, measure speed:** run `make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet_timing.yml` and note the train images per second.
+- [ ] **2. C6, measure speed:** run `make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet_timing.yml` and note the train images per second and the `model_uri=` line.
 - [ ] **3. C6, set the epochs:** epochs = 1.5 × 3,600 × images per second ÷ 90,000. Replace the placeholder in `configs/train/efficientnet_b0_tiny_imagenet.yml` and merge it.
 - [ ] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights.
 - [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults and the sweep tables.
-- [ ] **6. E3, run the pipeline:** on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`.
+- [ ] **6. E3, run the pipeline:** on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
 - [ ] **7. E3, calibrate drift:** run `uv run python scripts/drift_calibration.py --config configs/drift/<model>.yml` for the two classifiers. Commit after each run, because the script refuses a dirty tree.
 - [ ] **8. E3, publish the results:** run `make benchmarks`, then commit `benchmarks/` and the reports. `reports/part1/` is gitignored, so add it with `git add -f reports/part1`.
-- [ ] **9. D3, check the gates:** once an agent has set the gates, run `make validate CONFIG=…` for each model. E3's checkpoints should pass and a deliberately degraded one should fail.
+- [ ] **9. D3, check the gates:** once an agent has set the gates, run `uv run python -m models.validate --config configs/validate/<model>.yml --model-uri <uri>`. Don't use `make validate`, because the configs pin version 1. First use the step 2 timing checkpoint for EfficientNet, which should fail. Then use each E3 checkpoint from step 6, which should pass. Keep this order, because a passing model becomes `production_ready`.
 - [ ] **10. E4, regenerate the cards:** once the `--out` option has merged, run `uv run python -m models.model_cli card --id <uuid> --out docs/model_cards/` for each E3 model, then commit the cards.
 
 Before step 6, settle the open questions above about the third model, the CPU time budget and what to commit from E3.
