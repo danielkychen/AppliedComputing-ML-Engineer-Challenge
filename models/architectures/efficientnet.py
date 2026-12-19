@@ -44,7 +44,7 @@ class EfficientNetModel(ClassifierModel):
             weights_path: Optional checkpoint to load after construction.
             device: Torch device for the model.
             freeze_backbone: If True, train head only.
-            freeze_except_last_n: If set, train only the last n children.
+            freeze_except_last_n: If set, train the last n feature blocks and the head.
         """
         super().__init__(device=device)
 
@@ -72,6 +72,33 @@ class EfficientNetModel(ClassifierModel):
             freeze_backbone=freeze_backbone,
             freeze_except_last_n=freeze_except_last_n,
         )
+
+    def freeze_except_last_n(self, n: int) -> None:
+        """Freeze all but the last ``n`` feature blocks and the head.
+
+        Torchvision packs every EfficientNet stage into ``backbone.features``,
+        so counting top-level children would make ``n=2`` train the head only.
+
+        Args:
+            n: Number of trailing ``features`` children to leave trainable.
+        """
+        if n < 0:
+            raise ValueError("n must be >= 0")
+
+        blocks = list(self.backbone.features.named_children())
+        if n > len(blocks):
+            raise ValueError(
+                f"n={n} exceeds number of EfficientNet feature blocks "
+                f"({len(blocks)}): {[name for name, _ in blocks]}"
+            )
+
+        self.freeze()
+        if n == 0:
+            return
+
+        for _, module in blocks[-n:]:
+            self.set_trainable(module, True)
+        self.set_trainable(self.head, True)
 
     @property
     def head(self) -> nn.Module:

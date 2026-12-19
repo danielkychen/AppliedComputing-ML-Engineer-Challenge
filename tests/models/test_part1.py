@@ -96,19 +96,36 @@ def test_parse_train_identity_requires_uri():
         parse_train_identity("Training complete.\n")
 
 
-def test_challenger_train_unfreezes_classifier(tmp_path: Path):
+def test_challenger_train_flips_efficientnet_to_head_only(tmp_path: Path):
     spec = spec_for("efficientnet_b0_tiny_imagenet")
+    dest = tmp_path / "challenger_train.yml"
+    write_challenger_train_config(spec, dest, root=_REPO_ROOT)
+    payload = yaml.safe_load(dest.read_text())
+    freeze = payload["model"]["freeze"]
+    assert freeze["backbone"] is True
+    assert freeze["except_last_n"] is None
+    assert payload["experiment"]["name"] == "efficientnet_b0_tiny_imagenet"
+    assert payload["experiment"]["output_dir"].endswith(
+        "models/artifacts/part1/efficientnet_b0_tiny_imagenet/challenger"
+    )
+    source = yaml.safe_load((_REPO_ROOT / spec.train_config).read_text())
+    assert source["model"]["freeze"]["except_last_n"] == 2
+    assert (
+        payload["data"]["train_dataset"]["dataset_id"]
+        == source["data"]["train_dataset"]["dataset_id"]
+    )
+
+
+def test_challenger_train_unfreezes_resnet_last_blocks(tmp_path: Path):
+    spec = spec_for("resnet50_cifar100")
     dest = tmp_path / "challenger_train.yml"
     write_challenger_train_config(spec, dest, root=_REPO_ROOT)
     payload = yaml.safe_load(dest.read_text())
     freeze = payload["model"]["freeze"]
     assert freeze["backbone"] is False
     assert freeze["except_last_n"] == 2
-    assert payload["experiment"]["name"] == "efficientnet_b0_tiny_imagenet"
-    assert payload["experiment"]["output_dir"].endswith(
-        "models/artifacts/part1/efficientnet_b0_tiny_imagenet/challenger"
-    )
     source = yaml.safe_load((_REPO_ROOT / spec.train_config).read_text())
+    assert source["model"]["freeze"]["backbone"] is True
     assert (
         payload["data"]["train_dataset"]["dataset_id"]
         == source["data"]["train_dataset"]["dataset_id"]

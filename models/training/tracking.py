@@ -125,6 +125,23 @@ def _best_history_row(
     return history[-1]
 
 
+def timing_metrics(summary: dict[str, Any]) -> dict[str, float]:
+    """Return numeric train timing fields from a trainer summary.
+
+    Args:
+        summary: Trainer return value.
+
+    Returns:
+        Mapping with ``wall_time_s`` and, when present, ``train_images_per_sec``.
+    """
+    metrics: dict[str, float] = {}
+    for key in ("wall_time_s", "train_images_per_sec"):
+        value = summary.get(key)
+        if isinstance(value, (int, float)):
+            metrics[key] = float(value)
+    return metrics
+
+
 def _final_classify_metrics(summary: dict[str, Any]) -> dict[str, float | int]:
     history = summary.get("history") or []
     best_metric = summary.get("best_metric")
@@ -184,7 +201,7 @@ def build_train_run_spec(config: TrainConfig, summary: dict[str, Any]) -> TrainR
             variant=config.model.variant,
             checkpoint_path=checkpoint,
             params=_detect_params(config),
-            metrics={},
+            metrics=timing_metrics(summary),
             dataset_name="yolo",
             dataset_root=config.data.dataset_root or config.data.yolo_data_yaml,
             dataset_split="ultralytics",
@@ -202,7 +219,7 @@ def build_train_run_spec(config: TrainConfig, summary: dict[str, Any]) -> TrainR
         variant=config.model.variant,
         checkpoint_path=checkpoint,
         params=_classify_params(config, summary),
-        metrics=_final_classify_metrics(summary),
+        metrics={**_final_classify_metrics(summary), **timing_metrics(summary)},
         dataset_name=val.name if val else None,
         dataset_root=val.root if val else None,
         dataset_split=val.split if val else None,

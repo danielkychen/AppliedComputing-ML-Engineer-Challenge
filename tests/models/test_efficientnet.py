@@ -49,9 +49,41 @@ class TestEfficientNetConstruction:
         ]
         assert all(not p.requires_grad for p in non_head)
 
+    def test_freeze_except_last_n_unfreezes_feature_blocks_and_head(self):
+        model = EfficientNetModel(
+            variant="efficientnet_b0",
+            num_classes=10,
+            pretrained=False,
+            freeze_except_last_n=2,
+        )
+        features = model.backbone.features
+        for index in range(7):
+            assert all(not p.requires_grad for p in features[index].parameters()), (
+                f"features.{index} should stay frozen"
+            )
+        for index in (7, 8):
+            assert all(p.requires_grad for p in features[index].parameters())
+        assert all(p.requires_grad for p in model.head.parameters())
+        head_only = EfficientNetModel(
+            variant="efficientnet_b0",
+            num_classes=10,
+            pretrained=False,
+            freeze_backbone=True,
+        )
+        partial = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        frozen = sum(p.numel() for p in head_only.parameters() if p.requires_grad)
+        assert partial > frozen
+
+    def test_freeze_except_last_n_rejects_too_large(self, efficientnet_b0):
+        n_blocks = len(list(efficientnet_b0.backbone.features.named_children()))
+        with pytest.raises(ValueError, match="exceeds number of EfficientNet"):
+            efficientnet_b0.freeze_except_last_n(n_blocks + 1)
+
 
 class TestEfficientNetWeights:
-    def test_save_and_load_via_weights_path(self, efficientnet_b0, temp_weights_dir: Path):
+    def test_save_and_load_via_weights_path(
+        self, efficientnet_b0, temp_weights_dir: Path
+    ):
         path = temp_weights_dir / "efficientnet_b0.pt"
         x = torch.randn(1, 3, 224, 224)
         efficientnet_b0.eval()

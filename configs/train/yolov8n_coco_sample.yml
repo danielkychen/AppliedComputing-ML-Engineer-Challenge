@@ -20,6 +20,6 @@ data:
   num_workers: 4
 
 train:
-  epochs: 1
+  epochs: 10
   batch_size: 8
   amp: true

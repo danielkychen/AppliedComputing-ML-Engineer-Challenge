@@ -43,9 +43,39 @@ class TestResNetConstruction:
         )
         assert all(p.requires_grad for p in model.head.parameters())
         non_head = [
-            p for name, p in model.backbone.named_parameters() if not name.startswith("fc.")
+            p
+            for name, p in model.backbone.named_parameters()
+            if not name.startswith("fc.")
         ]
         assert all(not p.requires_grad for p in non_head)
+
+    def test_freeze_except_last_n_unfreezes_feature_blocks_and_head(self):
+        model = ResNetModel(
+            variant="resnet18",
+            num_classes=10,
+            pretrained=False,
+            freeze_except_last_n=2,
+        )
+        for name in ("conv1", "bn1", "layer1", "layer2"):
+            module = getattr(model.backbone, name)
+            assert all(not p.requires_grad for p in module.parameters()), name
+        for name in ("layer3", "layer4"):
+            module = getattr(model.backbone, name)
+            assert all(p.requires_grad for p in module.parameters()), name
+        assert all(p.requires_grad for p in model.head.parameters())
+        head_only = ResNetModel(
+            variant="resnet18",
+            num_classes=10,
+            pretrained=False,
+            freeze_backbone=True,
+        )
+        partial = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        frozen = sum(p.numel() for p in head_only.parameters() if p.requires_grad)
+        assert partial > frozen
+
+    def test_freeze_except_last_n_rejects_too_large(self, resnet18):
+        with pytest.raises(ValueError, match="exceeds number of ResNet"):
+            resnet18.freeze_except_last_n(5)
 
 
 class TestResNetWeights:
@@ -93,7 +123,9 @@ class TestResNetWeights:
 
     def test_weights_path_skips_pretrained_download(self, temp_weights_dir: Path):
         path = temp_weights_dir / "seed.pt"
-        ResNetModel(variant="resnet18", num_classes=10, pretrained=False).save(str(path))
+        ResNetModel(variant="resnet18", num_classes=10, pretrained=False).save(
+            str(path)
+        )
 
         calls: list[object] = []
 

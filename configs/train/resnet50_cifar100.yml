@@ -44,6 +44,7 @@ train:
     weight_decay: 0.01
   scheduler:
     name: cosine          # cosine | step | plateau | none
+    interval: step
     warmup_epochs: 2
     eta_min: 0.00001
   mixed_precision:

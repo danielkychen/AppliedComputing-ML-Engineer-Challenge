@@ -127,6 +127,12 @@ def test_train_classifier_one_epoch_writes_artifacts(smoke_paths):
     assert metrics["amp_effective"] is False
     assert metrics["amp_dtype_effective"] is None
     assert metrics["history"]
+    assert metrics["wall_time_s"] > 0
+    assert metrics["train_images_per_sec"] > 0
+    assert metrics["history"][0]["epoch_wall_time_s"] > 0
+    assert metrics["history"][0]["train_images_per_sec"] > 0
+    assert summary["wall_time_s"] == metrics["wall_time_s"]
+    assert summary["train_images_per_sec"] == metrics["train_images_per_sec"]
     assert (output_dir / "config.yml").exists()
     assert (output_dir / "transforms_recipe.yml").exists()
     assert summary["history"]
