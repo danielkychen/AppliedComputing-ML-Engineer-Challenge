@@ -11,9 +11,13 @@ from models.data.dataloaders import build_dataloaders
 from models.data.datasets import (
     TinyImageNetTrain,
     TinyImageNetVal,
+    YoloImageDataset,
     build_dataset,
     resolve_dataset_root,
 )
+from models.data.specs import DatasetSpec
+from models.validation.classify_eval import build_eval_loader
+from models.validation.config import ValidateEvalConfig
 
 CIFAR_ROOT = Path("datasets/cifar-100-python")
 TINY_ROOT = Path("datasets/tiny-imagenet-200/tiny-imagenet-200")
@@ -96,3 +100,58 @@ def test_build_dataset_rejects_bad_splits(tmp_path: Path):
         build_dataset("coco", "train", root=str(tmp_path))
     with pytest.raises(ValueError, match="cifar100 split"):
         build_dataset("cifar100", "nope", root=str(tmp_path))
+
+
+def _write_yolo_tree(root: Path, *, n_images: int = 2) -> Path:
+    images = root / "images"
+    images.mkdir(parents=True)
+    for index in range(n_images):
+        Image.new("RGB", (24, 16), color=(index * 40, 8, 16)).save(
+            images / f"img_{index}.jpg"
+        )
+    (root / "data.yaml").write_text(
+        "path: .\ntrain: images\nval: images\nnames: {0: obj}\n"
+    )
+    return root
+
+
+def test_yolo_image_dataset_loads_split_images(tmp_path: Path):
+    root = _write_yolo_tree(tmp_path / "coco")
+    ds = YoloImageDataset(root, split="val")
+    assert len(ds) == 2
+    image, label = ds[0]
+    assert label == 0
+    assert image.size == (24, 16)
+    built = build_dataset("yolo", "val", root=str(root), transform=None)
+    assert len(built) == 2
+
+
+def test_yolo_image_dataset_missing_yaml_and_empty_split(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="YOLO data YAML"):
+        YoloImageDataset(tmp_path / "missing")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "images").mkdir()
+    (empty / "data.yaml").write_text("path: .\nval: images\n")
+    with pytest.raises(RuntimeError, match="No YOLO images"):
+        YoloImageDataset(empty, split="val")
+    with pytest.raises(ValueError, match="no split"):
+        YoloImageDataset(_write_yolo_tree(tmp_path / "ok"), split="holdout_missing")
+
+
+def test_build_eval_loader_reads_yolo_images(tmp_path: Path):
+    root = _write_yolo_tree(tmp_path / "coco", n_images=3)
+    eval_cfg = ValidateEvalConfig(
+        dataset=DatasetSpec(name="yolo", root=str(root), split="val"),
+        transforms_recipe="imagenet_classify",
+        transforms_name="imagenet_classify",
+        transforms_version="1",
+        image_size=32,
+        batch_size=2,
+        num_workers=0,
+    )
+    loader = build_eval_loader(eval_cfg)
+    images, labels = next(iter(loader))
+    assert images.shape[0] == 2
+    assert images.shape[1:] == (3, 32, 32)
+    assert labels.tolist() == [0, 0]

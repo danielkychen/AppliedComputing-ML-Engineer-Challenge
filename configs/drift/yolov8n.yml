@@ -1,0 +1,58 @@
+# Data drift in embedding space on COCO sample images.
+# The embedder is a pretrained classifier encoder, independent of the
+# YOLO production_ready pin. Labels on the YOLO tree are ignored.
+experiment:
+  name: yolov8n_drift
+  output_dir: models/artifacts/yolov8n_detection/drift
+  device: auto
+
+# Primary: who produces embeddings for reference + current window.
+embedding_model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 1000
+  pretrained: true
+  # Or pin a registry similarity / encoder model:
+  # mlflow_model_name: coco_sample_similarity
+  # mlflow_model_alias: production_ready
+  # weights_path: path/to/encoder.pt
+
+# Optional secondary prediction drift is classification-only; leave off for YOLO.
+
+# reference_run_id: <validate or prior drift run with matching embedding_model_uri>
+
+# Bootstrap PCA when no tagged reference run exists yet:
+reference:
+  eval:
+    dataset:
+      dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144  # coco_sample@1
+      split: val
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+    max_batches: 20
+
+current:
+  eval:
+    dataset:
+      dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144  # coco_sample@1
+      split: val
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+  # Or production dumps from the same embedder:
+  # embeddings_path: path/to/window_embeddings.npy
+
+include_prediction_drift: false
+gate_on_prediction_drift: false
+
+thresholds:
+  max_psi: 0.25
+  alpha: 0.05
+  max_ks_frac_failed: 0.1

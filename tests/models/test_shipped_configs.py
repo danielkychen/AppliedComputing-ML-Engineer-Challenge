@@ -74,6 +74,36 @@ def test_shipped_job_yaml_rejects_unknown_key(
         _JOB_LOADERS[stage](bad_path)
 
 
+def test_each_shipped_model_has_validation_job_configs() -> None:
+    """D1: every Part 1 model ships validate, A/B, drift, and regression YAML."""
+    expected = {
+        "validate": (
+            "efficientnet_b0_tiny_imagenet.yml",
+            "resnet50_cifar100.yml",
+            "yolov8n.yml",
+        ),
+        "ab_test": (
+            "efficientnet_b0_tiny_imagenet.yml",
+            "resnet50_cifar100.yml",
+            "yolov8n.yml",
+        ),
+        "drift": (
+            "efficientnet_b0_tiny_imagenet.yml",
+            "resnet50_cifar100.yml",
+            "yolov8n.yml",
+        ),
+        "regression": (
+            "efficientnet_b0_tiny_imagenet.yml",
+            "resnet50_cifar100.yml",
+            "yolov8n.yml",
+        ),
+    }
+    for stage, names in expected.items():
+        present = {path.name for path in (_CONFIGS / stage).glob("*.yml")}
+        missing = [name for name in names if name not in present]
+        assert not missing, f"{stage} missing {missing}"
+
+
 def test_shipped_transform_recipes_resolve() -> None:
     recipes = list_transform_recipes()
     assert recipes

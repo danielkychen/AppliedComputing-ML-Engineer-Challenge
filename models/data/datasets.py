@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
+import yaml
 from PIL import Image
 from torch.utils.data import Dataset, Subset
 from torchvision import datasets
@@ -24,6 +25,9 @@ DEFAULT_DATASET_ROOTS: dict[str, str] = {
 DEFAULT_SELECTION_FRACTION = 0.1
 DEFAULT_SELECTION_SEED = 42
 _SELECTION_SPLITS = frozenset({"train_fit", "holdout"})
+_YOLO_IMAGE_SUFFIXES = frozenset(
+    {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
+)
 
 
 def resolve_dataset_root(name: str, root: str | None = None) -> Path:
@@ -302,11 +306,12 @@ def build_dataset(
     """Build a PyTorch dataset for a named challenge split.
 
     Args:
-        name: ``cifar100``, ``tiny_imagenet``, or ``image_folder``.
+        name: ``cifar100``, ``tiny_imagenet``, ``image_folder``, or ``yolo``.
         split: Split name (``train`` / ``test`` / ``val`` for official sets;
             ``train_fit`` / ``holdout`` carve a stratified subset from train).
             ``image_folder`` uses the folder itself unless the split is
-            ``train_fit`` or ``holdout``.
+            ``train_fit`` or ``holdout``. ``yolo`` loads images only from
+            ``data.yaml`` and ignores detection labels.
         root: Optional dataset root override.
         transform: Optional torchvision transform.
         fraction: Holdout fraction used by ``train_fit`` and ``holdout``.
@@ -365,10 +370,119 @@ def build_dataset(
             return _selection_subset(folder, split, fraction=fraction, seed=seed)
         return folder
 
+    if name in {"yolo", "coco_sample"}:
+        return YoloImageDataset(dataset_root, split=split, transform=transform)
+
     raise ValueError(
         f"Unsupported dataset '{name}'. "
-        "Use cifar100, tiny_imagenet, image_folder, or yolo (via data_yaml)."
+        "Use cifar100, tiny_imagenet, image_folder, or yolo (images only)."
     )
+
+
+def _yolo_data_yaml_path(root: Path) -> Path:
+    if root.suffix.lower() in {".yml", ".yaml"}:
+        return root
+    return root / "data.yaml"
+
+
+def _resolve_yolo_split_path(
+    yaml_path: Path, payload: dict[str, object], split: str
+) -> Path:
+    """Return the filesystem path named by a YOLO ``data.yaml`` split key."""
+    key = split
+    if key not in payload:
+        if split == "test" and "val" in payload:
+            key = "val"
+        elif split in _SELECTION_SPLITS and "train" in payload:
+            key = "train"
+        else:
+            raise ValueError(
+                f"YOLO data YAML {yaml_path} has no split {split!r}; "
+                f"keys: {sorted(k for k in payload if k in {'train', 'val', 'test'})}"
+            )
+    raw = payload[key]
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"YOLO data YAML {yaml_path} split {key!r} must be a path")
+    split_path = Path(raw.strip())
+    if split_path.is_absolute():
+        return split_path
+    base = payload.get("path")
+    if isinstance(base, str) and base.strip():
+        base_path = Path(base.strip())
+        if not base_path.is_absolute():
+            base_path = yaml_path.parent / base_path
+    else:
+        base_path = yaml_path.parent
+    return (base_path / split_path).resolve()
+
+
+def _collect_yolo_image_paths(split_path: Path) -> list[Path]:
+    """List image files for a YOLO split directory or image-list text file."""
+    if split_path.is_file():
+        paths: list[Path] = []
+        for line in split_path.read_text().splitlines():
+            value = line.strip()
+            if not value or value.startswith("#"):
+                continue
+            image_path = Path(value)
+            if not image_path.is_absolute():
+                image_path = split_path.parent / image_path
+            if image_path.is_file():
+                paths.append(image_path.resolve())
+        return sorted(paths)
+    if not split_path.is_dir():
+        raise FileNotFoundError(f"YOLO split path not found: {split_path}")
+    return sorted(
+        path.resolve()
+        for path in split_path.rglob("*")
+        if path.is_file() and path.suffix.lower() in _YOLO_IMAGE_SUFFIXES
+    )
+
+
+class YoloImageDataset(Dataset):
+    """Images-only view of a YOLO / Ultralytics dataset.
+
+    Detection boxes are ignored. Each item is ``(image, 0)`` so classification
+    embedders and eval loaders can iterate COCO-style trees.
+    """
+
+    def __init__(
+        self,
+        root: str | Path,
+        split: str = "val",
+        transform=None,
+    ):
+        """Load image paths from ``root/data.yaml`` (or ``root`` if it is YAML).
+
+        Args:
+            root: YOLO dataset root containing ``data.yaml``, or the YAML file.
+            split: Split key in ``data.yaml`` (``train`` / ``val`` / ``test``).
+            transform: Optional callable applied to each PIL image.
+        """
+        self.root = Path(root)
+        self.split = split.lower()
+        self.transform = transform
+        yaml_path = _yolo_data_yaml_path(self.root)
+        if not yaml_path.is_file():
+            raise FileNotFoundError(f"YOLO data YAML not found: {yaml_path}")
+        payload = yaml.safe_load(yaml_path.read_text())
+        if not isinstance(payload, dict):
+            raise ValueError(f"YOLO data YAML must be a mapping: {yaml_path}")
+        split_path = _resolve_yolo_split_path(yaml_path, payload, self.split)
+        self.samples = _collect_yolo_image_paths(split_path)
+        if not self.samples:
+            raise RuntimeError(f"No YOLO images found for split {self.split!r}")
+
+    def __len__(self) -> int:
+        """Number of images in the split."""
+        return len(self.samples)
+
+    def __getitem__(self, index: int):
+        """Return ``(image_tensor_or_pil, dummy_label)``."""
+        image = Image.open(self.samples[index]).convert("RGB")
+        if self.transform is not None:
+            image = self.transform(image)
+        return image, 0
 
 
 def infer_num_classes(dataset: Dataset) -> int:
