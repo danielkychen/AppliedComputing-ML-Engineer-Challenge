@@ -206,9 +206,41 @@ def build_scheduler(
 
 
 def _amp_dtype(dtype_name: str) -> torch.dtype:
+    """Map a config AMP dtype name to a ``torch.dtype``."""
     if dtype_name == "bfloat16":
         return torch.bfloat16
     return torch.float16
+
+
+def resolve_amp(
+    config: ClassifyTrainConfig, device: torch.device
+) -> tuple[bool, torch.dtype, str | None]:
+    """Resolve whether autocast runs and which dtype it uses.
+
+    Mixed precision is enabled on CPU and CUDA. ``GradScaler`` is not part of
+    this helper; the trainer enables it only for CUDA ``float16``.
+
+    Args:
+        config: Parsed classification training config.
+        device: Device the training loop will run on.
+
+    Returns:
+        ``(amp_effective, amp_dtype, amp_dtype_effective)``. The effective
+        dtype name is ``None`` when mixed precision is off.
+
+    Raises:
+        ValueError: If ``float16`` mixed precision is requested on CPU.
+    """
+    mp = config.train.mixed_precision
+    amp_dtype = _amp_dtype(mp.dtype)
+    if mp.enabled and device.type == "cpu" and mp.dtype == "float16":
+        raise ValueError(
+            "mixed_precision.dtype float16 is not supported on CPU; "
+            "use bfloat16 instead"
+        )
+    if not mp.enabled:
+        return False, amp_dtype, None
+    return True, amp_dtype, mp.dtype
 
 
 def _current_lr(optimizer) -> float:
@@ -341,11 +373,9 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
     step_interval = uses_step_interval(config)
     total_steps = steps_per_epoch * config.train.epochs
 
-    mp = config.train.mixed_precision
-    use_amp = bool(mp.enabled and device.type == "cuda")
-    amp_dtype = _amp_dtype(mp.dtype)
-    # GradScaler is for float16 AMP only; bfloat16 does not need it.
-    use_scaler = bool(use_amp and amp_dtype == torch.float16)
+    use_amp, amp_dtype, amp_dtype_effective = resolve_amp(config, device)
+    # GradScaler is for CUDA float16 AMP only; CPU bfloat16 does not need it.
+    use_scaler = bool(use_amp and device.type == "cuda" and amp_dtype == torch.float16)
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
     clip_cfg = config.train.grad_clip
 
@@ -359,7 +389,7 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
 
     print(
         f"Device: {device} | classes: {num_classes} | "
-        f"amp={use_amp} dtype={mp.dtype} | "
+        f"amp={use_amp} dtype={config.train.mixed_precision.dtype} | "
         f"grad_clip={clip_cfg.enabled} max_norm={clip_cfg.max_norm} | "
         f"scheduler={config.train.scheduler.name} "
         f"interval={config.train.scheduler.interval}"
@@ -388,7 +418,7 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
             targets = targets.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
 
-            with torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+            with torch.autocast(device.type, enabled=use_amp, dtype=amp_dtype):
                 logits = model(images)
                 loss = criterion(logits, targets)
 
@@ -505,7 +535,12 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         lr_history.append({"step": global_step, "lr": _current_lr(optimizer)})
 
     metrics_path = output_dir / "metrics.json"
-    metrics_path.write_text(json.dumps(history, indent=2))
+    metrics_payload = {
+        "amp_effective": use_amp,
+        "amp_dtype_effective": amp_dtype_effective,
+        "history": history,
+    }
+    metrics_path.write_text(json.dumps(metrics_payload, indent=2))
 
     return {
         "output_dir": str(output_dir),
@@ -514,4 +549,6 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         "best_metric": best_metric,
         "history": history,
         "lr_history": lr_history,
+        "amp_effective": use_amp,
+        "amp_dtype_effective": amp_dtype_effective,
     }

@@ -205,7 +205,12 @@ def test_train_cli_logs_per_step_lr_curve(
     assert len(lrs) >= 4
     assert max(lrs) > min(lrs)
     assert lrs[-1] < max(lrs)
-    epoch_history = json.loads((output_dir / "metrics.json").read_text())
+    metrics_payload = json.loads((output_dir / "metrics.json").read_text())
+    epoch_history = (
+        metrics_payload["history"]
+        if isinstance(metrics_payload, dict)
+        else metrics_payload
+    )
     best_lr = float(epoch_history[0]["lr"])
     assert run.data.metrics["lr"] == pytest.approx(best_lr)
     lr_history = client.get_metric_history(versions[0].run_id, "lr")

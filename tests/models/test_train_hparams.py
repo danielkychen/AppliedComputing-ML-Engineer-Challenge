@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,6 +25,7 @@ from models.training.classifier_trainer import (
     train_classifier,
 )
 from models.training.config import load_train_config
+from models.training.tracking import build_train_run_spec
 from models.training.reproduce_config import train_yaml_from_resolved
 from models.training.resolved_config import dump_resolved_train_config
 from tests.models.conftest import register_catalog_dataset
@@ -57,7 +60,7 @@ def cifar_dataset_id(catalog_db: Path, tmp_path: Path) -> str:
 def test_sample_configs_parse_amp_clip_scheduler(seeded_catalog: dict[str, str]):
     config = load_train_config("configs/train/resnet50_cifar100.yml")
     assert config.train.mixed_precision.enabled is True
-    assert config.train.mixed_precision.dtype == "float16"
+    assert config.train.mixed_precision.dtype == "bfloat16"
     assert config.train.grad_clip.enabled is True
     assert config.train.grad_clip.max_norm == 1.0
     assert config.train.scheduler.name == "cosine"
@@ -106,6 +109,23 @@ def test_mixed_precision_bfloat16(tmp_path: Path, cifar_dataset_id: str):
     )
     config = load_train_config(path)
     assert config.train.mixed_precision.dtype == "bfloat16"
+
+
+def test_cpu_float16_mixed_precision_rejected(tmp_path: Path, cifar_dataset_id: str):
+    path = _write_minimal_classifier_config(
+        tmp_path / "fp16_cpu.yml",
+        {
+            "epochs": 1,
+            "mixed_precision": {"enabled": True, "dtype": "float16"},
+            "scheduler": {"name": "none"},
+        },
+        cifar_dataset_id,
+    )
+    payload = yaml.safe_load(path.read_text())
+    payload["experiment"] = {"device": "cpu"}
+    path.write_text(yaml.dump(payload))
+    with pytest.raises(ValueError, match="bfloat16"):
+        load_train_config(path)
 
 
 def test_build_cosine_with_warmup_scheduler(tmp_path: Path, cifar_dataset_id: str):
@@ -282,9 +302,14 @@ class _TinyClassifier(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.fc = nn.Linear(3 * 8 * 8, 2)
+        self.last_activation_dtype: torch.dtype | None = None
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
-        return self.fc(images.flatten(1))
+        logits = self.fc(images.flatten(1))
+        # Validation runs without autocast; keep the train-time dtype.
+        if self.training:
+            self.last_activation_dtype = logits.dtype
+        return logits
 
     def trainable_parameters(self):
         return (p for p in self.parameters() if p.requires_grad)
@@ -376,3 +401,67 @@ def test_one_epoch_cosine_lr_warms_up_then_decays(
     decay = curve[warmup_steps + 1 :]
     assert decay[-1] < decay[0]
     assert curve[-1] == pytest.approx(eta_min, rel=1e-4, abs=1e-8)
+
+
+def test_cpu_bf16_autocast_records_activations_and_finite_loss(
+    tmp_path: Path, cifar_dataset_id: str, capsys: pytest.CaptureFixture[str]
+):
+    """CPU bf16 autocast must run in the forward pass and keep a finite loss."""
+    path = _write_minimal_classifier_config(
+        tmp_path / "bf16_cpu.yml",
+        {
+            "epochs": 1,
+            "batch_size": 2,
+            "optimizer": {"name": "adamw", "lr": 1e-3},
+            "scheduler": {"name": "none"},
+            "mixed_precision": {"enabled": True, "dtype": "bfloat16"},
+            "grad_clip": {"enabled": False},
+        },
+        cifar_dataset_id,
+    )
+    payload = yaml.safe_load(path.read_text())
+    payload["experiment"] = {
+        "name": "bf16_cpu",
+        "output_dir": str(tmp_path / "out"),
+        "device": "cpu",
+        "seed": 0,
+    }
+    payload["model"] = {
+        "architecture": "resnet",
+        "variant": "resnet18",
+        "num_classes": 2,
+        "pretrained": False,
+        "freeze": {"backbone": True},
+    }
+    payload["data"]["image_size"] = 8
+    payload["data"]["num_workers"] = 0
+    payload["logging"] = {"log_every_n_steps": 1}
+    path.write_text(yaml.dump(payload))
+
+    config = load_train_config(path)
+    tiny = _TinyClassifier()
+    with (
+        patch(
+            "models.training.classifier_trainer.build_dataloaders",
+            return_value=_fake_loaders(4),
+        ),
+        patch(
+            "models.training.classifier_trainer.build_classifier",
+            return_value=tiny,
+        ),
+    ):
+        summary = train_classifier(config)
+
+    captured = capsys.readouterr().out
+    assert "amp=True dtype=bfloat16" in captured
+    assert tiny.last_activation_dtype == torch.bfloat16
+    assert summary["amp_effective"] is True
+    assert summary["amp_dtype_effective"] == "bfloat16"
+    assert math.isfinite(float(summary["history"][0]["train_loss"]))
+    metrics = json.loads((tmp_path / "out" / "metrics.json").read_text())
+    assert metrics["amp_effective"] is True
+    assert metrics["amp_dtype_effective"] == "bfloat16"
+    assert metrics["history"]
+    params = build_train_run_spec(config, summary).params
+    assert params["amp_effective"] is True
+    assert params["amp_dtype_effective"] == "bfloat16"

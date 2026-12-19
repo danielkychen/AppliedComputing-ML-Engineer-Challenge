@@ -17,9 +17,42 @@ from models.training.config import (
 )
 
 
-def _classify_params(config: ClassifyTrainConfig) -> dict[str, Any]:
-    train = config.train
+def amp_effective_fields(summary: dict[str, Any]) -> dict[str, Any]:
+    """Return ``amp_effective`` / ``amp_dtype_effective`` when the trainer set them.
+
+    Args:
+        summary: Trainer return value.
+
+    Returns:
+        Mapping with the effective AMP keys, or empty when they are absent.
+    """
+    if "amp_effective" not in summary:
+        return {}
     return {
+        "amp_effective": bool(summary["amp_effective"]),
+        "amp_dtype_effective": summary.get("amp_dtype_effective"),
+    }
+
+
+def classify_catalog_metrics(summary: dict[str, Any]) -> dict[str, Any] | None:
+    """Best-epoch numeric metrics plus effective mixed-precision settings.
+
+    Args:
+        summary: Trainer return value.
+
+    Returns:
+        Catalog ``metrics_json`` payload, or ``None`` when nothing is available.
+    """
+    metrics: dict[str, Any] = dict(_final_classify_metrics(summary))
+    metrics.update(amp_effective_fields(summary))
+    return metrics or None
+
+
+def _classify_params(
+    config: ClassifyTrainConfig, summary: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    train = config.train
+    params: dict[str, Any] = {
         "architecture": config.model.architecture,
         "variant": config.model.variant,
         "num_classes": config.model.num_classes,
@@ -42,6 +75,9 @@ def _classify_params(config: ClassifyTrainConfig) -> dict[str, Any]:
             f"{config.data.transforms.name}@{config.data.transforms.version}"
         ),
     }
+    if summary is not None:
+        params.update(amp_effective_fields(summary))
+    return params
 
 
 def _detect_params(config: DetectTrainConfig) -> dict[str, Any]:
@@ -160,7 +196,7 @@ def build_train_run_spec(config: TrainConfig, summary: dict[str, Any]) -> TrainR
         architecture=config.model.architecture,
         variant=config.model.variant,
         checkpoint_path=checkpoint,
-        params=_classify_params(config),
+        params=_classify_params(config, summary),
         metrics=_final_classify_metrics(summary),
         dataset_name=val.name if val else None,
         dataset_root=val.root if val else None,

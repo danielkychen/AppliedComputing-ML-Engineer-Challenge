@@ -48,7 +48,7 @@ train:
     eta_min: 0.00001
   mixed_precision:
     enabled: true
-    dtype: float16        # float16 | bfloat16
+    dtype: bfloat16       # CPU requires bfloat16; float16 is CUDA-only
   grad_clip:
     enabled: true
     max_norm: 1.0

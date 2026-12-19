@@ -46,7 +46,7 @@ train:
     eta_min: 0.000001
   mixed_precision:
     enabled: true
-    dtype: float16
+    dtype: bfloat16
   grad_clip:
     enabled: true
     max_norm: 1.0

@@ -203,14 +203,17 @@ def render_model_card(
         lines.append("- No transform recipe pin found in `resolved_config`.")
     lines.append("")
 
+    train_metrics = model.metrics_json or (
+        train_run.metrics_json if train_run else None
+    )
+    lines.extend(["## Training", ""])
+    lines.extend(_amp_card_lines(train_metrics, resolved))
+    lines.append("")
+
     lines.extend(["## Metrics", ""])
     lines.append("### Train")
     lines.append("")
-    lines.extend(
-        _metrics_bullets(
-            model.metrics_json or (train_run.metrics_json if train_run else None)
-        )
-    )
+    lines.extend(_metrics_bullets(train_metrics))
     lines.append("")
     lines.append("### Evaluation")
     lines.append("")
@@ -312,6 +315,30 @@ def render_shipped_config_card(*, name: str, config_path: Path) -> str:
             "- Detection jobs use the YOLO `data.yaml` pipeline "
             "(no Albumentations recipe pin)."
         )
+    lines.extend(["", "## Training", ""])
+    train = raw.get("train") if isinstance(raw.get("train"), dict) else {}
+    mixed = (
+        train.get("mixed_precision")
+        if isinstance(train.get("mixed_precision"), dict)
+        else {}
+    )
+    if mixed:
+        enabled = bool(mixed.get("enabled", True))
+        dtype = mixed.get("dtype")
+        lines.append(f"- **mixed_precision.enabled:** {enabled}")
+        if dtype:
+            lines.append(f"- **mixed_precision.dtype:** `{dtype}`")
+        lines.append(
+            "- Effective AMP dtype is recorded after `make train` "
+            "(`amp_effective`, `amp_dtype_effective`)."
+        )
+    elif architecture == "yolo":
+        lines.append(
+            "- Detection AMP is forwarded to Ultralytics "
+            f"(`amp={bool(train.get('amp', True))}`)."
+        )
+    else:
+        lines.append("- No mixed-precision block in the shipped train YAML.")
     lines.extend(
         [
             "",
@@ -385,6 +412,45 @@ def _intended_use(model: ModelRecord, resolved: dict[str, Any]) -> str:
         "validate time. Use `load_model` with `production_ready` only when a "
         "passing evaluation exists."
     )
+
+
+def _amp_card_lines(
+    metrics: dict[str, Any] | None, resolved: dict[str, Any]
+) -> list[str]:
+    """Render effective mixed-precision settings for a catalog model card.
+
+    Args:
+        metrics: Train metrics stored on the model or training run.
+        resolved: Resolved train config from the training run.
+
+    Returns:
+        Markdown bullet lines describing AMP.
+    """
+    lines: list[str] = []
+    if metrics and "amp_effective" in metrics:
+        lines.append(f"- **amp_effective:** {metrics['amp_effective']}")
+        dtype = metrics.get("amp_dtype_effective")
+        if dtype:
+            lines.append(f"- **amp_dtype_effective:** `{dtype}`")
+        else:
+            lines.append("- **amp_dtype_effective:** none")
+        return lines
+    train = resolved.get("train") if isinstance(resolved.get("train"), dict) else {}
+    mixed = (
+        train.get("mixed_precision")
+        if isinstance(train.get("mixed_precision"), dict)
+        else {}
+    )
+    if mixed:
+        lines.append(
+            f"- **mixed_precision.enabled:** {bool(mixed.get('enabled', True))}"
+        )
+        if mixed.get("dtype"):
+            lines.append(f"- **mixed_precision.dtype:** `{mixed['dtype']}`")
+        lines.append("- Effective AMP settings were not recorded on this run.")
+        return lines
+    lines.append("- No mixed-precision settings recorded.")
+    return lines
 
 
 def _transform_pin(resolved: dict[str, Any]) -> tuple[str, str] | None:

@@ -237,7 +237,7 @@ Classification configs support mixed precision, gradient clipping, and LR schedu
 train:
   mixed_precision:
     enabled: true
-    dtype: float16          # float16 (uses GradScaler) | bfloat16
+    dtype: bfloat16         # CPU: bfloat16. CUDA: float16 (GradScaler) | bfloat16
   grad_clip:
     enabled: true
     max_norm: 1.0
@@ -253,7 +253,9 @@ train:
 
 The per-step curve is logged to MLflow as `learning_rate`. The summary metric `lr` stays the best-epoch learning rate.
 
-Legacy scalars still work: `amp: true` and `grad_clip: 1.0`.
+On CPU, mixed precision uses `torch.autocast` with `bfloat16`. Requesting `float16` on CPU fails at config load. `GradScaler` runs only for CUDA `float16`. Training writes `amp_effective` and `amp_dtype_effective` to `metrics.json`, MLflow params, and the model card.
+
+Legacy scalars still work: `amp: true` and `grad_clip: 1.0`. On CPU, `amp: true` defaults to `bfloat16`.
 
 ## Optimization (export / quantization)
 

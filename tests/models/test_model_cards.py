@@ -62,7 +62,11 @@ def _register_card_fixture(
         architecture="resnet",
         variant="resnet18",
         dataset_id=dataset_id,
-        metrics={"val_accuracy": 0.75},
+        metrics={
+            "val_accuracy": 0.75,
+            "amp_effective": True,
+            "amp_dtype_effective": "bfloat16",
+        },
     )
     assert row is not None
     resolved = {
@@ -98,7 +102,11 @@ def _register_card_fixture(
         mark_training_run_succeeded(
             session,
             run.id,
-            metrics={"val_accuracy": 0.75},
+            metrics={
+                "val_accuracy": 0.75,
+                "amp_effective": True,
+                "amp_dtype_effective": "bfloat16",
+            },
             model_id=row.id,
         )
         if with_evaluation:
@@ -135,6 +143,8 @@ def test_write_model_card_without_evaluation_is_explicit(
     assert "Head-only fine-tune" in text
     assert "CPU INT8" in text
     assert "TensorRT" in text
+    assert "amp_effective" in text
+    assert "bfloat16" in text
 
 
 def test_write_model_card_with_evaluation(
