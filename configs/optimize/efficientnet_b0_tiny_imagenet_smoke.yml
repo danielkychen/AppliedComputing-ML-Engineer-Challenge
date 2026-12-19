@@ -24,11 +24,12 @@ benchmark:
 calibration:
   dataset:
     dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b
-    split: val
+    split: train
   transforms:
     name: imagenet_classify
     version: "1"
-  max_batches: 4
+  num_samples: 4
+  seed: 42
   num_workers: 2
 
 tensorrt:

@@ -10,9 +10,19 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from models.data.datasets import build_dataset
+from models.data.datasets import (
+    DEFAULT_SELECTION_FRACTION,
+    DEFAULT_SELECTION_SEED,
+    ClassificationSubset,
+    build_dataset,
+    classification_labels,
+    stratified_sample_indices,
+)
 from models.data.transforms import load_transform_recipe
 from models.optimization.config import ClassifyOptimizeConfig, QuantizationConfig
+
+# Independent of export.batch_size when the ONNX batch axis is dynamic.
+DEFAULT_CALIBRATION_BATCH_SIZE = 32
 
 
 class OrtCalibrationReader:
@@ -22,36 +32,99 @@ class OrtCalibrationReader:
         self,
         loader: DataLoader,
         input_name: str,
-        max_batches: int,
+        num_samples: int,
     ):
         """Store loader settings for sequential calibration reads."""
         self.loader = loader
         self.input_name = input_name
-        self.max_batches = max_batches
+        self.num_samples = num_samples
         self._iter: Iterator[Any] | None = None
-        self._count = 0
+        self._seen = 0
 
     def get_next(self) -> dict[str, np.ndarray] | None:
         """Return the next calibration batch or ``None`` when finished."""
         if self._iter is None:
             self._iter = iter(self.loader)
-            self._count = 0
-        if self._count >= self.max_batches:
+            self._seen = 0
+        if self._seen >= self.num_samples:
             return None
         try:
             images, _targets = next(self._iter)
         except StopIteration:
             return None
-        self._count += 1
         array = images.detach().cpu().numpy().astype(np.float32)
+        remaining = self.num_samples - self._seen
+        if array.shape[0] > remaining:
+            array = array[:remaining]
+        self._seen += int(array.shape[0])
         return {self.input_name: array}
 
 
-def build_calibration_loader(config: ClassifyOptimizeConfig) -> DataLoader:
-    """Build a val-style DataLoader for classifier int8 calibration.
+def onnx_static_batch_size(onnx_path: Path) -> int | None:
+    """Return the static input batch size, or ``None`` when it is dynamic.
 
-    Batch size matches ``export.batch_size`` so calibration feeds match the
-    static ONNX graph.
+    Args:
+        onnx_path: Exported ONNX graph.
+
+    Returns:
+        Positive batch size when dim 0 is a fixed integer, otherwise ``None``.
+    """
+    import onnx
+
+    model = onnx.load(str(onnx_path), load_external_data=False)
+    if not model.graph.input:
+        return None
+    dims = model.graph.input[0].type.tensor_type.shape.dim
+    if not dims:
+        return None
+    batch = dims[0]
+    if batch.dim_param or not batch.dim_value:
+        return None
+    return int(batch.dim_value)
+
+
+def calibration_loader_batch_size(
+    *,
+    num_samples: int,
+    onnx_path: Path | None = None,
+) -> int:
+    """Choose a calibration batch size from the exported graph.
+
+    A static batch axis must be fed that many images at a time. A dynamic
+    axis (or a missing graph) uses ``DEFAULT_CALIBRATION_BATCH_SIZE``, capped
+    by ``num_samples``, independently of ``export.batch_size``.
+
+    Args:
+        num_samples: Calibration sample count.
+        onnx_path: Optional exported FP32 ONNX path.
+
+    Returns:
+        DataLoader batch size, at least 1.
+    """
+    cap = max(1, int(num_samples))
+    if onnx_path is not None and Path(onnx_path).is_file():
+        static = onnx_static_batch_size(Path(onnx_path))
+        if static is not None:
+            return max(1, static)
+    return max(1, min(DEFAULT_CALIBRATION_BATCH_SIZE, cap))
+
+
+def build_calibration_loader(
+    config: ClassifyOptimizeConfig,
+    *,
+    onnx_path: Path | None = None,
+) -> DataLoader:
+    """Build a DataLoader over a stratified calibration subset.
+
+    Args:
+        config: Classifier optimize config with a calibration dataset.
+        onnx_path: Optional FP32 ONNX used to pick the loader batch size.
+
+    Returns:
+        Loader over at most ``calibration.num_samples`` images.
+
+    Raises:
+        ValueError: ``calibration.dataset`` is missing.
     """
     spec = config.calibration.dataset
     if spec is None:
@@ -66,10 +139,24 @@ def build_calibration_loader(config: ClassifyOptimizeConfig) -> DataLoader:
         split=spec.split,
         root=spec.root,
         transform=transforms.val,
+        fraction=DEFAULT_SELECTION_FRACTION,
+        seed=DEFAULT_SELECTION_SEED,
+    )
+    labels = classification_labels(dataset)
+    sample_n = min(int(config.calibration.num_samples), len(dataset))
+    indices = stratified_sample_indices(
+        labels,
+        sample_n,
+        seed=int(config.calibration.seed),
+    )
+    subset = ClassificationSubset(dataset, indices)
+    batch_size = calibration_loader_batch_size(
+        num_samples=len(subset),
+        onnx_path=onnx_path,
     )
     return DataLoader(
-        dataset,
-        batch_size=config.export.batch_size,
+        subset,
+        batch_size=batch_size,
         shuffle=False,
         num_workers=config.calibration.num_workers,
         pin_memory=torch.cuda.is_available(),
@@ -81,7 +168,7 @@ def quantize_onnx_static(
     int8_onnx: Path,
     loader: DataLoader,
     *,
-    max_batches: int,
+    num_samples: int,
     quantization: QuantizationConfig | None = None,
 ) -> Path:
     """Static INT8 quantization with ONNX Runtime.
@@ -90,7 +177,7 @@ def quantize_onnx_static(
         fp32_onnx: Source FP32 ONNX graph.
         int8_onnx: Destination INT8 ONNX path.
         loader: Calibration DataLoader whose batches match the graph.
-        max_batches: Maximum calibration batches to consume.
+        num_samples: Maximum calibration images to consume.
         quantization: Resolved ORT settings. ``None`` uses the historical
             defaults (QDQ, QInt8, MinMax, per-tensor).
 
@@ -128,7 +215,7 @@ def quantize_onnx_static(
             self._inner = OrtCalibrationReader(
                 loader=loader,
                 input_name="input",
-                max_batches=max_batches,
+                num_samples=num_samples,
             )
 
         def get_next(self) -> dict[str, np.ndarray] | None:

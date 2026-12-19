@@ -265,6 +265,79 @@ def stratified_holdout_indices(
     return sorted(train_fit), sorted(holdout)
 
 
+def stratified_sample_indices(
+    labels: Sequence[int],
+    num_samples: int,
+    seed: int = DEFAULT_SELECTION_SEED,
+) -> list[int]:
+    """Return a class-stratified subset of sample indices.
+
+    Each class is shuffled with ``random.Random`` seeded from ``seed`` and the
+    class id. Per-class quotas use the largest-remainder method so the sample
+    stays proportional to class frequency. When ``num_samples`` is at least the
+    dataset size, every index is returned.
+
+    Args:
+        labels: Class id for every sample index.
+        num_samples: Maximum number of indices to keep.
+        seed: Sampler seed.
+
+    Returns:
+        Sorted indices into ``labels``, length ``min(num_samples, len(labels))``.
+
+    Raises:
+        ValueError: ``num_samples`` is not positive or ``labels`` is empty.
+    """
+    cap = int(num_samples)
+    if cap <= 0:
+        raise ValueError("num_samples must be > 0")
+    if not labels:
+        raise ValueError("Cannot sample an empty label list")
+
+    n_total = len(labels)
+    target = min(cap, n_total)
+    if target == n_total:
+        return list(range(n_total))
+
+    by_class: dict[int, list[int]] = defaultdict(list)
+    for index, label in enumerate(labels):
+        by_class[int(label)].append(index)
+
+    quotas: dict[int, int] = {}
+    remainders: list[tuple[float, int]] = []
+    for class_id in sorted(by_class):
+        n_class = len(by_class[class_id])
+        exact = target * n_class / n_total
+        floor = min(int(exact), n_class)
+        quotas[class_id] = floor
+        remainders.append((exact - int(exact), class_id))
+
+    leftover = target - sum(quotas.values())
+    remainders.sort(key=lambda item: (-item[0], item[1]))
+    for _frac, class_id in remainders:
+        if leftover <= 0:
+            break
+        if quotas[class_id] < len(by_class[class_id]):
+            quotas[class_id] += 1
+            leftover -= 1
+    if leftover > 0:
+        for class_id in sorted(by_class):
+            room = len(by_class[class_id]) - quotas[class_id]
+            take = min(room, leftover)
+            quotas[class_id] += take
+            leftover -= take
+            if leftover <= 0:
+                break
+
+    chosen: list[int] = []
+    for class_id in sorted(by_class):
+        indices = list(by_class[class_id])
+        rng = random.Random(f"{int(seed)}:{class_id}")
+        rng.shuffle(indices)
+        chosen.extend(indices[: quotas[class_id]])
+    return sorted(chosen)
+
+
 def hash_holdout_indices(indices: Sequence[int]) -> str:
     """Return a stable SHA-256 hex digest of holdout indices.
 
