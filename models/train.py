@@ -29,7 +29,7 @@ from models.training.run_lineage import (
     start_training_run,
     succeed_training_run,
 )
-from models.training.tracking import _final_classify_metrics, build_train_run_spec
+from models.training.tracking import build_train_run_spec, classify_catalog_metrics
 from models.training.yolo_trainer import train_yolo
 
 
@@ -69,7 +69,7 @@ def _register_catalog_model(config: TrainConfig, summary: dict) -> dict:
         val = config.data.val_dataset
         dataset_id = val.dataset_id if val else None
         # Match MLflow: best.pt epoch, not history[-1] after early stopping.
-        metrics = _final_classify_metrics(summary) or None
+        metrics = classify_catalog_metrics(summary)
 
     row = register_trained_model(
         name=config.experiment.name,

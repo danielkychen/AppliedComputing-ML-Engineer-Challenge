@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -122,6 +123,10 @@ def test_train_classifier_one_epoch_writes_artifacts(smoke_paths):
     assert Path(summary["best_checkpoint"]).exists()
     assert Path(summary["last_checkpoint"]).exists()
     assert (output_dir / "metrics.json").exists()
+    metrics = json.loads((output_dir / "metrics.json").read_text())
+    assert metrics["amp_effective"] is False
+    assert metrics["amp_dtype_effective"] is None
+    assert metrics["history"]
     assert (output_dir / "config.yml").exists()
     assert (output_dir / "transforms_recipe.yml").exists()
     assert summary["history"]

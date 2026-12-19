@@ -29,7 +29,7 @@ from models.db.tables.training_runs import TrainingRun
 from models.training.config import ClassifyTrainConfig, DetectTrainConfig, TrainConfig
 from models.training.git_state import GitState
 from models.training.resolved_config import dump_resolved_train_config
-from models.training.tracking import _final_classify_metrics
+from models.training.tracking import classify_catalog_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +199,7 @@ def _run_metrics(config: TrainConfig, summary: dict[str, Any]) -> dict[str, Any]
                     if isinstance(nested, dict) and nested:
                         return nested
         return None
-    return _final_classify_metrics(summary) or None
+    return classify_catalog_metrics(summary)
 
 
 def succeed_training_run(

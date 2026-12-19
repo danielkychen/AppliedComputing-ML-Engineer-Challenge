@@ -320,7 +320,7 @@ class MixedPrecisionConfig:
     """Automatic mixed precision (AMP) settings."""
 
     enabled: bool = True
-    # float16 uses GradScaler; bfloat16 does not.
+    # float16 uses GradScaler on CUDA; CPU mixed precision requires bfloat16.
     dtype: str = "float16"
 
 
@@ -523,26 +523,65 @@ def _require_train_dataset_id(spec: DatasetSpec, *, role: str) -> None:
         )
 
 
-def _parse_mixed_precision_config(train_raw: dict[str, Any]) -> MixedPrecisionConfig:
-    """Parse ``mixed_precision`` block or legacy ``amp: bool``."""
+def _runs_on_cpu(device: str) -> bool:
+    """Return whether ``experiment.device`` resolves to CPU on this machine."""
+    if device == "cpu":
+        return True
+    if device == "auto":
+        import torch
+
+        return not torch.cuda.is_available()
+    return False
+
+
+def _default_amp_dtype(device: str) -> str:
+    """Return the AMP dtype used when the config omits ``mixed_precision.dtype``."""
+    return "bfloat16" if _runs_on_cpu(device) else "float16"
+
+
+def _parse_mixed_precision_config(
+    train_raw: dict[str, Any], *, device: str
+) -> MixedPrecisionConfig:
+    """Parse ``mixed_precision`` block or legacy ``amp: bool``.
+
+    Args:
+        train_raw: The ``train`` mapping from the YAML config.
+        device: ``experiment.device`` used to pick the default AMP dtype and
+            to reject ``float16`` on CPU.
+
+    Returns:
+        Parsed mixed-precision settings.
+
+    Raises:
+        ValueError: Unknown dtype, malformed block, or ``float16`` on CPU.
+    """
+    default_dtype = _default_amp_dtype(device)
     mp_raw = train_raw.get("mixed_precision")
     if mp_raw is None:
-        return MixedPrecisionConfig(enabled=bool(train_raw.get("amp", True)))
-    if isinstance(mp_raw, bool):
-        return MixedPrecisionConfig(enabled=mp_raw)
-    if not isinstance(mp_raw, dict):
+        enabled = bool(train_raw.get("amp", True))
+        config = MixedPrecisionConfig(enabled=enabled, dtype=default_dtype)
+    elif isinstance(mp_raw, bool):
+        config = MixedPrecisionConfig(enabled=mp_raw, dtype=default_dtype)
+    elif not isinstance(mp_raw, dict):
         raise ValueError("train.mixed_precision must be a bool or mapping")
-    dtype = str(mp_raw.get("dtype", "float16")).lower()
-    if dtype in {"fp16", "float16", "half"}:
-        dtype = "float16"
-    elif dtype in {"bf16", "bfloat16"}:
-        dtype = "bfloat16"
     else:
-        raise ValueError("mixed_precision.dtype must be float16 or bfloat16")
-    return MixedPrecisionConfig(
-        enabled=bool(mp_raw.get("enabled", True)),
-        dtype=dtype,
-    )
+        dtype = str(mp_raw.get("dtype", default_dtype)).lower()
+        if dtype in {"fp16", "float16", "half"}:
+            dtype = "float16"
+        elif dtype in {"bf16", "bfloat16"}:
+            dtype = "bfloat16"
+        else:
+            raise ValueError("mixed_precision.dtype must be float16 or bfloat16")
+        config = MixedPrecisionConfig(
+            enabled=bool(mp_raw.get("enabled", True)),
+            dtype=dtype,
+        )
+    if config.enabled and config.dtype == "float16" and _runs_on_cpu(device):
+        raise ValueError(
+            "mixed_precision.dtype float16 is not supported on CPU; "
+            "use bfloat16 instead"
+        )
+    return config
 
 
 def _parse_detect_amp(train_raw: dict[str, Any]) -> bool:
@@ -745,6 +784,7 @@ def _load_classify_config(
             mode=str(early_raw.get("mode", "max")),
         )
 
+    experiment = _parse_experiment(exp_raw, config_path)
     train = ClassifyTrainHyperParams(
         epochs=int(train_raw.get("epochs", 20)),
         batch_size=int(train_raw.get("batch_size", 64)),
@@ -755,14 +795,16 @@ def _load_classify_config(
             momentum=float(opt_raw.get("momentum", 0.9)),
         ),
         scheduler=_parse_scheduler_config(sched_raw),
-        mixed_precision=_parse_mixed_precision_config(train_raw),
+        mixed_precision=_parse_mixed_precision_config(
+            train_raw, device=experiment.device
+        ),
         grad_clip=_parse_grad_clip_config(train_raw),
         loss=str(train_raw.get("loss", "cross_entropy")),
         early_stopping=early,
     )
 
     return ClassifyTrainConfig(
-        experiment=_parse_experiment(exp_raw, config_path),
+        experiment=experiment,
         model=model,
         data=data,
         train=train,
