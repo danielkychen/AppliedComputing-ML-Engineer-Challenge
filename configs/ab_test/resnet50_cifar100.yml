@@ -1,0 +1,38 @@
+# Offline A/B: catalog production_ready (baseline) vs challenger (candidate).
+# Assign challenger first: uv run python -m models.model_cli promote --id <uuid> --alias challenger
+experiment:
+  name: resnet50_cifar100_ab
+  output_dir: models/artifacts/resnet50_cifar100_head_only/ab_test
+  device: auto
+
+model:
+  architecture: resnet
+  variant: resnet50
+  num_classes: 100
+  mlflow_model_name: resnet50_cifar100_head_only
+
+baseline:
+  mlflow_model_alias: production_ready
+
+candidate:
+  mlflow_model_alias: challenger
+
+eval:
+  dataset:
+    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9  # cifar100_test@1
+    split: test
+  transforms:
+    name: cifar100_classify
+    version: "1"
+  image_size: 224
+  batch_size: 64
+  num_workers: 4
+
+gates:
+  min_top1: 0.20
+  min_macro_f1: 0.10
+  max_ece: 0.35
+
+alpha: 0.05
+bootstrap_resamples: 500
+promote: false

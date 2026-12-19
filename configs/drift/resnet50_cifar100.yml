@@ -1,0 +1,63 @@
+# Data drift in embedding space. The embedder is independent of the
+# classifier production_ready pin — use a stable encoder (pretrained,
+# weights_path, or a future similarity registry model).
+experiment:
+  name: resnet50_cifar100_drift
+  output_dir: models/artifacts/resnet50_cifar100_head_only/drift
+  device: auto
+
+# Primary: who produces embeddings for reference + current window.
+embedding_model:
+  architecture: resnet
+  variant: resnet50
+  num_classes: 1000
+  pretrained: true
+  # Or pin a registry similarity / encoder model:
+  # mlflow_model_name: cifar100_similarity
+  # mlflow_model_alias: production_ready
+  # weights_path: path/to/encoder.pt
+
+# Optional secondary: prediction-score drift vs a classifier validate.
+# prediction_model:
+#   architecture: resnet
+#   variant: resnet50
+#   num_classes: 100
+#   mlflow_model_name: resnet50_cifar100_head_only
+
+# reference_run_id: <validate or prior drift run with matching embedding_model_uri>
+
+# Bootstrap PCA when no tagged reference run exists yet:
+reference:
+  eval:
+    dataset:
+      dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9  # cifar100_test@1
+      split: test
+    transforms:
+      name: cifar100_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+    max_batches: 20
+
+current:
+  eval:
+    dataset:
+      dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9  # cifar100_test@1
+      split: test
+    transforms:
+      name: cifar100_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+  # Or production dumps from the same embedder:
+  # embeddings_path: path/to/window_embeddings.npy
+
+include_prediction_drift: false
+gate_on_prediction_drift: false
+
+thresholds:
+  max_psi: 0.25
+  alpha: 0.05
+  max_ks_frac_failed: 0.1

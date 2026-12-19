@@ -1,0 +1,55 @@
+# Release-gate validate for ResNet-50 (CIFAR-100).
+#
+# Resolves a registered train checkpoint, re-scores on the locked eval split,
+# optionally scores ONNX exports from the linked optimize run, and sets the
+# Postgres production_ready alias when all gates pass.
+experiment:
+  name: resnet50_cifar100_validate
+  output_dir: models/artifacts/resnet50_cifar100_head_only/validate
+  device: auto
+
+model:
+  architecture: resnet
+  variant: resnet50
+  num_classes: 100
+  mlflow_model_name: resnet50_cifar100_head_only
+  mlflow_model_version: "1"
+  # Promote requires a pinned identity (version, alias, model_id, or URI).
+  # mlflow_model_uri: models:/resnet50_cifar100_head_only/1
+  # mlflow_model_alias: production_ready   # resolves via Postgres catalog
+  # model_id: "<uuid>"
+
+artifacts: [pytorch, onnx, onnx_int8]
+
+eval:
+  dataset:
+    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9  # cifar100_test@1
+    split: test
+  transforms:
+    name: cifar100_classify
+    version: "1"
+  image_size: 224
+  batch_size: 64
+  num_workers: 4
+
+gates:
+  min_top1: 0.20
+  min_top5: 0.40
+  min_macro_f1: 0.10
+  max_log_loss: 5.0
+  max_ece: 0.35
+  min_min_per_class_recall: 0.0
+  max_top1_drop: 0.05
+  # Optional efficiency gates (from linked optimize metrics):
+  # max_latency_ms_cpu: 50.0
+  # max_size_mb: 30.0
+
+# Lock penultimate embeddings + PCA for drift (fit on this eval split only).
+embedding_reference:
+  enabled: true
+  n_components: 32
+  max_ref_embeddings: 5000
+  n_bins: 10
+  n_clusters: 8
+
+promote_production_ready: true
