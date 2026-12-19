@@ -285,12 +285,14 @@ Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `mo
 - `model.onnx` — fp32 ONNX
 - `model_int8.onnx` — ORT static INT8 (classifiers) or Ultralytics INT8 ONNX (YOLO)
 - `model_fp16.engine` / `model_int8.engine` — TensorRT engines when CUDA + TensorRT/`trtexec` are available
-- `manifest.json` — produced/skipped formats, the resolved `benchmark:` knobs, and an `environment` block (CPU model, physical cores, AVX2 / AVX-512 / VNNI, ORT version and execution providers)
+- `manifest.json` — produced/skipped formats, the resolved `quantization:` and `benchmark:` knobs, and an `environment` block (CPU model, physical cores, AVX2 / AVX-512 / VNNI, ORT version and execution providers)
 - `export_metrics.json` — per-artifact size and inference latency for every produced format:
   - ONNX / ONNX INT8: ORT latency stats (`latency_cpu` with `p50`, `p90`, `p99`, `mean`, `std`, `throughput_ips`; `latency_ms_cpu` remains the p50 for release gates). GPU stats are recorded the same way when CUDA EP is available
   - TensorRT engines: GPU latency via `trtexec --loadEngine` (`latency_ms_gpu`) when TensorRT tooling is present
 
 Optional `benchmark:` YAML keys (defaults shown): `warmup: 10`, `runs: 100`, `intra_op_threads: 0` (`0` lets ONNX Runtime use its default thread count). Sessions always set `graph_optimization_level` to `ORT_ENABLE_ALL`.
+
+Optional `quantization:` YAML keys control classifier ORT static INT8 (defaults match the previously hard-coded settings): `format: qdq` (`qdq` or `qoperator`), `activation_type: qint8` (`quint8` or `qint8`), `weight_type: qint8`, `per_channel: false`, `reduce_range: false`, `calibrate_method: minmax` (`minmax`, `entropy` or `percentile`), `nodes_to_exclude: null` and `op_types_to_quantize: null`. The resolved block is written to `manifest.json` and logged as MLflow `quant_*` params. YOLO still uses Ultralytics INT8 export; the block is parsed and recorded for YOLO configs so unknown keys still fail.
 
 After export finishes, the CLI also prints a benchmark summary to the terminal. Latency collection is best-effort: if a runtime is unavailable for a given artifact, size is still recorded without failing the optimize run. Missing CUDA is recorded under `skipped` (`CUDA not available`); `latency_error` is reserved for real timing failures.
 

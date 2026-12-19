@@ -140,6 +140,7 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
             int8_path,
             loader,
             max_batches=config.calibration.max_batches,
+            quantization=config.quantization,
         )
         if ONNX_INT8 in formats:
             artifacts[ONNX_INT8] = str(int8_path)

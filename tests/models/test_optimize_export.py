@@ -142,6 +142,10 @@ def test_classifier_onnx_export_skips_tensorrt(
     manifest = json.loads((export_dir / "manifest.json").read_text())
     assert manifest["environment"]["cpu_model"]
     assert "vnni" in manifest["environment"]
+    assert manifest["quantization"]["format"] == "qdq"
+    assert manifest["quantization"]["activation_type"] == "qint8"
+    assert manifest["quantization"]["calibrate_method"] == "minmax"
+    assert manifest["quantization"]["per_channel"] is False
 
 
 def test_export_onnx_helper_runs(tiny_checkpoint: Path, tmp_path: Path):
@@ -245,9 +249,12 @@ def test_classifier_int8_path_with_mocked_quantize(
         batch_size=1,
     )
 
-    def fake_quantize(fp32_onnx, int8_onnx, loader, *, max_batches):
+    def fake_quantize(fp32_onnx, int8_onnx, loader, *, max_batches, **kwargs):
         assert fp32_onnx.exists()
         assert max_batches == 1
+        quant = kwargs["quantization"]
+        assert quant.format == "qdq"
+        assert quant.activation_type == "qint8"
         int8_onnx.write_bytes(b"int8")
         return int8_onnx
 
@@ -445,6 +452,81 @@ def test_build_calibration_loader_and_quantize(
     assert int8_path.exists() and int8_path.stat().st_size > 0
 
 
+def test_quantize_static_receives_default_ort_settings(tmp_path: Path):
+    from models.optimization.config import QuantizationConfig
+    from onnxruntime.quantization import CalibrationMethod, QuantFormat, QuantType
+
+    fp32 = tmp_path / "model.onnx"
+    int8 = tmp_path / "model_int8.onnx"
+    fp32.write_bytes(b"onnx")
+    loader = DataLoader(
+        TensorDataset(torch.randn(1, 3, 8, 8), torch.zeros(1, dtype=torch.long)),
+        batch_size=1,
+    )
+    captured: dict = {}
+
+    def fake_pre_process(*, input_model_path, output_model_path):
+        Path(output_model_path).write_bytes(b"preprocessed")
+
+    def fake_quantize_static(**kwargs):
+        captured.update(kwargs)
+        Path(kwargs["model_output"]).write_bytes(b"int8")
+
+    with (
+        patch(
+            "onnxruntime.quantization.shape_inference.quant_pre_process",
+            side_effect=fake_pre_process,
+        ),
+        patch(
+            "onnxruntime.quantization.quantize_static",
+            side_effect=fake_quantize_static,
+        ),
+    ):
+        result = quantize_onnx_static(fp32, int8, loader, max_batches=1)
+
+    assert result == int8
+    assert captured["quant_format"] == QuantFormat.QDQ
+    assert captured["activation_type"] == QuantType.QInt8
+    assert captured["weight_type"] == QuantType.QInt8
+    assert captured["calibrate_method"] == CalibrationMethod.MinMax
+    assert captured["per_channel"] is False
+    assert captured["reduce_range"] is False
+    assert captured["nodes_to_exclude"] is None
+    assert captured["op_types_to_quantize"] is None
+
+    captured.clear()
+    settings = QuantizationConfig(
+        format="qoperator",
+        activation_type="quint8",
+        weight_type="qint8",
+        per_channel=True,
+        reduce_range=True,
+        calibrate_method="percentile",
+        nodes_to_exclude=["Concat_0"],
+        op_types_to_quantize=["Conv"],
+    )
+    with (
+        patch(
+            "onnxruntime.quantization.shape_inference.quant_pre_process",
+            side_effect=fake_pre_process,
+        ),
+        patch(
+            "onnxruntime.quantization.quantize_static",
+            side_effect=fake_quantize_static,
+        ),
+    ):
+        quantize_onnx_static(fp32, int8, loader, max_batches=1, quantization=settings)
+
+    assert captured["quant_format"] == QuantFormat.QOperator
+    assert captured["activation_type"] == QuantType.QUInt8
+    assert captured["weight_type"] == QuantType.QInt8
+    assert captured["calibrate_method"] == CalibrationMethod.Percentile
+    assert captured["per_channel"] is True
+    assert captured["reduce_range"] is True
+    assert captured["nodes_to_exclude"] == ["Concat_0"]
+    assert captured["op_types_to_quantize"] == ["Conv"]
+
+
 def test_classify_engine_builders_invoked(
     tmp_path: Path, tiny_checkpoint_three_class: Path
 ):
@@ -479,10 +561,11 @@ def test_classify_engine_builders_invoked(
         engine_path.write_bytes(b"engine")
         return {"engine_path": str(engine_path), "fp16": True, "int8": False}
 
-    def fake_quantize(fp32_onnx, int8_onnx, loader, *, max_batches):
+    def fake_quantize(fp32_onnx, int8_onnx, loader, *, max_batches, **kwargs):
         # Calibration batches must match export.batch_size (1).
         batch = next(iter(loader))[0]
         assert batch.shape[0] == 1
+        assert kwargs["quantization"].format == "qdq"
         int8_onnx.write_bytes(b"int8")
         return int8_onnx
 

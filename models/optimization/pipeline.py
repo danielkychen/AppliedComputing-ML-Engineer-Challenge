@@ -32,6 +32,7 @@ from models.optimization.config import (
     DetectOptimizeConfig,
     OptimizeConfig,
     load_optimize_config,
+    quantization_mlflow_params,
 )
 from models.optimization.formats import ExportResult, onnx_artifact_files, write_json
 from models.optimization.yolo_export import export_yolo
@@ -88,6 +89,7 @@ def _write_manifest(
         "skipped": result.skipped,
         "tensorrt": result.tensorrt,
         "calibration": _calibration_manifest(config),
+        "quantization": config.quantization.to_manifest(),
         "benchmark": {
             "warmup": config.benchmark.warmup,
             "runs": config.benchmark.runs,
@@ -202,6 +204,7 @@ def _log_optimize_to_mlflow(
     ds = _dataset_tags(config)
     params = {
         **_optimize_params(config, resolved, export_dir=export_dir),
+        **quantization_mlflow_params(config.quantization),
         **environment_mlflow_params(environment),
         **flatten_export_file_latency_errors(result.metrics),
     }
