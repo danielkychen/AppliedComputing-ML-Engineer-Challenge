@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import shutil
+import time
 from pathlib import Path
 
 import numpy as np
@@ -418,11 +419,17 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         total_steps=total_steps,
     )
 
+    run_started = time.perf_counter()
+    train_images_total = 0
+    train_seconds_total = 0.0
+
     for epoch in range(1, config.train.epochs + 1):
         model.train()
         running_loss = 0.0
         running_acc = 0.0
         seen = 0
+        epoch_started = time.perf_counter()
+        train_started = time.perf_counter()
 
         pbar = tqdm(loaders.train, desc=f"epoch {epoch}/{config.train.epochs}")
         for step, (images, targets) in enumerate(pbar, start=1):
@@ -483,8 +490,12 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
                     lr=lr,
                 )
 
+        train_seconds = time.perf_counter() - train_started
         train_loss = running_loss / max(seen, 1)
         train_acc = running_acc / max(seen, 1)
+        train_images_per_sec = seen / train_seconds if train_seconds > 0 else 0.0
+        train_images_total += seen
+        train_seconds_total += train_seconds
         val_metrics = evaluate(model, loaders.val, device, criterion)
         if not step_interval:
             step_scheduler(
@@ -504,12 +515,15 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
                 total_steps=total_steps,
             )
 
+        epoch_wall_time_s = time.perf_counter() - epoch_started
         row = {
             "epoch": epoch,
             "train_loss": train_loss,
             "train_accuracy": train_acc,
             **val_metrics,
             "lr": optimizer.param_groups[0]["lr"],
+            "epoch_wall_time_s": epoch_wall_time_s,
+            "train_images_per_sec": train_images_per_sec,
         }
         if mix_on:
             row["train_accuracy_approximate"] = True
@@ -519,7 +533,9 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
             f"epoch {epoch}: "
             f"train_loss={train_loss:.4f} train_acc={train_acc:.4f}{acc_note} "
             f"val_loss={val_metrics['val_loss']:.4f} "
-            f"val_acc={val_metrics['val_accuracy']:.4f}"
+            f"val_acc={val_metrics['val_accuracy']:.4f} "
+            f"wall_time={epoch_wall_time_s:.2f}s "
+            f"train_images_per_sec={train_images_per_sec:.2f}"
         )
 
         model.save(
@@ -557,11 +573,22 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
     if lr_history[-1]["step"] != global_step:
         lr_history.append({"step": global_step, "lr": _current_lr(optimizer)})
 
+    wall_time_s = time.perf_counter() - run_started
+    train_images_per_sec = (
+        train_images_total / train_seconds_total if train_seconds_total > 0 else 0.0
+    )
+    print(
+        f"Training wall time: {wall_time_s:.2f}s | "
+        f"train images/sec: {train_images_per_sec:.2f}"
+    )
+
     metrics_path = output_dir / "metrics.json"
     metrics_payload = {
         "amp_effective": use_amp,
         "amp_dtype_effective": amp_dtype_effective,
         "history": history,
+        "wall_time_s": wall_time_s,
+        "train_images_per_sec": train_images_per_sec,
     }
     if mix_on:
         metrics_payload["train_accuracy_approximate"] = True
@@ -576,6 +603,8 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         "lr_history": lr_history,
         "amp_effective": use_amp,
         "amp_dtype_effective": amp_dtype_effective,
+        "wall_time_s": wall_time_s,
+        "train_images_per_sec": train_images_per_sec,
     }
     if mix_on:
         summary["train_accuracy_approximate"] = True

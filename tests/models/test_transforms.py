@@ -92,8 +92,8 @@ def test_train_configs_reference_recipes(seeded_catalog: dict[str, str]):
     assert Path(cifar.data.transforms.recipe).name == "cifar100_classify.yml"
     tiny = load_train_config("configs/train/efficientnet_b0_tiny_imagenet.yml")
     assert tiny.data.transforms.name == "imagenet_classify"
-    assert tiny.data.transforms.version == "1"
-    assert Path(tiny.data.transforms.recipe).name == "imagenet_classify.yml"
+    assert tiny.data.transforms.version == "2"
+    assert Path(tiny.data.transforms.recipe).name == "imagenet_classify_v2.yml"
     assert seeded_catalog["cifar100"]
     assert seeded_catalog["tiny_imagenet"]
 

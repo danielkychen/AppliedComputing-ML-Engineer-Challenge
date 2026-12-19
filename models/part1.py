@@ -409,10 +409,11 @@ def write_challenger_train_config(
 ) -> Path:
     """Write a challenger train YAML derived from the production recipe.
 
-    Classifiers keep the same data pins and switch from head-only freeze to
-    ``except_last_n: 2``. YOLO keeps the architecture and bumps the seed so
-    the second catalog row is a distinct run. Both write a separate
-    ``output_dir`` so production checkpoints are not overwritten.
+    Classifiers keep the same data pins and flip the freeze policy:
+    head-only production unfreezes the last 2 feature blocks, and partly
+    unfrozen production becomes head-only. YOLO keeps the architecture and
+    bumps the seed so the second catalog row is a distinct run. Both write
+    a separate ``output_dir`` so production checkpoints are not overwritten.
 
     Args:
         spec: Production model spec.
@@ -435,8 +436,12 @@ def write_challenger_train_config(
     if spec.classify:
         model = dict(payload.get("model") or {})
         freeze = dict(model.get("freeze") or {})
-        freeze["backbone"] = False
-        freeze["except_last_n"] = 2
+        if freeze.get("except_last_n") is not None:
+            freeze["backbone"] = True
+            freeze["except_last_n"] = None
+        else:
+            freeze["backbone"] = False
+            freeze["except_last_n"] = 2
         freeze.setdefault("unfreeze_modules", [])
         model["freeze"] = freeze
         payload["model"] = model

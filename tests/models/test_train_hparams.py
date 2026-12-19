@@ -462,6 +462,11 @@ def test_cpu_bf16_autocast_records_activations_and_finite_loss(
     assert metrics["amp_effective"] is True
     assert metrics["amp_dtype_effective"] == "bfloat16"
     assert metrics["history"]
-    params = build_train_run_spec(config, summary).params
+    spec = build_train_run_spec(config, summary)
+    params = spec.params
     assert params["amp_effective"] is True
     assert params["amp_dtype_effective"] == "bfloat16"
+    assert summary["wall_time_s"] > 0
+    assert summary["train_images_per_sec"] > 0
+    assert spec.metrics["wall_time_s"] == summary["wall_time_s"]
+    assert spec.metrics["train_images_per_sec"] == summary["train_images_per_sec"]

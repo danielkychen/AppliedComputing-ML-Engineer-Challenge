@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import shutil
+import time
 from pathlib import Path
 
 from models.architectures.yolo import YoloModel
@@ -39,6 +41,40 @@ def _yolo_metrics(results: object) -> dict[str, float]:
         except (TypeError, ValueError):
             continue
     return metrics
+
+
+def yolo_wall_time_s(output_dir: Path, model: YoloModel, started: float) -> float:
+    """Return Ultralytics train wall time in seconds.
+
+    Prefers the last ``time`` value in ``results.csv``, which Ultralytics
+    writes from ``trainer.train_time_start``. Falls back to the trainer
+    clock, then to a local timer around ``model.train()``.
+
+    Args:
+        output_dir: Experiment output directory that holds the YOLO run.
+        model: Trained ``YoloModel`` wrapper.
+        started: ``time.perf_counter()`` value from just before ``train()``.
+
+    Returns:
+        Non-negative wall time in seconds.
+    """
+    csv_path = Path(output_dir) / "yolo" / "results.csv"
+    if csv_path.is_file():
+        with csv_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        if rows:
+            raw = {str(key).strip(): value for key, value in rows[-1].items()}
+            if raw.get("time") not in (None, ""):
+                try:
+                    return max(float(raw["time"]), 0.0)
+                except (TypeError, ValueError):
+                    pass
+
+    trainer = getattr(getattr(model, "model", None), "trainer", None)
+    train_time_start = getattr(trainer, "train_time_start", None)
+    if isinstance(train_time_start, (int, float)):
+        return max(time.time() - float(train_time_start), 0.0)
+    return max(time.perf_counter() - started, 0.0)
 
 
 def reserved_yolo_kwargs(kwargs: dict) -> list[str]:
@@ -108,7 +144,10 @@ def train_yolo(config: DetectTrainConfig) -> dict:
     }
 
     print(f"Starting YOLO training with data={train_kwargs['data_yaml']}")
+    started = time.perf_counter()
     results = model.train(**train_kwargs)
+    wall_time_s = yolo_wall_time_s(output_dir, model, started)
+    print(f"YOLO training wall time: {wall_time_s:.2f}s")
 
     # Ultralytics writes weights under project/name/weights/
     weights_dir = output_dir / "yolo" / "weights"
@@ -120,6 +159,7 @@ def train_yolo(config: DetectTrainConfig) -> dict:
         "last_checkpoint": str(weights_dir / "last.pt"),
         "ultralytics_results": str(results),
         "metrics": _yolo_metrics(results),
+        "wall_time_s": wall_time_s,
     }
     (output_dir / "metrics.json").write_text(json.dumps(summary, indent=2, default=str))
     return summary

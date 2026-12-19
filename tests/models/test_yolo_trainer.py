@@ -15,7 +15,12 @@ from models.training.config import (
     DetectTrainConfig,
     load_train_config,
 )
-from models.training.yolo_trainer import resolve_yolo_device, train_yolo
+from models.training.tracking import build_train_run_spec
+from models.training.yolo_trainer import (
+    resolve_yolo_device,
+    train_yolo,
+    yolo_wall_time_s,
+)
 from tests.models.conftest import register_catalog_dataset
 
 
@@ -83,6 +88,17 @@ def test_train_yolo_forwards_config(tmp_path: Path, catalog_db: Path):
     assert metrics["last_checkpoint"].endswith("last.pt")
     assert "ultralytics_results" in metrics
     assert "metrics" in metrics
+    assert metrics["wall_time_s"] >= 0
+    spec = build_train_run_spec(config, summary)
+    assert spec.metrics["wall_time_s"] == metrics["wall_time_s"]
+
+
+def test_yolo_wall_time_reads_ultralytics_results_csv(tmp_path: Path):
+    csv_path = tmp_path / "yolo" / "results.csv"
+    csv_path.parent.mkdir(parents=True)
+    csv_path.write_text("epoch,time,metrics/mAP50(B)\n1,12.5,0.1\n2,25.0,0.2\n")
+    mock_model = type("MockYolo", (), {"model": None})()
+    assert yolo_wall_time_s(tmp_path, mock_model, started=0.0) == 25.0
 
 
 def test_yolo_kwargs_cannot_override_data_yaml(tmp_path: Path, catalog_db: Path):

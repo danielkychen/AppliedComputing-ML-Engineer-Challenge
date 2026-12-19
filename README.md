@@ -237,12 +237,12 @@ data:
   image_size: 224
   transforms:
     name: imagenet_classify   # or cifar100_classify
-    version: "1"              # shipped jobs still pin @1; @2 is available
+    version: "1"              # eval jobs still pin @1; EfficientNet train uses @2
 ```
 
 `$IMAGE_SIZE` in a recipe is replaced by `data.image_size`. Each recipe YAML declares `name` and `version`. Train, validate, A/B, drift, regression, and classifier INT8 calibration configs must pin that pair; unknown pairs fail with the valid list. Changing train or val steps requires a version bump. Add a new recipe by creating another YAML in `configs/transforms/` with `name`, `version`, and `train:` / `val:` step lists. Extra recipe directories can be appended with `TRANSFORMS_DIRS` (colon-separated, same as `PATH`). Duplicate `name@version` files are rejected. Short names resolve only when a single version exists; otherwise pass `name@version` or the YAML path.
 
-Recipe v2 (`imagenet_classify@2`, `cifar100_classify@2`) keeps the v1 val pipeline and changes train augmentation. ImageNet-style v2 uses `RandomResizedCrop` scale `0.35–1.0` instead of `0.08–1.0`, light `ColorJitter`, and `AugMix`. CIFAR-100 v2 keeps the v1 upsample / affine geometry and adds the same light jitter plus `AugMix`. `AugMix` is a project transform in `models/data/custom_transforms.py`; the recipe builder checks that registry before Albumentations. Shipped train configs still pin `@1` until the CPU fine-tune configs switch over.
+Recipe v2 (`imagenet_classify@2`, `cifar100_classify@2`) keeps the v1 val pipeline and changes train augmentation. ImageNet-style v2 uses `RandomResizedCrop` scale `0.35–1.0` instead of `0.08–1.0`, light `ColorJitter`, and `AugMix`. CIFAR-100 v2 keeps the v1 upsample / affine geometry and adds the same light jitter plus `AugMix`. `AugMix` is a project transform in `models/data/custom_transforms.py`; the recipe builder checks that registry before Albumentations. EfficientNet production and timing train configs pin `imagenet_classify@2`. ResNet train configs and the eval / optimize jobs still pin `@1`; the v2 val pipeline matches v1.
 
 Preview a train recipe without downloading datasets:
 
@@ -281,6 +281,10 @@ The per-step curve is logged to MLflow as `learning_rate`. The summary metric `l
 On CPU, mixed precision uses `torch.autocast` with `bfloat16`. Requesting `float16` on CPU fails at config load. `GradScaler` runs only for CUDA `float16`. Training writes `amp_effective` and `amp_dtype_effective` to `metrics.json`, MLflow params, and the model card.
 
 Legacy scalars still work: `amp: true` and `grad_clip: 1.0`. On CPU, `amp: true` defaults to `bfloat16`.
+
+EfficientNet production trains with `freeze.except_last_n: 2` (last two feature blocks plus the head), MixUp / CutMix, and `label_smoothing: 0.1`. `except_last_n` counts feature blocks (`features.7` / `features.8` on EfficientNet-B0, `layer3` / `layer4` on ResNet), not raw backbone children. Production `epochs: 3` is a placeholder until `configs/train/efficientnet_b0_tiny_imagenet_timing.yml` measures train images per second (`max_samples: 2000`, one epoch). ResNet-50 stays head-only. YOLOv8n production trains for 10 epochs. Smoke configs stay at one epoch.
+
+Each classifier epoch prints wall time and train images per second. The run writes `wall_time_s` and `train_images_per_sec` to `metrics.json` and MLflow. YOLO records Ultralytics total wall time in the same places.
 
 ## Optimization (export / quantization)
 

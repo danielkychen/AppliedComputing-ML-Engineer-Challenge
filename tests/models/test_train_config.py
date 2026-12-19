@@ -91,6 +91,23 @@ def test_load_tiny_imagenet_sample_config(seeded_catalog: dict[str, str]):
     assert config.data.selection is not None
     assert config.data.selection.fraction == 0.1
     assert config.data.selection.seed == 42
+    assert config.model.freeze.backbone is False
+    assert config.model.freeze.except_last_n == 2
+    assert config.data.transforms.name == "imagenet_classify"
+    assert config.data.transforms.version == "2"
+    assert config.train.epochs == 3
+    assert config.train.scheduler.interval == "step"
+    assert config.train.scheduler.warmup_epochs == 0.5
+    assert config.train.label_smoothing == 0.1
+    assert config.train.mixing.prob == 1.0
+    timing = load_train_config("configs/train/efficientnet_b0_tiny_imagenet_timing.yml")
+    assert isinstance(timing, ClassifyTrainConfig)
+    assert timing.data.max_samples == 2000
+    assert timing.train.epochs == 1
+    assert timing.experiment.output_dir.endswith("efficientnet_b0_tiny_imagenet_timing")
+    yolo = load_train_config("configs/train/yolov8n_coco_sample.yml")
+    assert isinstance(yolo, DetectTrainConfig)
+    assert yolo.train.epochs == 10
     assert seeded_catalog["tiny_imagenet"] == str(TINY_IMAGENET_DATASET_ID)
 
 
