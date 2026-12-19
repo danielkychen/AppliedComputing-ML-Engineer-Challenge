@@ -191,10 +191,13 @@ uv run python -m models.train --config configs/train/resnet50_cifar100.yml
 data:
   train_dataset:
     dataset_id: c726012c-7a30-5b42-9f9b-8b08e9779b7b  # cifar100@1 from dataset-seed
-    split: train
+    split: train_fit
   val_dataset:
-    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9  # cifar100_test@1 from dataset-seed
-    split: test
+    dataset_id: c726012c-7a30-5b42-9f9b-8b08e9779b7b  # same train row; holdout is carved from train
+    split: holdout
+  selection:
+    fraction: 0.1
+    seed: 42
 ```
 
 `name` / `root` / `slug` are rejected on train configs. Copy a new UUID from `make dataset-list` after registering a custom dataset. Shipped IDs are stable `uuid5` values created by `make dataset-seed` on a new catalog. Unknown train YAML keys are errors and fail before dataset lookup.
@@ -207,7 +210,7 @@ After a successful train, the CLI also logs an MLflow run (`stage=train`), uploa
 
 YOLO train configs use `data.dataset_id` for a `format=yolo` catalog row. The loader resolves that row to `data.yaml` under the registered root (`datasets/coco-sample` after download + seed).
 
-Supported classification formats: `cifar100`, `tiny_imagenet`, `image_folder`. CIFAR-100 uses `split: test` as validation (no official val split). Tiny ImageNet val is loaded from `val_annotations.txt`.
+Supported classification formats: `cifar100`, `tiny_imagenet`, `image_folder`. Official eval splits remain `test` for CIFAR-100 (no official val split) and `val` for Tiny ImageNet (`val_annotations.txt`). Shipped classifier train configs set `data.selection: {fraction: 0.1, seed: 42}` and train on `split: train_fit` while early stopping and `best.pt` use `split: holdout`. Those two splits are a class-stratified partition of the official train set (10%: 5,000 CIFAR-100 / 10,000 Tiny-ImageNet images). Combining `data.selection` with `val_dataset.split: val` or `test` is rejected. Validate, A/B, drift, and regression keep the official eval split. The resolved train config records a SHA-256 of the holdout index list so `reproduce` rebuilds the same split.
 
 ### Transform recipes
 

@@ -197,11 +197,15 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
     assert config.data.train_dataset is not None
     assert config.data.val_dataset is not None
 
+    selection = config.data.selection
+    train_split = config.data.train_dataset.split
+    if selection is not None and train_split.lower() == "train":
+        train_split = "train_fit"
     loaders = build_dataloaders(
         train_spec={
             "name": config.data.train_dataset.name,
             "root": config.data.train_dataset.root,
-            "split": config.data.train_dataset.split,
+            "split": train_split,
         },
         val_spec={
             "name": config.data.val_dataset.name,
@@ -212,6 +216,8 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         num_workers=config.data.num_workers,
         image_size=config.data.image_size,
         transforms_recipe=config.data.transforms.recipe,
+        fraction=selection.fraction if selection is not None else 0.1,
+        seed=selection.seed if selection is not None else 42,
     )
     if loaders.transforms is not None:
         shutil.copy2(

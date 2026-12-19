@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import random
+from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 
 from PIL import Image
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, Subset
 from torchvision import datasets
 
 # Default roots relative to the repo (after ``make download_all_datasets``).
@@ -16,6 +20,10 @@ DEFAULT_DATASET_ROOTS: dict[str, str] = {
     "coco_sample": "datasets/coco-sample",
     "yolo": "datasets/coco-sample",
 }
+
+DEFAULT_SELECTION_FRACTION = 0.1
+DEFAULT_SELECTION_SEED = 42
+_SELECTION_SPLITS = frozenset({"train_fit", "holdout"})
 
 
 def resolve_dataset_root(name: str, root: str | None = None) -> Path:
@@ -77,7 +85,9 @@ class TinyImageNetVal(Dataset):
         train_dir = self.root / "train"
         if train_dir.exists():
             wnids = sorted(
-                p.name for p in train_dir.iterdir() if p.is_dir() and not p.name.startswith(".")
+                p.name
+                for p in train_dir.iterdir()
+                if p.is_dir() and not p.name.startswith(".")
             )
         else:
             wnids = sorted(
@@ -143,21 +153,164 @@ class TinyImageNetTrain(Dataset):
         return self.dataset[index]
 
 
+class ClassificationSubset(Subset):
+    """``Subset`` that keeps class metadata used by trainers and eval."""
+
+    def __init__(self, dataset: Dataset, indices: Sequence[int]):
+        """Wrap ``dataset`` and copy class labels onto the subset.
+
+        Args:
+            dataset: Full classification dataset.
+            indices: Sample indices to keep.
+        """
+        super().__init__(dataset, list(indices))
+        classes = getattr(dataset, "classes", None)
+        class_to_idx = getattr(dataset, "class_to_idx", None)
+        if classes is not None:
+            self.classes = list(classes)
+        if class_to_idx is not None:
+            self.class_to_idx = dict(class_to_idx)
+        labels = classification_labels(dataset)
+        self.targets = [labels[i] for i in self.indices]
+
+
+def classification_labels(dataset: Dataset) -> list[int]:
+    """Return integer class labels for every sample in ``dataset``.
+
+    Args:
+        dataset: CIFAR-100, Tiny ImageNet, ImageFolder, or a subset wrapper.
+
+    Returns:
+        Label for each index in ``range(len(dataset))``.
+
+    Raises:
+        ValueError: Labels cannot be read from the dataset.
+    """
+    targets = getattr(dataset, "targets", None)
+    if targets is not None:
+        return [int(label) for label in targets]
+    inner = getattr(dataset, "dataset", None)
+    if inner is not None:
+        return classification_labels(inner)
+    samples = getattr(dataset, "samples", None)
+    if samples is not None:
+        return [int(label) for _path, label in samples]
+    raise ValueError("Could not read classification labels from dataset")
+
+
+def classification_train_labels(name: str, root: str | None = None) -> list[int]:
+    """Load official train labels without applying transforms.
+
+    Args:
+        name: ``cifar100``, ``tiny_imagenet``, or ``image_folder``.
+        root: Optional dataset root override.
+
+    Returns:
+        Train-split labels in dataset index order.
+    """
+    dataset = build_dataset(name, "train", root=root, transform=None)
+    return classification_labels(dataset)
+
+
+def stratified_holdout_indices(
+    labels: Sequence[int],
+    *,
+    fraction: float = DEFAULT_SELECTION_FRACTION,
+    seed: int = DEFAULT_SELECTION_SEED,
+) -> tuple[list[int], list[int]]:
+    """Split sample indices into train-fit and holdout, stratified by class.
+
+    Each class is shuffled with ``random.Random`` seeded from ``seed`` and the
+    class id. Holdout size is ``round(n_class * fraction)``, at least 1 when
+    the class has more than one image, and at most ``n_class - 1``.
+
+    Args:
+        labels: Class id for every train index.
+        fraction: Holdout share in ``(0, 1)``.
+        seed: Split seed.
+
+    Returns:
+        ``(train_fit_indices, holdout_indices)``, each sorted ascending.
+
+    Raises:
+        ValueError: ``fraction`` is outside ``(0, 1)`` or ``labels`` is empty.
+    """
+    if not 0.0 < float(fraction) < 1.0:
+        raise ValueError("selection.fraction must be in (0, 1)")
+    if not labels:
+        raise ValueError("Cannot split an empty label list")
+
+    by_class: dict[int, list[int]] = defaultdict(list)
+    for index, label in enumerate(labels):
+        by_class[int(label)].append(index)
+
+    train_fit: list[int] = []
+    holdout: list[int] = []
+    for class_id in sorted(by_class):
+        indices = list(by_class[class_id])
+        rng = random.Random(f"{int(seed)}:{class_id}")
+        rng.shuffle(indices)
+        n_class = len(indices)
+        if n_class <= 1:
+            train_fit.extend(indices)
+            continue
+        n_holdout = int(round(n_class * float(fraction)))
+        n_holdout = min(max(n_holdout, 1), n_class - 1)
+        holdout.extend(indices[:n_holdout])
+        train_fit.extend(indices[n_holdout:])
+    return sorted(train_fit), sorted(holdout)
+
+
+def hash_holdout_indices(indices: Sequence[int]) -> str:
+    """Return a stable SHA-256 hex digest of holdout indices.
+
+    Args:
+        indices: Holdout sample indices into the official train split.
+
+    Returns:
+        64-character hex digest of the sorted index list.
+    """
+    payload = ",".join(str(int(index)) for index in sorted(indices))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _selection_subset(
+    dataset: Dataset,
+    split: str,
+    *,
+    fraction: float,
+    seed: int,
+) -> Dataset:
+    """Return the train-fit or holdout view of an official train dataset."""
+    labels = classification_labels(dataset)
+    train_fit, holdout = stratified_holdout_indices(
+        labels, fraction=fraction, seed=seed
+    )
+    indices = train_fit if split == "train_fit" else holdout
+    return ClassificationSubset(dataset, indices)
+
+
 def build_dataset(
     name: str,
     split: str,
     root: str | None = None,
     transform=None,
+    *,
+    fraction: float = DEFAULT_SELECTION_FRACTION,
+    seed: int = DEFAULT_SELECTION_SEED,
 ) -> Dataset:
     """Build a PyTorch dataset for a named challenge split.
 
     Args:
         name: ``cifar100``, ``tiny_imagenet``, or ``image_folder``.
-        split: Split name (``train`` / ``test`` for CIFAR; ``train`` / ``val``
-            for Tiny ImageNet; ignored for ``image_folder`` where ``root`` is
-            the folder itself).
+        split: Split name (``train`` / ``test`` / ``val`` for official sets;
+            ``train_fit`` / ``holdout`` carve a stratified subset from train).
+            ``image_folder`` uses the folder itself unless the split is
+            ``train_fit`` or ``holdout``.
         root: Optional dataset root override.
         transform: Optional torchvision transform.
+        fraction: Holdout fraction used by ``train_fit`` and ``holdout``.
+        seed: Split seed used by ``train_fit`` and ``holdout``.
 
     Returns:
         A ``torch.utils.data.Dataset``.
@@ -167,9 +320,22 @@ def build_dataset(
     dataset_root = resolve_dataset_root(name, root)
 
     if name == "cifar100":
-        if split not in {"train", "test", "val"}:
-            raise ValueError("cifar100 split must be train, test, or val")
+        allowed = {"train", "test", "val", "train_fit", "holdout"}
+        if split not in allowed:
+            raise ValueError(
+                "cifar100 split must be train, test, val, train_fit, or holdout"
+            )
         # CIFAR-100 has no official val split; treat val as the test set.
+        if split in _SELECTION_SPLITS:
+            train_ds = datasets.CIFAR100(
+                root=str(dataset_root),
+                train=True,
+                download=False,
+                transform=transform,
+            )
+            return _selection_subset(
+                train_ds, split, fraction=fraction, seed=seed
+            )
         train = split == "train"
         return datasets.CIFAR100(
             root=str(dataset_root),
@@ -181,13 +347,23 @@ def build_dataset(
     if name == "tiny_imagenet":
         if split == "train":
             return TinyImageNetTrain(dataset_root, transform=transform)
+        if split in _SELECTION_SPLITS:
+            train_ds = TinyImageNetTrain(dataset_root, transform=transform)
+            return _selection_subset(
+                train_ds, split, fraction=fraction, seed=seed
+            )
         if split in {"val", "test"}:
             return TinyImageNetVal(dataset_root, transform=transform)
-        raise ValueError("tiny_imagenet split must be train, val, or test")
+        raise ValueError(
+            "tiny_imagenet split must be train, val, test, train_fit, or holdout"
+        )
 
     if name == "image_folder":
         # ``root`` should point directly at a class-folder directory.
-        return datasets.ImageFolder(str(dataset_root), transform=transform)
+        folder = datasets.ImageFolder(str(dataset_root), transform=transform)
+        if split in _SELECTION_SPLITS:
+            return _selection_subset(folder, split, fraction=fraction, seed=seed)
+        return folder
 
     raise ValueError(
         f"Unsupported dataset '{name}'. "

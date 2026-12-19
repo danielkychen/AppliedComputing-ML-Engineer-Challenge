@@ -118,7 +118,7 @@ def _project_data(raw: Any, *, architecture: str) -> dict[str, Any]:
     version = transforms.get("version")
     if not name or not version:
         raise ValueError("resolved_config.data.transforms requires name and version")
-    return {
+    payload = {
         "train_dataset": _project_dataset(
             raw.get("train_dataset"), role="train_dataset"
         ),
@@ -127,6 +127,13 @@ def _project_data(raw: Any, *, architecture: str) -> dict[str, Any]:
         "num_workers": int(raw.get("num_workers", 4)),
         "transforms": {"name": str(name), "version": str(version)},
     }
+    selection = raw.get("selection")
+    if isinstance(selection, dict):
+        payload["selection"] = {
+            "fraction": float(selection.get("fraction", 0.1)),
+            "seed": int(selection.get("seed", 42)),
+        }
+    return payload
 
 
 def _project_train(raw: Any, *, architecture: str) -> dict[str, Any]:

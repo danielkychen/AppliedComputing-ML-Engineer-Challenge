@@ -95,4 +95,4 @@ def test_build_dataset_rejects_bad_splits(tmp_path: Path):
     with pytest.raises(ValueError, match="Unsupported dataset"):
         build_dataset("coco", "train", root=str(tmp_path))
     with pytest.raises(ValueError, match="cifar100 split"):
-        build_dataset("cifar100", "holdout", root=str(tmp_path))
+        build_dataset("cifar100", "nope", root=str(tmp_path))

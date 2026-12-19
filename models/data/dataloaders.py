@@ -9,7 +9,12 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader
 
-from models.data.datasets import build_dataset, infer_num_classes
+from models.data.datasets import (
+    DEFAULT_SELECTION_FRACTION,
+    DEFAULT_SELECTION_SEED,
+    build_dataset,
+    infer_num_classes,
+)
 from models.data.transforms import TransformPair, load_transform_recipe
 
 
@@ -31,6 +36,8 @@ def build_dataloaders(
     num_workers: int = 4,
     image_size: int = 224,
     transforms_recipe: str | Path | None = None,
+    fraction: float = DEFAULT_SELECTION_FRACTION,
+    seed: int = DEFAULT_SELECTION_SEED,
 ) -> DataLoaders:
     """Create train and val DataLoaders from config dataset specs.
 
@@ -38,7 +45,7 @@ def build_dataloaders(
 
         name: cifar100 | tiny_imagenet | image_folder
         root: optional path override
-        split: train | val | test
+        split: train | val | test | train_fit | holdout
 
     Transforms come from an Albumentations recipe YAML referenced by
     ``transforms_recipe`` (path or short name under ``configs/transforms/``).
@@ -50,6 +57,8 @@ def build_dataloaders(
         num_workers: DataLoader workers.
         image_size: Resize/crop size forwarded to the recipe as ``$IMAGE_SIZE``.
         transforms_recipe: Recipe name/path. Defaults to ``imagenet_classify``.
+        fraction: Holdout fraction for ``train_fit`` / ``holdout`` splits.
+        seed: Split seed for ``train_fit`` / ``holdout`` splits.
 
     Returns:
         ``DataLoaders`` with train/val loaders and class count.
@@ -65,12 +74,16 @@ def build_dataloaders(
         split=str(train_spec.get("split", "train")),
         root=train_spec.get("root"),
         transform=transform_pair.train,
+        fraction=fraction,
+        seed=seed,
     )
     val_ds = build_dataset(
         name=val_name,
         split=str(val_spec.get("split", "val")),
         root=val_spec.get("root"),
         transform=transform_pair.val,
+        fraction=fraction,
+        seed=seed,
     )
 
     num_classes = infer_num_classes(train_ds)

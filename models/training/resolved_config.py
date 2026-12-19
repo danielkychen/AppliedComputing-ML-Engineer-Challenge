@@ -6,6 +6,11 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from models.data.datasets import (
+    classification_train_labels,
+    hash_holdout_indices,
+    stratified_holdout_indices,
+)
 from models.data.transforms import resolve_recipe_version
 from models.training.config import ClassifyTrainConfig, DetectTrainConfig, TrainConfig
 
@@ -21,6 +26,32 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
     return value
+
+
+def _selection_lineage(config: ClassifyTrainConfig) -> dict[str, Any]:
+    """Hash the holdout index list for a classification selection split.
+
+    Args:
+        config: Loaded classifier config with ``data.selection`` set.
+
+    Returns:
+        Mapping with fraction, seed, holdout hash, and split sizes.
+    """
+    selection = config.data.selection
+    train = config.data.train_dataset
+    if selection is None or train is None:
+        raise ValueError("selection lineage requires data.selection and train_dataset")
+    labels = classification_train_labels(train.name or "", train.root)
+    train_fit, holdout = stratified_holdout_indices(
+        labels, fraction=selection.fraction, seed=selection.seed
+    )
+    return {
+        "fraction": selection.fraction,
+        "seed": selection.seed,
+        "holdout_indices_hash": hash_holdout_indices(holdout),
+        "holdout_size": len(holdout),
+        "train_fit_size": len(train_fit),
+    }
 
 
 def dump_resolved_train_config(config: TrainConfig) -> dict[str, Any]:
@@ -51,6 +82,8 @@ def dump_resolved_train_config(config: TrainConfig) -> dict[str, Any]:
                 "version": config.data.transforms.version,
                 "recipe_path": recipe_path,
             }
+            if config.data.selection is not None:
+                payload["data"]["selection"] = _selection_lineage(config)
     elif isinstance(config, DetectTrainConfig):
         payload.setdefault("data", {})
         if isinstance(payload["data"], dict):

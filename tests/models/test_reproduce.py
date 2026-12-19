@@ -23,6 +23,7 @@ from models.reproduce import (
     reproduce_training_run,
 )
 from models.training.git_state import GitState
+from models.data.datasets import hash_holdout_indices, stratified_holdout_indices
 from models.training.reproduce_config import train_yaml_from_resolved
 from tests.models.conftest import (
     SMOKE_RECIPE_NAME,
@@ -247,6 +248,33 @@ def test_train_yaml_from_resolved_keeps_optional_classifier_knobs() -> None:
     }
     assert payload["data"]["val_dataset"]["split"] == "val"
     assert "t_max" not in payload["train"]["scheduler"]
+
+
+def test_train_yaml_from_resolved_keeps_selection_and_restores_indices() -> None:
+    labels = [0] * 10 + [1] * 10
+    _fit, holdout = stratified_holdout_indices(labels, fraction=0.2, seed=7)
+    resolved = _classifier_resolved()
+    resolved["data"]["train_dataset"]["split"] = "train_fit"
+    resolved["data"]["val_dataset"]["split"] = "holdout"
+    resolved["data"]["selection"] = {
+        "fraction": 0.2,
+        "seed": 7,
+        "holdout_indices_hash": hash_holdout_indices(holdout),
+        "holdout_size": len(holdout),
+        "train_fit_size": 16,
+    }
+    payload = train_yaml_from_resolved(resolved, output_dir="/tmp/repro")
+    assert payload["data"]["selection"] == {"fraction": 0.2, "seed": 7}
+    assert "holdout_indices_hash" not in payload["data"]["selection"]
+    _fit2, holdout2 = stratified_holdout_indices(
+        labels,
+        fraction=payload["data"]["selection"]["fraction"],
+        seed=payload["data"]["selection"]["seed"],
+    )
+    assert holdout2 == holdout
+    assert hash_holdout_indices(holdout2) == resolved["data"]["selection"][
+        "holdout_indices_hash"
+    ]
 
 
 def test_train_yaml_from_resolved_projects_yolo() -> None:
