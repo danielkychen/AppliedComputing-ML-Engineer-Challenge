@@ -185,10 +185,41 @@ def spec_for(model: str, *, smoke: bool = False) -> ModelSpec:
     )
 
 
-def generated_dir(model: str, *, root: Path | None = None) -> Path:
-    """Directory for generated challenger configs and checkpoints."""
+def spec_uses_smoke_configs(spec: ModelSpec) -> bool:
+    """Return True when ``spec`` points at ``*_smoke.yml`` job configs."""
+    return Path(spec.train_config).name.endswith("_smoke.yml")
+
+
+def generated_dir(
+    model: str,
+    *,
+    root: Path | None = None,
+    smoke: bool = False,
+) -> Path:
+    """Directory for generated challenger configs and checkpoints.
+
+    Smoke and production runs keep separate trees so a cheap demo cannot
+    overwrite a full Part 1 challenger checkpoint or YAML.
+
+    Args:
+        model: One of ``SUPPORTED_MODELS``.
+        root: Repo root.
+        smoke: When True, use the ``<model>_smoke`` artifact directory.
+
+    Returns:
+        ``models/artifacts/part1/<model>`` or ``…/<model>_smoke``.
+    """
     base = root if root is not None else repo_root()
-    return base / "models" / "artifacts" / "part1" / model
+    dirname = f"{model}_smoke" if smoke else model
+    return base / "models" / "artifacts" / "part1" / dirname
+
+
+def part1_report_make_command(model: str, *, smoke: bool = False) -> str:
+    """Return the ``make part1-report`` command that matches ``smoke``."""
+    command = f"make part1-report MODEL={model}"
+    if smoke:
+        return f"{command} SMOKE=1"
+    return command
 
 
 def required_config_paths(spec: ModelSpec, *, root: Path | None = None) -> list[Path]:
@@ -267,7 +298,7 @@ def build_command_chain(
         Ordered pipeline steps, including catalog setup.
     """
     base = root if root is not None else repo_root()
-    gen = generated_dir(spec.model, root=base)
+    gen = generated_dir(spec.model, root=base, smoke=spec_uses_smoke_configs(spec))
     train_cfg = challenger_train_config or str(gen / "configs" / "challenger_train.yml")
     opt_cfg = challenger_optimize_config or str(
         gen / "configs" / "challenger_optimize.yml"
@@ -397,7 +428,10 @@ def write_challenger_train_config(
     if not isinstance(payload, dict):
         raise ValueError(f"Train config root must be a mapping: {source}")
     experiment = dict(payload.get("experiment") or {})
-    experiment["output_dir"] = str(generated_dir(spec.model, root=base) / "challenger")
+    experiment["output_dir"] = str(
+        generated_dir(spec.model, root=base, smoke=spec_uses_smoke_configs(spec))
+        / "challenger"
+    )
     if spec.classify:
         model = dict(payload.get("model") or {})
         freeze = dict(model.get("freeze") or {})
@@ -437,7 +471,10 @@ def write_challenger_optimize_config(
     if not isinstance(payload, dict):
         raise ValueError(f"Optimize config root must be a mapping: {source}")
     experiment = dict(payload.get("experiment") or {})
-    experiment["output_dir"] = str(generated_dir(spec.model, root=base) / "challenger")
+    experiment["output_dir"] = str(
+        generated_dir(spec.model, root=base, smoke=spec_uses_smoke_configs(spec))
+        / "challenger"
+    )
     payload["experiment"] = experiment
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(yaml.safe_dump(payload, sort_keys=False))
@@ -672,6 +709,8 @@ def run_pipeline(
     Returns:
         Process exit code. ``0`` when the chain completes. Summaries stay
         under ``models/artifacts/``; ``make part1-report`` copies them.
+        Pass ``SMOKE=1`` after a smoke run so the copy reads the smoke
+        output directories.
     """
     spec = spec_for(model, smoke=smoke)
     base = root if root is not None else repo_root()
@@ -691,7 +730,7 @@ def run_pipeline(
         )
         return 1
 
-    gen_cfg = generated_dir(spec.model, root=base) / "configs"
+    gen_cfg = generated_dir(spec.model, root=base, smoke=smoke) / "configs"
     challenger_train = write_challenger_train_config(
         spec, gen_cfg / "challenger_train.yml", root=base
     )
@@ -771,7 +810,7 @@ def run_pipeline(
 
     print(
         f"Part 1 jobs finished for {model}. "
-        f"Copy summaries with `make part1-report MODEL={model}`."
+        f"Copy summaries with `{part1_report_make_command(model, smoke=smoke)}`."
     )
     return 0
 

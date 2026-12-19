@@ -80,7 +80,7 @@ part1: ## End-to-end Part 1 pipeline (MODEL=efficientnet_b0_tiny_imagenet|resnet
 	@if [ -z "$(MODEL)" ]; then echo "Usage: make part1 MODEL=efficientnet_b0_tiny_imagenet"; exit 1; fi
 	uv run python -m models.part1 --model $(MODEL) $(if $(filter 1 true yes TRUE YES,$(DRY_RUN)),--dry-run,) $(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,) $(if $(filter 1 true yes TRUE YES,$(SMOKE)),--smoke,)
 
-part1-report: ## Copy Part 1 validate/A-B/drift/regression summaries into reports/part1/$(MODEL)/
+part1-report: ## Copy Part 1 validate/A-B/drift/regression summaries into reports/part1/$(MODEL)/ (SMOKE=1 reads *_smoke.yml output dirs)
 	@if [ -z "$(MODEL)" ]; then echo "Usage: make part1-report MODEL=efficientnet_b0_tiny_imagenet"; exit 1; fi
 	uv run python -m models.part1 --model $(MODEL) --report $(if $(filter 1 true yes TRUE YES,$(SMOKE)),--smoke,)
 
