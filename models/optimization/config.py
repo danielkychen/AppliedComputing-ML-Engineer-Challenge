@@ -42,6 +42,7 @@ _TOP_LEVEL_KEYS = frozenset(
         "model",
         "export",
         "calibration",
+        "quantization",
         "benchmark",
         "tensorrt",
         "mlflow",
@@ -54,11 +55,32 @@ _CLASSIFY_CALIB_KEYS = frozenset(
 )
 _DETECT_CALIB_KEYS = frozenset({"dataset", "max_batches"})
 _BENCHMARK_KEYS = frozenset({"warmup", "runs", "intra_op_threads"})
+_QUANTIZATION_KEYS = frozenset(
+    {
+        "format",
+        "activation_type",
+        "weight_type",
+        "per_channel",
+        "reduce_range",
+        "calibrate_method",
+        "nodes_to_exclude",
+        "op_types_to_quantize",
+    }
+)
+_QUANT_FORMATS = frozenset({"qdq", "qoperator"})
+_QUANT_TYPES = frozenset({"quint8", "qint8"})
+_CALIBRATE_METHODS = frozenset({"minmax", "entropy", "percentile"})
 _TENSORRT_KEYS = frozenset({"workspace_gb"})
 _MLFLOW_KEYS = frozenset({"enabled"})
 _DEFAULT_BENCHMARK_WARMUP = 10
 _DEFAULT_BENCHMARK_RUNS = 100
 _DEFAULT_INTRA_OP_THREADS = 0
+_DEFAULT_QUANT_FORMAT = "qdq"
+_DEFAULT_ACTIVATION_TYPE = "qint8"
+_DEFAULT_WEIGHT_TYPE = "qint8"
+_DEFAULT_PER_CHANNEL = False
+_DEFAULT_REDUCE_RANGE = False
+_DEFAULT_CALIBRATE_METHOD = "minmax"
 
 
 @dataclass
@@ -135,6 +157,79 @@ class BenchmarkConfig:
 
 
 @dataclass
+class QuantizationConfig:
+    """ORT static INT8 quantization knobs.
+
+    Defaults match the classifier settings that were previously hard-coded
+    in ``ort_quantize.quantize_onnx_static``: QDQ, signed INT8 activations
+    and weights, MinMax calibration, per-tensor weights, and no range
+    reduction.
+    """
+
+    format: str = _DEFAULT_QUANT_FORMAT
+    activation_type: str = _DEFAULT_ACTIVATION_TYPE
+    weight_type: str = _DEFAULT_WEIGHT_TYPE
+    per_channel: bool = _DEFAULT_PER_CHANNEL
+    reduce_range: bool = _DEFAULT_REDUCE_RANGE
+    calibrate_method: str = _DEFAULT_CALIBRATE_METHOD
+    nodes_to_exclude: list[str] | None = None
+    op_types_to_quantize: list[str] | None = None
+
+    def to_manifest(self) -> dict[str, Any]:
+        """Return a JSON-serializable copy of the resolved settings.
+
+        Returns:
+            Mapping with every ``quantization:`` key, using ``None`` for
+            omitted node / op-type lists.
+        """
+        return {
+            "format": self.format,
+            "activation_type": self.activation_type,
+            "weight_type": self.weight_type,
+            "per_channel": self.per_channel,
+            "reduce_range": self.reduce_range,
+            "calibrate_method": self.calibrate_method,
+            "nodes_to_exclude": (
+                list(self.nodes_to_exclude)
+                if self.nodes_to_exclude is not None
+                else None
+            ),
+            "op_types_to_quantize": (
+                list(self.op_types_to_quantize)
+                if self.op_types_to_quantize is not None
+                else None
+            ),
+        }
+
+
+def quantization_mlflow_params(settings: QuantizationConfig) -> dict[str, str]:
+    """Flatten resolved quantization settings into MLflow params.
+
+    Args:
+        settings: Parsed ``quantization:`` block.
+
+    Returns:
+        ``quant_*`` string params suitable for ``log_optimize_run``.
+    """
+
+    def _list_txt(values: list[str] | None) -> str:
+        if not values:
+            return ""
+        return ",".join(values)
+
+    return {
+        "quant_format": settings.format,
+        "quant_activation_type": settings.activation_type,
+        "quant_weight_type": settings.weight_type,
+        "quant_per_channel": str(settings.per_channel).lower(),
+        "quant_reduce_range": str(settings.reduce_range).lower(),
+        "quant_calibrate_method": settings.calibrate_method,
+        "quant_nodes_to_exclude": _list_txt(settings.nodes_to_exclude),
+        "quant_op_types_to_quantize": _list_txt(settings.op_types_to_quantize),
+    }
+
+
+@dataclass
 class TensorRTConfig:
     """TensorRT builder knobs (used when engines are requested)."""
 
@@ -149,6 +244,7 @@ class ClassifyOptimizeConfig:
     model: OptimizeModelConfig
     export: ExportConfig
     calibration: ClassifyCalibrationConfig
+    quantization: QuantizationConfig = field(default_factory=QuantizationConfig)
     benchmark: BenchmarkConfig = field(default_factory=BenchmarkConfig)
     tensorrt: TensorRTConfig = field(default_factory=TensorRTConfig)
     source_path: Path | None = None
@@ -162,6 +258,7 @@ class DetectOptimizeConfig:
     model: OptimizeModelConfig
     export: ExportConfig
     calibration: DetectCalibrationConfig
+    quantization: QuantizationConfig = field(default_factory=QuantizationConfig)
     benchmark: BenchmarkConfig = field(default_factory=BenchmarkConfig)
     tensorrt: TensorRTConfig = field(default_factory=TensorRTConfig)
     source_path: Path | None = None
@@ -230,6 +327,85 @@ def _parse_benchmark(bench_raw: dict[str, Any]) -> BenchmarkConfig:
         warmup=warmup,
         runs=runs,
         intra_op_threads=intra_op_threads,
+    )
+
+
+def _parse_choice(
+    value: Any, *, field: str, allowed: frozenset[str], default: str
+) -> str:
+    if value is None:
+        return default
+    choice = str(value).strip().lower()
+    if choice not in allowed:
+        raise ValueError(f"{field} must be one of {sorted(allowed)}, got {value!r}")
+    return choice
+
+
+def _parse_bool(value: Any, *, field: str, default: bool) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{field} must be a boolean")
+    return value
+
+
+def _parse_optional_name_list(value: Any, *, field: str) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a list of strings or null")
+    names: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field} entries must be non-empty strings")
+        names.append(item)
+    return names
+
+
+def _parse_quantization(quant_raw: dict[str, Any]) -> QuantizationConfig:
+    return QuantizationConfig(
+        format=_parse_choice(
+            quant_raw.get("format"),
+            field="quantization.format",
+            allowed=_QUANT_FORMATS,
+            default=_DEFAULT_QUANT_FORMAT,
+        ),
+        activation_type=_parse_choice(
+            quant_raw.get("activation_type"),
+            field="quantization.activation_type",
+            allowed=_QUANT_TYPES,
+            default=_DEFAULT_ACTIVATION_TYPE,
+        ),
+        weight_type=_parse_choice(
+            quant_raw.get("weight_type"),
+            field="quantization.weight_type",
+            allowed=_QUANT_TYPES,
+            default=_DEFAULT_WEIGHT_TYPE,
+        ),
+        per_channel=_parse_bool(
+            quant_raw.get("per_channel"),
+            field="quantization.per_channel",
+            default=_DEFAULT_PER_CHANNEL,
+        ),
+        reduce_range=_parse_bool(
+            quant_raw.get("reduce_range"),
+            field="quantization.reduce_range",
+            default=_DEFAULT_REDUCE_RANGE,
+        ),
+        calibrate_method=_parse_choice(
+            quant_raw.get("calibrate_method"),
+            field="quantization.calibrate_method",
+            allowed=_CALIBRATE_METHODS,
+            default=_DEFAULT_CALIBRATE_METHOD,
+        ),
+        nodes_to_exclude=_parse_optional_name_list(
+            quant_raw.get("nodes_to_exclude"),
+            field="quantization.nodes_to_exclude",
+        ),
+        op_types_to_quantize=_parse_optional_name_list(
+            quant_raw.get("op_types_to_quantize"),
+            field="quantization.op_types_to_quantize",
+        ),
     )
 
 
@@ -319,6 +495,9 @@ def _reject_optimize_keys(raw: dict[str, Any], *, detect: bool) -> None:
     bench = optional_mapping(raw, "benchmark", path="config")
     if bench is not None:
         reject_unknown_keys(bench, _BENCHMARK_KEYS, path="benchmark")
+    quant = optional_mapping(raw, "quantization", path="config")
+    if quant is not None:
+        reject_unknown_keys(quant, _QUANTIZATION_KEYS, path="quantization")
     trt = optional_mapping(raw, "tensorrt", path="config")
     if trt is not None:
         reject_unknown_keys(trt, _TENSORRT_KEYS, path="tensorrt")
@@ -415,6 +594,9 @@ def load_optimize_config(
     bench_raw = raw.get("benchmark") or {}
     if not isinstance(bench_raw, dict):
         raise ValueError("benchmark must be a mapping")
+    quant_raw = raw.get("quantization") or {}
+    if not isinstance(quant_raw, dict):
+        raise ValueError("quantization must be a mapping")
     trt_raw = raw.get("tensorrt") or {}
     if not isinstance(trt_raw, dict):
         raise ValueError("tensorrt must be a mapping")
@@ -452,6 +634,7 @@ def load_optimize_config(
     experiment = _parse_experiment(exp_raw, config_path)
     weights_path = _parse_weights(model_raw)
     mlflow_fields = _parse_mlflow_model_fields(model_raw)
+    quantization = _parse_quantization(quant_raw)
     benchmark = _parse_benchmark(bench_raw)
     tensorrt = _parse_tensorrt(trt_raw)
 
@@ -473,6 +656,7 @@ def load_optimize_config(
             ),
             export=export,
             calibration=_parse_classify_calibration(calib_raw, export.formats),
+            quantization=quantization,
             benchmark=benchmark,
             tensorrt=tensorrt,
             source_path=config_path,
@@ -493,6 +677,7 @@ def load_optimize_config(
         ),
         export=export,
         calibration=_parse_detect_calibration(calib_raw, export.formats),
+        quantization=quantization,
         benchmark=benchmark,
         tensorrt=tensorrt,
         source_path=config_path,

@@ -90,6 +90,122 @@ def test_load_optimize_config_rejects_unknown_benchmark_keys(tmp_path: Path):
         load_optimize_config(path)
 
 
+def test_load_optimize_config_quantization_defaults(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+    }
+    loaded = load_optimize_config(_write_optimize_yaml(tmp_path / "opt.yml", cfg))
+    quant = loaded.quantization
+    assert quant.format == "qdq"
+    assert quant.activation_type == "qint8"
+    assert quant.weight_type == "qint8"
+    assert quant.per_channel is False
+    assert quant.reduce_range is False
+    assert quant.calibrate_method == "minmax"
+    assert quant.nodes_to_exclude is None
+    assert quant.op_types_to_quantize is None
+
+
+def test_load_optimize_config_parses_quantization_block(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+        "quantization": {
+            "format": "qoperator",
+            "activation_type": "quint8",
+            "weight_type": "qint8",
+            "per_channel": True,
+            "reduce_range": True,
+            "calibrate_method": "entropy",
+            "nodes_to_exclude": ["Concat_0"],
+            "op_types_to_quantize": ["Conv", "MatMul"],
+        },
+    }
+    loaded = load_optimize_config(_write_optimize_yaml(tmp_path / "opt.yml", cfg))
+    quant = loaded.quantization
+    assert quant.format == "qoperator"
+    assert quant.activation_type == "quint8"
+    assert quant.weight_type == "qint8"
+    assert quant.per_channel is True
+    assert quant.reduce_range is True
+    assert quant.calibrate_method == "entropy"
+    assert quant.nodes_to_exclude == ["Concat_0"]
+    assert quant.op_types_to_quantize == ["Conv", "MatMul"]
+
+
+def test_load_optimize_config_rejects_unknown_quantization_keys(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+        "quantization": {"format": "qdq", "mystery": True},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="Unknown config key"):
+        load_optimize_config(path)
+
+
+def test_load_optimize_config_rejects_invalid_quantization_values(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    base = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx"]},
+    }
+
+    def dump(quant: dict) -> Path:
+        return _write_optimize_yaml(
+            tmp_path / "opt.yml", {**base, "quantization": quant}
+        )
+
+    with pytest.raises(ValueError, match="quantization.format"):
+        load_optimize_config(dump({"format": "fp16"}))
+    with pytest.raises(ValueError, match="quantization.activation_type"):
+        load_optimize_config(dump({"activation_type": "int4"}))
+    with pytest.raises(ValueError, match="quantization.calibrate_method"):
+        load_optimize_config(dump({"calibrate_method": "mse"}))
+    with pytest.raises(ValueError, match="quantization.per_channel"):
+        load_optimize_config(dump({"per_channel": "yes"}))
+    with pytest.raises(ValueError, match="quantization.nodes_to_exclude"):
+        load_optimize_config(dump({"nodes_to_exclude": "Conv_0"}))
+    with pytest.raises(ValueError, match="quantization must be a mapping"):
+        load_optimize_config(
+            _write_optimize_yaml(
+                tmp_path / "opt.yml", {**base, "quantization": ["qdq"]}
+            )
+        )
+
+
 def test_load_optimize_config_classifier_onnx_only(tmp_path: Path):
     weights = tmp_path / "best.pt"
     weights.write_bytes(b"fake")

@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader
 
 from models.data.datasets import build_dataset
 from models.data.transforms import load_transform_recipe
-from models.optimization.config import ClassifyOptimizeConfig
+from models.optimization.config import ClassifyOptimizeConfig, QuantizationConfig
 
 
 class OrtCalibrationReader:
@@ -82,8 +82,21 @@ def quantize_onnx_static(
     loader: DataLoader,
     *,
     max_batches: int,
+    quantization: QuantizationConfig | None = None,
 ) -> Path:
-    """Static INT8 quantization with ONNX Runtime."""
+    """Static INT8 quantization with ONNX Runtime.
+
+    Args:
+        fp32_onnx: Source FP32 ONNX graph.
+        int8_onnx: Destination INT8 ONNX path.
+        loader: Calibration DataLoader whose batches match the graph.
+        max_batches: Maximum calibration batches to consume.
+        quantization: Resolved ORT settings. ``None`` uses the historical
+            defaults (QDQ, QInt8, MinMax, per-tensor).
+
+    Returns:
+        ``int8_onnx`` after quantization.
+    """
     from onnxruntime.quantization import (
         CalibrationMethod,
         QuantFormat,
@@ -92,6 +105,21 @@ def quantize_onnx_static(
     )
     from onnxruntime.quantization.calibrate import CalibrationDataReader
     from onnxruntime.quantization.shape_inference import quant_pre_process
+
+    settings = quantization or QuantizationConfig()
+    quant_format = {
+        "qdq": QuantFormat.QDQ,
+        "qoperator": QuantFormat.QOperator,
+    }[settings.format]
+    quant_type = {
+        "quint8": QuantType.QUInt8,
+        "qint8": QuantType.QInt8,
+    }
+    calibrate_method = {
+        "minmax": CalibrationMethod.MinMax,
+        "entropy": CalibrationMethod.Entropy,
+        "percentile": CalibrationMethod.Percentile,
+    }[settings.calibrate_method]
 
     class Reader(CalibrationDataReader):
         """Adapter around ``OrtCalibrationReader``."""
@@ -117,10 +145,14 @@ def quantize_onnx_static(
             model_input=str(preprocessed),
             model_output=str(int8_onnx),
             calibration_data_reader=Reader(),
-            quant_format=QuantFormat.QDQ,
-            activation_type=QuantType.QInt8,
-            weight_type=QuantType.QInt8,
-            calibrate_method=CalibrationMethod.MinMax,
+            quant_format=quant_format,
+            activation_type=quant_type[settings.activation_type],
+            weight_type=quant_type[settings.weight_type],
+            per_channel=settings.per_channel,
+            reduce_range=settings.reduce_range,
+            calibrate_method=calibrate_method,
+            nodes_to_exclude=settings.nodes_to_exclude,
+            op_types_to_quantize=settings.op_types_to_quantize,
         )
     finally:
         if preprocessed.exists() and preprocessed != fp32_onnx:

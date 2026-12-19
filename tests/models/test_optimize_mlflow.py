@@ -46,7 +46,11 @@ def registered_eff_checkpoint(tmp_path: Path, mlflow_env: Path) -> tuple[str, Pa
 
 def test_parse_models_uri():
     assert parse_models_uri("models:/demo/3") == ("demo", "3", None)
-    assert parse_models_uri("models:/demo/production_ready") == ("demo", None, "production_ready")
+    assert parse_models_uri("models:/demo/production_ready") == (
+        "demo",
+        None,
+        "production_ready",
+    )
     with pytest.raises(ValueError, match="Unsupported model URI"):
         parse_models_uri("runs:/abc/checkpoints")
 
@@ -183,6 +187,10 @@ def test_optimize_from_mlflow_uri(
     assert run.data.tags.get("source_run_id")
     assert run.data.params.get("env_cpu_model")
     assert run.data.params.get("env_vnni") in {"true", "false"}
+    assert run.data.params.get("quant_format") == "qdq"
+    assert run.data.params.get("quant_activation_type") == "qint8"
+    assert run.data.params.get("quant_calibrate_method") == "minmax"
+    assert run.data.params.get("quant_per_channel") == "false"
     assert "model_onnx__cpu_p50" in run.data.metrics
     assert "model_onnx__cpu_throughput_ips" in run.data.metrics
 
