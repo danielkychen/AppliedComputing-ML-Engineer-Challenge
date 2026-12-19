@@ -63,6 +63,8 @@ class TrainRunSpec:
     config_path: str | Path | None = None
     # Extra files to log: (local_path, artifact_subdirectory or None)
     artifacts: Sequence[tuple[str | Path, str | None]] = ()
+    # Per-step LR samples: mappings with integer ``step`` and float ``lr``.
+    lr_history: Sequence[Mapping[str, float | int]] = ()
 
 
 def _copy_checkpoint_for_logging(checkpoint_path: Path) -> tuple[Path, Path]:
@@ -130,6 +132,11 @@ def log_and_register_train(
             run_id = run.info.run_id
             if spec.metrics:
                 log_metrics(spec.metrics)
+            for sample in spec.lr_history:
+                log_metrics(
+                    {"learning_rate": float(sample["lr"])},
+                    step=int(sample["step"]),
+                )
 
             for path, artifact_subdir in spec.artifacts:
                 local = Path(path)

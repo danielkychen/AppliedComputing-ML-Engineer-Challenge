@@ -88,8 +88,74 @@ def build_optimizer(model: nn.Module, config: ClassifyTrainConfig):
     raise ValueError(f"Unsupported optimizer: {opt.name}")
 
 
-def build_scheduler(optimizer, config: ClassifyTrainConfig):
-    """Create LR scheduler or ``None`` from config."""
+def uses_step_interval(config: ClassifyTrainConfig) -> bool:
+    """Return whether the scheduler advances after every optimizer step.
+
+    Args:
+        config: Parsed classification training config.
+
+    Returns:
+        ``True`` for per-step cosine or step schedules. Plateau and ``none``
+        stay epoch-level (or unused).
+    """
+    sched = config.train.scheduler
+    if sched.name in {"none", "null", "", "plateau"}:
+        return False
+    return sched.interval == "step"
+
+
+def resolve_warmup_iters(config: ClassifyTrainConfig, *, steps_per_epoch: int) -> int:
+    """Convert warmup config into scheduler iterations.
+
+    Per-step schedules convert fractional ``warmup_epochs`` with
+    ``len(train_loader)``. Epoch schedules keep warmup in whole epochs.
+
+    Args:
+        config: Parsed classification training config.
+        steps_per_epoch: Number of optimizer steps in one epoch.
+
+    Returns:
+        Warmup length in the scheduler's interval units.
+
+    Raises:
+        ValueError: If the resolved warmup consumes the whole run.
+    """
+    sched = config.train.scheduler
+    if uses_step_interval(config):
+        if steps_per_epoch <= 0:
+            raise ValueError("per-step scheduler requires steps_per_epoch > 0")
+        if sched.warmup_steps is not None:
+            warmup = sched.warmup_steps
+        else:
+            warmup = int(round(float(sched.warmup_epochs) * steps_per_epoch))
+        total = steps_per_epoch * config.train.epochs
+        if sched.name == "cosine" and warmup >= total:
+            raise ValueError(
+                "scheduler warmup must be shorter than the total training steps"
+            )
+        return warmup
+    if sched.warmup_steps is not None:
+        raise ValueError("scheduler.warmup_steps requires scheduler.interval: step")
+    warmup = int(sched.warmup_epochs)
+    if sched.name == "cosine" and warmup >= config.train.epochs:
+        raise ValueError("scheduler.warmup_epochs must be < train.epochs")
+    return warmup
+
+
+def build_scheduler(
+    optimizer, config: ClassifyTrainConfig, *, steps_per_epoch: int | None = None
+):
+    """Create LR scheduler or ``None`` from config.
+
+    Args:
+        optimizer: Optimizer whose learning rate is scheduled.
+        config: Parsed classification training config.
+        steps_per_epoch: Required for per-step cosine so ``T_max`` and warmup
+            can be counted in optimizer steps.
+
+    Returns:
+        A PyTorch scheduler, or ``None`` when scheduling is disabled.
+    """
     sched = config.train.scheduler
     if sched.name in {"none", "null", ""}:
         return None
@@ -107,22 +173,33 @@ def build_scheduler(optimizer, config: ClassifyTrainConfig):
         )
 
     if sched.name == "cosine":
-        cosine_epochs = max(config.train.epochs - sched.warmup_epochs, 1)
-        cosine = CosineAnnealingLR(
-            optimizer, T_max=cosine_epochs, eta_min=sched.eta_min
-        )
-        if sched.warmup_epochs <= 0:
+        step_interval = uses_step_interval(config)
+        if step_interval:
+            if steps_per_epoch is None or steps_per_epoch <= 0:
+                raise ValueError(
+                    "per-step cosine schedule requires steps_per_epoch > 0"
+                )
+            total_iters = steps_per_epoch * config.train.epochs
+            warmup_iters = resolve_warmup_iters(config, steps_per_epoch=steps_per_epoch)
+        else:
+            total_iters = config.train.epochs
+            warmup_iters = resolve_warmup_iters(
+                config, steps_per_epoch=steps_per_epoch or 1
+            )
+        cosine_iters = max(total_iters - warmup_iters, 1)
+        cosine = CosineAnnealingLR(optimizer, T_max=cosine_iters, eta_min=sched.eta_min)
+        if warmup_iters <= 0:
             return cosine
         warmup = LinearLR(
             optimizer,
             start_factor=1e-3,
             end_factor=1.0,
-            total_iters=sched.warmup_epochs,
+            total_iters=warmup_iters,
         )
         return SequentialLR(
             optimizer,
             schedulers=[warmup, cosine],
-            milestones=[sched.warmup_epochs],
+            milestones=[warmup_iters],
         )
 
     raise ValueError(f"Unsupported scheduler: {sched.name}")
@@ -132,6 +209,27 @@ def _amp_dtype(dtype_name: str) -> torch.dtype:
     if dtype_name == "bfloat16":
         return torch.bfloat16
     return torch.float16
+
+
+def _current_lr(optimizer) -> float:
+    """Return the first param-group learning rate."""
+    return float(optimizer.param_groups[0]["lr"])
+
+
+def _maybe_record_lr(
+    history: list[dict[str, float | int]],
+    *,
+    step: int,
+    lr: float,
+    log_every_n_steps: int,
+    total_steps: int,
+) -> None:
+    """Append an LR sample on the logging cadence and on the last step."""
+    if step == 0 or step % log_every_n_steps == 0 or step == total_steps:
+        if history and history[-1]["step"] == step:
+            history[-1]["lr"] = lr
+            return
+        history.append({"step": step, "lr": lr})
 
 
 def step_scheduler(
@@ -238,7 +336,10 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
     model = build_classifier(config, num_classes=num_classes, device=device)
     criterion = nn.CrossEntropyLoss()
     optimizer = build_optimizer(model, config)
-    scheduler = build_scheduler(optimizer, config)
+    steps_per_epoch = len(loaders.train)
+    scheduler = build_scheduler(optimizer, config, steps_per_epoch=steps_per_epoch)
+    step_interval = uses_step_interval(config)
+    total_steps = steps_per_epoch * config.train.epochs
 
     mp = config.train.mixed_precision
     use_amp = bool(mp.enabled and device.type == "cuda")
@@ -260,9 +361,20 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         f"Device: {device} | classes: {num_classes} | "
         f"amp={use_amp} dtype={mp.dtype} | "
         f"grad_clip={clip_cfg.enabled} max_norm={clip_cfg.max_norm} | "
-        f"scheduler={config.train.scheduler.name}"
+        f"scheduler={config.train.scheduler.name} "
+        f"interval={config.train.scheduler.interval}"
     )
     print(f"Train batches: {len(loaders.train)} | Val batches: {len(loaders.val)}")
+
+    lr_history: list[dict[str, float | int]] = []
+    global_step = 0
+    _maybe_record_lr(
+        lr_history,
+        step=0,
+        lr=_current_lr(optimizer),
+        log_every_n_steps=config.logging.log_every_n_steps,
+        total_steps=total_steps,
+    )
 
     for epoch in range(1, config.train.epochs + 1):
         model.train()
@@ -297,6 +409,18 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
                     )
                 optimizer.step()
 
+            global_step += 1
+            if step_interval and scheduler is not None:
+                scheduler.step()
+            lr = _current_lr(optimizer)
+            _maybe_record_lr(
+                lr_history,
+                step=global_step,
+                lr=lr,
+                log_every_n_steps=config.logging.log_every_n_steps,
+                total_steps=total_steps,
+            )
+
             bs = images.size(0)
             running_loss += loss.item() * bs
             running_acc += _accuracy(logits.detach(), targets) * bs
@@ -306,20 +430,29 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
                 pbar.set_postfix(
                     loss=running_loss / seen,
                     acc=running_acc / seen,
+                    lr=lr,
                 )
 
         train_loss = running_loss / max(seen, 1)
         train_acc = running_acc / max(seen, 1)
         val_metrics = evaluate(model, loaders.val, device, criterion)
-        step_scheduler(
-            scheduler,
-            {
-                "train_loss": train_loss,
-                "train_accuracy": train_acc,
-                **val_metrics,
-            },
-            config,
-        )
+        if not step_interval:
+            step_scheduler(
+                scheduler,
+                {
+                    "train_loss": train_loss,
+                    "train_accuracy": train_acc,
+                    **val_metrics,
+                },
+                config,
+            )
+            _maybe_record_lr(
+                lr_history,
+                step=global_step,
+                lr=_current_lr(optimizer),
+                log_every_n_steps=config.logging.log_every_n_steps,
+                total_steps=total_steps,
+            )
 
         row = {
             "epoch": epoch,
@@ -368,6 +501,9 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
                 )
                 break
 
+    if lr_history[-1]["step"] != global_step:
+        lr_history.append({"step": global_step, "lr": _current_lr(optimizer)})
+
     metrics_path = output_dir / "metrics.json"
     metrics_path.write_text(json.dumps(history, indent=2))
 
@@ -377,4 +513,5 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         "last_checkpoint": str(last_path),
         "best_metric": best_metric,
         "history": history,
+        "lr_history": lr_history,
     }

@@ -30,6 +30,7 @@ def _classify_params(config: ClassifyTrainConfig) -> dict[str, Any]:
         "lr": train.optimizer.lr,
         "weight_decay": train.optimizer.weight_decay,
         "scheduler": train.scheduler.name,
+        "scheduler_interval": train.scheduler.interval,
         "amp": train.mixed_precision.enabled,
         "amp_dtype": train.mixed_precision.dtype,
         "grad_clip": train.grad_clip.enabled,
@@ -167,4 +168,5 @@ def build_train_run_spec(config: TrainConfig, summary: dict[str, Any]) -> TrainR
         dataset_id=val.dataset_id if val else None,
         config_path=config.source_path,
         artifacts=_artifact_pairs(output_dir),
+        lr_history=tuple(summary.get("lr_history") or ()),
     )

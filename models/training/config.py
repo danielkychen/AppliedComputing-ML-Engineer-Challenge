@@ -114,7 +114,9 @@ _OPTIMIZER_KEYS = frozenset({"name", "lr", "weight_decay", "momentum"})
 _SCHEDULER_KEYS = frozenset(
     {
         "name",
+        "interval",
         "warmup_epochs",
+        "warmup_steps",
         "eta_min",
         "step_size",
         "gamma",
@@ -124,6 +126,7 @@ _SCHEDULER_KEYS = frozenset(
         "mode",
     }
 )
+_SCHEDULER_INTERVALS = frozenset({"step", "epoch"})
 _MIXED_PRECISION_KEYS = frozenset({"enabled", "dtype"})
 _GRAD_CLIP_KEYS = frozenset({"enabled", "max_norm"})
 _EARLY_STOPPING_KEYS = frozenset({"patience", "monitor", "mode"})
@@ -338,10 +341,17 @@ class SchedulerConfig:
       - ``step``: StepLR
       - ``plateau``: ReduceLROnPlateau (steps on a monitored metric)
       - ``none``: constant learning rate
+
+    ``interval`` is ``step`` or ``epoch``. Cosine defaults to ``step`` so a
+    one-epoch run still decays the learning rate. ``plateau`` always steps
+    once per epoch. ``warmup_epochs`` may be fractional when the interval is
+    ``step``; ``warmup_steps`` sets the warmup length directly.
     """
 
     name: str = "cosine"
-    warmup_epochs: int = 0
+    interval: str = "step"
+    warmup_epochs: float = 0.0
+    warmup_steps: int | None = None
     eta_min: float = 0.0
     step_size: int = 10
     gamma: float = 0.1
@@ -566,13 +576,45 @@ def _parse_grad_clip_config(train_raw: dict[str, Any]) -> GradClipConfig:
     )
 
 
+def _default_scheduler_interval(name: str) -> str:
+    """Return the default ``interval`` for a scheduler name."""
+    if name == "cosine":
+        return "step"
+    return "epoch"
+
+
 def _parse_scheduler_config(sched_raw: dict[str, Any]) -> SchedulerConfig:
     """Parse the ``scheduler`` mapping."""
     if not isinstance(sched_raw, dict):
         raise ValueError("train.scheduler must be a mapping")
+    warmup_steps_raw = sched_raw.get("warmup_steps")
+    warmup_epochs_raw = sched_raw.get("warmup_epochs")
+    # Resolved dumps used to store warmup_steps beside the default
+    # warmup_epochs=0. Treat that default as unset so reproduce can reload.
+    warmup_epochs_set = (
+        warmup_epochs_raw not in (None, "") and float(warmup_epochs_raw) != 0.0
+    )
+    if warmup_steps_raw not in (None, "") and warmup_epochs_set:
+        raise ValueError(
+            "set only one of scheduler.warmup_steps or scheduler.warmup_epochs"
+        )
+    name = str(sched_raw.get("name", "cosine")).lower()
+    interval_raw = sched_raw.get("interval")
+    if interval_raw in (None, ""):
+        interval = _default_scheduler_interval(name)
+    else:
+        interval = str(interval_raw).lower()
+    warmup_steps = None if warmup_steps_raw in (None, "") else int(warmup_steps_raw)
+    warmup_epochs = (
+        0.0
+        if warmup_steps is not None
+        else float(sched_raw.get("warmup_epochs", 0) or 0)
+    )
     return SchedulerConfig(
-        name=str(sched_raw.get("name", "cosine")).lower(),
-        warmup_epochs=int(sched_raw.get("warmup_epochs", 0)),
+        name=name,
+        interval=interval,
+        warmup_epochs=warmup_epochs,
+        warmup_steps=warmup_steps,
         eta_min=float(sched_raw.get("eta_min", 0.0)),
         step_size=int(sched_raw.get("step_size", 10)),
         gamma=float(sched_raw.get("gamma", 0.1)),
@@ -988,8 +1030,20 @@ def _validate_classify_config(config: ClassifyTrainConfig) -> None:
         raise ValueError(
             f"Unsupported scheduler '{sched.name}'. Use cosine, step, plateau, or none."
         )
+    if sched.interval not in _SCHEDULER_INTERVALS:
+        raise ValueError("scheduler.interval must be 'step' or 'epoch'")
+    if sched.name == "plateau" and sched.interval != "epoch":
+        raise ValueError("scheduler.interval must be 'epoch' when name is plateau")
     if sched.warmup_epochs < 0:
         raise ValueError("scheduler.warmup_epochs must be >= 0")
+    if sched.warmup_steps is not None and sched.warmup_steps < 0:
+        raise ValueError("scheduler.warmup_steps must be >= 0")
+    if sched.warmup_steps is not None and sched.interval != "step":
+        raise ValueError("scheduler.warmup_steps requires scheduler.interval: step")
+    if sched.interval == "epoch" and sched.warmup_epochs != int(sched.warmup_epochs):
+        raise ValueError(
+            "scheduler.warmup_epochs must be an integer when interval is epoch"
+        )
     if sched.name == "cosine" and sched.warmup_epochs >= config.train.epochs:
         raise ValueError("scheduler.warmup_epochs must be < train.epochs")
     if sched.name == "step" and sched.step_size <= 0:
