@@ -1,7 +1,7 @@
 # Release-gate validate for YOLOv8n (coco_sample-style data YAML).
 experiment:
   name: yolov8n_validate
-  output_dir: models/artifacts/yolov8n/validate
+  output_dir: models/artifacts/yolov8n_detection/validate
   device: auto
 
 model:
@@ -11,7 +11,7 @@ model:
   mlflow_model_version: "1"
   # mlflow_model_uri: models:/yolov8n_detection/1
 
-artifacts: [pytorch]
+artifacts: [pytorch, onnx, onnx_int8]
 
 eval:
   dataset:
@@ -23,6 +23,6 @@ eval:
 
 gates:
   min_map50_95: 0.05
-  # max_map50_95_drop: 0.05
+  max_map50_95_drop: 0.05
 
 promote_production_ready: true
