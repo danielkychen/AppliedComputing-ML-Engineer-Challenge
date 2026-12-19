@@ -426,6 +426,23 @@ def test_load_optimize_config_rejects_disabled_mlflow(tmp_path: Path):
         load_optimize_config(path)
 
 
+def test_load_optimize_config_yolo_rejects_onnx_int8_dynamic(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "yolo_opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="yolo",
+            variant="yolov8n",
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx", "onnx_int8_dynamic"]},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="Unsupported export formats"):
+        load_optimize_config(path)
+
+
 def test_load_optimize_config_yolo_requires_data_yaml_for_int8(tmp_path: Path):
     weights = tmp_path / "best.pt"
     weights.write_bytes(b"fake")

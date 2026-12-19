@@ -18,6 +18,8 @@ ONNX_FP32 = "onnx_fp32"
 
 DEFAULT_FORMATS: list[str] = [ONNX, ONNX_INT8, ENGINE_FP16, ENGINE_INT8]
 SUPPORTED_FORMATS = frozenset([*DEFAULT_FORMATS, ONNX_INT8_DYNAMIC])
+# YOLO export does not implement dynamic INT8.
+DETECT_FORMATS = frozenset(DEFAULT_FORMATS)
 ENGINE_FORMATS = frozenset({ENGINE_FP16, ENGINE_INT8})
 # Static INT8 only. Dynamic INT8 needs no calibration dataset.
 INT8_FORMATS = frozenset({ONNX_INT8, ENGINE_INT8})

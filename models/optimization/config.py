@@ -28,6 +28,7 @@ from models.job_config import (
 )
 from models.optimization.formats import (
     DEFAULT_FORMATS,
+    DETECT_FORMATS,
     INT8_FORMATS,
     SUPPORTED_FORMATS,
 )
@@ -290,16 +291,17 @@ def _parse_experiment(
     return OptimizeExperimentConfig(name=name, output_dir=output_dir)
 
 
-def _parse_export(export_raw: dict[str, Any]) -> ExportConfig:
+def _parse_export(export_raw: dict[str, Any], *, detect: bool = False) -> ExportConfig:
     formats_raw = export_raw.get("formats", list(DEFAULT_FORMATS))
     if not isinstance(formats_raw, list) or not formats_raw:
         raise ValueError("export.formats must be a non-empty list")
     formats = [str(item).lower() for item in formats_raw]
-    unknown = set(formats) - SUPPORTED_FORMATS
+    allowed = DETECT_FORMATS if detect else SUPPORTED_FORMATS
+    unknown = set(formats) - allowed
     if unknown:
         raise ValueError(
             f"Unsupported export formats {sorted(unknown)}. "
-            f"Choose from {sorted(SUPPORTED_FORMATS)}"
+            f"Choose from {sorted(allowed)}"
         )
 
     image_size = int(export_raw.get("image_size", 224))
@@ -667,7 +669,7 @@ def load_optimize_config(
         if not variant.endswith(".pt"):
             raise ValueError(f"Unknown YOLO variant '{variant}'")
 
-    export = _parse_export(export_raw)
+    export = _parse_export(export_raw, detect=architecture in _DETECT_ARCHITECTURES)
     experiment = _parse_experiment(exp_raw, config_path)
     weights_path = _parse_weights(model_raw)
     mlflow_fields = _parse_mlflow_model_fields(model_raw)
