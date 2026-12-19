@@ -114,6 +114,10 @@ def test_shipped_transform_recipes_resolve() -> None:
         raw = yaml.safe_load(path.read_text())
         assert raw["name"] == name
         assert str(raw["version"]) == str(version)
+    imagenet_v2 = resolve_recipe_version("imagenet_classify", "2")
+    cifar_v2 = resolve_recipe_version("cifar100_classify", "2")
+    assert imagenet_v2.name == "imagenet_classify_v2.yml"
+    assert cifar_v2.name == "cifar100_classify_v2.yml"
 
 
 @pytest.mark.parametrize(

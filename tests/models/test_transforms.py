@@ -21,9 +21,14 @@ from models.training.config import load_train_config
 
 
 def test_resolve_recipe_by_short_name():
-    path = resolve_recipe_path("imagenet_classify")
+    with pytest.raises(ValueError, match="multiple versions"):
+        resolve_recipe_path("imagenet_classify")
+    path = resolve_recipe_path("imagenet_classify@1")
     assert path.name == "imagenet_classify.yml"
     assert path.exists()
+    v2 = resolve_recipe_path("imagenet_classify@2")
+    assert v2.name == "imagenet_classify_v2.yml"
+    assert v2.exists()
 
 
 def test_resolve_recipe_missing():
@@ -38,10 +43,12 @@ def test_resolve_recipe_version_and_unknown_pair():
         resolve_recipe_version("cifar100_classify", "99")
     assert "cifar100_classify@1" in str(exc.value)
     assert "imagenet_classify@1" in str(exc.value)
+    assert "cifar100_classify@2" in str(exc.value)
+    assert "imagenet_classify@2" in str(exc.value)
 
 
 def test_load_imagenet_recipe_respects_image_size():
-    pair = load_transform_recipe("imagenet_classify", image_size=96)
+    pair = load_transform_recipe("imagenet_classify@1", image_size=96)
     image = Image.fromarray(np.zeros((128, 128, 3), dtype=np.uint8))
     train_t = pair.train(image)
     val_t = pair.val(image)
@@ -59,7 +66,7 @@ def test_load_cifar_recipe():
 
 
 def test_unknown_transform_name_raises():
-    with pytest.raises(ValueError, match="Unknown albumentations transform"):
+    with pytest.raises(ValueError, match="Unknown transform"):
         build_compose_from_steps([{"NotARealTransform": {}}])
 
 
@@ -159,8 +166,8 @@ def test_validate_eval_pin_survives_second_recipe_version(
 
     source = resolve_recipe_version("imagenet_classify", "1")
     raw = yaml.safe_load(source.read_text())
-    raw["version"] = "2"
-    publish_transform_recipe(tmp_path, monkeypatch, raw, filename="imagenet_v2.yml")
+    raw["version"] = "3"
+    publish_transform_recipe(tmp_path, monkeypatch, raw, filename="imagenet_v3.yml")
 
     data_root = tmp_path / "images"
     for cls in ("a", "b"):

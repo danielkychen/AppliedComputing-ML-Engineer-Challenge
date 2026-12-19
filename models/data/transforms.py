@@ -13,6 +13,8 @@ import yaml
 from albumentations.pytorch import ToTensorV2
 from PIL import Image
 
+from models.data.custom_transforms import CUSTOM_TRANSFORMS
+
 DEFAULT_TRANSFORMS_DIR = Path("configs/transforms")
 ENV_TRANSFORMS_DIRS = "TRANSFORMS_DIRS"
 
@@ -220,8 +222,10 @@ def resolve_recipe_path(recipe: str | Path) -> Path:
     exactly one version exists. Prefer ``resolve_recipe_version`` for train.
 
     Args:
-        recipe: Absolute/relative path, or a short name like ``imagenet_classify``
-            that maps to ``configs/transforms/<name>.yml``.
+        recipe: Absolute/relative path, a ``name@version`` pin such as
+            ``imagenet_classify@2``, or a short name like ``imagenet_classify``
+            that maps to ``configs/transforms/<name>.yml`` when only one
+            version is released.
 
     Returns:
         Path to the recipe YAML.
@@ -231,6 +235,11 @@ def resolve_recipe_path(recipe: str | Path) -> Path:
         return path.resolve()
 
     name = str(recipe).strip()
+    if "@" in name:
+        pin_name, pin_version = name.rsplit("@", 1)
+        if pin_name and pin_version:
+            return resolve_recipe_version(pin_name, pin_version)
+
     matches = [
         recipe_path
         for (recipe_name, _version), recipe_path in list_transform_recipes().items()
@@ -272,11 +281,15 @@ def _substitute_image_size(node: Any, image_size: int) -> Any:
 
 def _build_one_transform(name: str, params: dict[str, Any] | None) -> A.BasicTransform:
     params = params or {}
-    cls = _TRANSFORM_REGISTRY.get(name) or getattr(A, name, None)
+    cls = (
+        CUSTOM_TRANSFORMS.get(name)
+        or _TRANSFORM_REGISTRY.get(name)
+        or getattr(A, name, None)
+    )
     if cls is None:
         raise ValueError(
-            f"Unknown albumentations transform '{name}'. "
-            "Use a class name from albumentations or ToTensorV2."
+            f"Unknown transform '{name}'. "
+            "Use a custom registry name, an albumentations class, or ToTensorV2."
         )
     return cls(**params)
 
@@ -314,7 +327,8 @@ def load_transform_recipe(
     """Load train/val Albumentations pipelines from a recipe YAML.
 
     Args:
-        recipe: Recipe path or short name under ``configs/transforms/``.
+        recipe: Recipe path, ``name@version`` pin, or short name under
+            ``configs/transforms/``.
         image_size: Optional override for ``$IMAGE_SIZE`` (and recipe default).
 
     Returns:

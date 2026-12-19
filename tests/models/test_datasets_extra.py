@@ -47,7 +47,7 @@ def test_infer_num_classes_fallbacks():
 
 
 def test_albumentations_accepts_grayscale_numpy():
-    pair = load_transform_recipe("imagenet_classify", image_size=32)
+    pair = load_transform_recipe("imagenet_classify@1", image_size=32)
     gray = np.zeros((40, 40), dtype=np.uint8)
     out = pair.val(gray)
     assert tuple(out.shape) == (3, 32, 32)
