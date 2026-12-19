@@ -10,7 +10,12 @@ import pytest
 import yaml
 from PIL import Image
 
-from models.data.datasets import build_dataset, infer_num_classes
+from models.data.dataloaders import build_dataloaders
+from models.data.datasets import (
+    build_dataset,
+    cap_classification_dataset,
+    infer_num_classes,
+)
 from models.data.transforms import load_transform_recipe
 from models.training.classifier_trainer import build_optimizer, resolve_device, set_seed
 from models.training.config import load_train_config
@@ -138,3 +143,62 @@ def test_build_optimizer_sgd_and_resolve_device(
         assert resolve_device("auto").type == "cpu"
     assert resolve_device("cpu").type == "cpu"
     set_seed(0, deterministic=True)
+
+
+def test_cap_classification_dataset_is_seeded_and_bounded(tmp_path: Path) -> None:
+    for cls in ("a", "b"):
+        folder = tmp_path / cls
+        folder.mkdir()
+        for index in range(6):
+            Image.new("RGB", (16, 16), color="blue").save(folder / f"{index}.jpg")
+    dataset = build_dataset("image_folder", "train", root=str(tmp_path), transform=None)
+    capped_a = cap_classification_dataset(dataset, 4, seed=7)
+    capped_b = cap_classification_dataset(dataset, 4, seed=7)
+    capped_c = cap_classification_dataset(dataset, 4, seed=8)
+    assert len(capped_a) == 4
+    assert list(capped_a.indices) == list(capped_b.indices)
+    assert list(capped_a.indices) != list(capped_c.indices)
+    assert cap_classification_dataset(dataset, None) is dataset
+    with pytest.raises(ValueError, match="max_samples"):
+        cap_classification_dataset(dataset, 0, seed=1)
+
+
+def test_build_dataloaders_honours_max_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train_root = tmp_path / "train"
+    val_root = tmp_path / "val"
+    for root in (train_root, val_root):
+        for cls in ("cat", "dog"):
+            folder = root / cls
+            folder.mkdir(parents=True)
+            for index in range(5):
+                Image.new("RGB", (16, 16), color="green").save(folder / f"{index}.jpg")
+    recipe = publish_transform_recipe(
+        tmp_path,
+        monkeypatch,
+        {
+            "name": "cap_recipe",
+            "version": "1",
+            "image_size": 32,
+            "train": [
+                {"Resize": {"height": "$IMAGE_SIZE", "width": "$IMAGE_SIZE"}},
+                {"ToTensorV2": {}},
+            ],
+            "val": [
+                {"Resize": {"height": "$IMAGE_SIZE", "width": "$IMAGE_SIZE"}},
+                {"ToTensorV2": {}},
+            ],
+        },
+    )
+    loaders = build_dataloaders(
+        train_spec={"name": "image_folder", "root": str(train_root), "split": "train"},
+        val_spec={"name": "image_folder", "root": str(val_root), "split": "val"},
+        batch_size=2,
+        num_workers=0,
+        image_size=32,
+        transforms_recipe=str(recipe),
+        max_samples=3,
+    )
+    assert len(loaders.train.dataset) == 3
+    assert len(loaders.val.dataset) == 3

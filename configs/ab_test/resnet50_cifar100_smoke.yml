@@ -1,0 +1,38 @@
+# Smoke offline A/B for ResNet-50 (make demo).
+experiment:
+  name: resnet50_cifar100_ab
+  output_dir: models/artifacts/resnet50_cifar100_head_only_smoke/ab_test
+  device: auto
+
+model:
+  architecture: resnet
+  variant: resnet50
+  num_classes: 100
+  mlflow_model_name: resnet50_cifar100_head_only
+
+baseline:
+  mlflow_model_alias: production_ready
+
+candidate:
+  mlflow_model_alias: challenger
+
+eval:
+  dataset:
+    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9
+    split: test
+  transforms:
+    name: cifar100_classify
+    version: "1"
+  image_size: 224
+  batch_size: 32
+  num_workers: 2
+  max_batches: 4
+
+gates:
+  min_top1: 0.0
+  min_macro_f1: 0.0
+  max_ece: 1.0
+
+alpha: 0.05
+bootstrap_resamples: 50
+promote: false

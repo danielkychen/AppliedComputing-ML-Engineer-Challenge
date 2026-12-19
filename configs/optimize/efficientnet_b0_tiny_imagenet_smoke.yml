@@ -1,0 +1,35 @@
+# Smoke export / quantize for EfficientNet-B0 (make demo).
+experiment:
+  name: efficientnet_b0_tiny_imagenet_optimize
+  output_dir: models/artifacts/efficientnet_b0_tiny_imagenet_smoke
+
+model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 200
+  weights_path: null
+  mlflow_model_name: efficientnet_b0_tiny_imagenet
+
+export:
+  formats: [onnx, onnx_int8, engine_fp16, engine_int8]
+  image_size: 224
+  batch_size: 1
+  opset: 18
+
+benchmark:
+  warmup: 2
+  runs: 10
+  intra_op_threads: 0
+
+calibration:
+  dataset:
+    dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b
+    split: val
+  transforms:
+    name: imagenet_classify
+    version: "1"
+  max_batches: 4
+  num_workers: 2
+
+tensorrt:
+  workspace_gb: 4

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from PIL import Image
 
 from models.training.config import DatasetSpec
 from models.validation.config import (
@@ -20,6 +21,8 @@ from models.validation.detect_eval import (
     evaluate_detector,
     evaluate_onnx_detector,
     evaluate_pytorch_detector,
+    materialize_yolo_eval_subset,
+    yolo_eval_max_images,
 )
 from models.validation.gates import GateThresholds, evaluate_gates
 from models.validation.metrics import (
@@ -382,3 +385,70 @@ def test_evaluate_detector_handles_bad_ap50(tmp_path: Path):
         metrics = evaluate_detector(config, tmp_path / "w.pt")
     assert metrics[MAP50_95] == 0.0
     assert MIN_PER_CLASS_AP50 not in metrics
+
+
+def _write_yolo_tree(root: Path, n_images: int = 5) -> Path:
+    images = root / "images"
+    labels = root / "labels"
+    images.mkdir(parents=True)
+    labels.mkdir(parents=True)
+    for index in range(n_images):
+        name = f"img{index}.jpg"
+        Image.new("RGB", (16, 16), color=(index * 20, 0, 0)).save(images / name)
+        (labels / f"img{index}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    yaml_path = root / "data.yaml"
+    yaml_path.write_text("path: .\ntrain: images\nval: images\nnames: {0: obj}\n")
+    return yaml_path
+
+
+def test_materialize_yolo_eval_subset_caps_images(tmp_path: Path) -> None:
+    source = _write_yolo_tree(tmp_path / "src", n_images=5)
+    dest = tmp_path / "subset"
+    subset_yaml = materialize_yolo_eval_subset(source, dest, max_images=2)
+    assert subset_yaml.is_file()
+    copied = list((dest / "images").glob("*.jpg"))
+    assert len(copied) == 2
+    config = _detect_config(artifacts=["pytorch"])
+    config.eval.max_batches = 2
+    config.eval.batch_size = 4
+    assert yolo_eval_max_images(config) == 8
+    config.eval.max_batches = None
+    assert yolo_eval_max_images(config) is None
+
+
+def test_evaluate_detector_uses_max_batches_subset(tmp_path: Path) -> None:
+    yaml_path = _write_yolo_tree(tmp_path / "src", n_images=5)
+    config = DetectValidateConfig(
+        experiment=ValidateExperimentConfig(
+            name="d", output_dir=str(tmp_path), device="cpu"
+        ),
+        model=ValidateModelConfig(
+            architecture="yolo", variant="yolov8n", mlflow_model_uri="models:/y/1"
+        ),
+        eval=ValidateEvalConfig(
+            dataset=DatasetSpec(name="image_folder", root=None, split="val"),
+            image_size=320,
+            batch_size=2,
+            num_workers=0,
+            max_batches=1,
+            yolo_data_yaml=str(yaml_path),
+        ),
+    )
+    fake_model = MagicMock()
+    fake_model.val.return_value = SimpleNamespace(
+        box=SimpleNamespace(map50=0.2, map=0.1, mp=0.2, mr=0.2, ap50=[0.2])
+    )
+    with (
+        patch(
+            "models.validation.detect_eval.resolve_yolo_device",
+            return_value="cpu",
+        ),
+        patch(
+            "models.validation.detect_eval.YoloModel",
+            return_value=fake_model,
+        ),
+    ):
+        evaluate_detector(config, tmp_path / "w.pt")
+    called_yaml = Path(fake_model.val.call_args.kwargs["data"])
+    assert called_yaml.name == "data.yaml"
+    assert called_yaml != yaml_path.resolve()

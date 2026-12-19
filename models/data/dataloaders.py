@@ -13,6 +13,7 @@ from models.data.datasets import (
     DEFAULT_SELECTION_FRACTION,
     DEFAULT_SELECTION_SEED,
     build_dataset,
+    cap_classification_dataset,
     infer_num_classes,
 )
 from models.data.transforms import TransformPair, load_transform_recipe
@@ -38,6 +39,7 @@ def build_dataloaders(
     transforms_recipe: str | Path | None = None,
     fraction: float = DEFAULT_SELECTION_FRACTION,
     seed: int = DEFAULT_SELECTION_SEED,
+    max_samples: int | None = None,
 ) -> DataLoaders:
     """Create train and val DataLoaders from config dataset specs.
 
@@ -59,6 +61,8 @@ def build_dataloaders(
         transforms_recipe: Recipe name/path. Defaults to ``imagenet_classify``.
         fraction: Holdout fraction for ``train_fit`` / ``holdout`` splits.
         seed: Split seed for ``train_fit`` / ``holdout`` splits.
+        max_samples: Optional cap applied independently to the train and val
+            datasets after split selection.
 
     Returns:
         ``DataLoaders`` with train/val loaders and class count.
@@ -85,6 +89,8 @@ def build_dataloaders(
         fraction=fraction,
         seed=seed,
     )
+    train_ds = cap_classification_dataset(train_ds, max_samples, seed=seed)
+    val_ds = cap_classification_dataset(val_ds, max_samples, seed=seed)
 
     num_classes = infer_num_classes(train_ds)
     class_names = list(getattr(train_ds, "classes", [])) or None

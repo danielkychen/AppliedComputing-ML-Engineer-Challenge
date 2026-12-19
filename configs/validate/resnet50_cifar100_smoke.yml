@@ -1,0 +1,45 @@
+# Smoke release-gate validate for ResNet-50 (make demo).
+# Gates are loose so a 1-epoch subset run still promotes production_ready.
+experiment:
+  name: resnet50_cifar100_validate
+  output_dir: models/artifacts/resnet50_cifar100_head_only_smoke/validate
+  device: auto
+
+model:
+  architecture: resnet
+  variant: resnet50
+  num_classes: 100
+  mlflow_model_name: resnet50_cifar100_head_only
+  mlflow_model_version: "1"
+
+artifacts: [pytorch, onnx, onnx_int8]
+
+eval:
+  dataset:
+    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9
+    split: test
+  transforms:
+    name: cifar100_classify
+    version: "1"
+  image_size: 224
+  batch_size: 32
+  num_workers: 2
+  max_batches: 4
+
+gates:
+  min_top1: 0.0
+  min_top5: 0.0
+  min_macro_f1: 0.0
+  max_log_loss: 20.0
+  max_ece: 1.0
+  min_min_per_class_recall: 0.0
+  max_top1_drop: 1.0
+
+embedding_reference:
+  enabled: true
+  n_components: 8
+  max_ref_embeddings: 128
+  n_bins: 5
+  n_clusters: 4
+
+promote_production_ready: true

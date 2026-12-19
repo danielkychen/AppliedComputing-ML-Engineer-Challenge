@@ -1,0 +1,61 @@
+# Smoke train: ResNet-50 on a CIFAR-100 subset (make demo / CI).
+experiment:
+  name: resnet50_cifar100_head_only
+  output_dir: models/artifacts/resnet50_cifar100_head_only_smoke
+  seed: 42
+  device: auto
+  deterministic: true
+
+model:
+  architecture: resnet
+  variant: resnet50
+  pretrained: true
+  weights_path: null
+  freeze:
+    backbone: true
+    except_last_n: null
+    unfreeze_modules: []
+
+data:
+  train_dataset:
+    dataset_id: c726012c-7a30-5b42-9f9b-8b08e9779b7b
+    split: train_fit
+  val_dataset:
+    dataset_id: c726012c-7a30-5b42-9f9b-8b08e9779b7b
+    split: holdout
+  selection:
+    fraction: 0.1
+    seed: 42
+  image_size: 224
+  num_workers: 2
+  max_samples: 128
+  transforms:
+    name: cifar100_classify
+    version: "1"
+
+train:
+  epochs: 1
+  batch_size: 32
+  optimizer:
+    name: adamw
+    lr: 0.001
+    weight_decay: 0.01
+  scheduler:
+    name: cosine
+    warmup_epochs: 0
+    eta_min: 0.00001
+  mixed_precision:
+    enabled: true
+    dtype: bfloat16
+  grad_clip:
+    enabled: true
+    max_norm: 1.0
+  loss: cross_entropy
+  early_stopping:
+    patience: 5
+    monitor: val_accuracy
+    mode: max
+
+logging:
+  log_every_n_steps: 10
+  save_best_only: true

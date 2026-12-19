@@ -1,0 +1,45 @@
+# Smoke release-gate validate for EfficientNet-B0 (make demo).
+# Gates are loose so a 1-epoch subset run still promotes production_ready.
+experiment:
+  name: efficientnet_b0_tiny_imagenet_validate
+  output_dir: models/artifacts/efficientnet_b0_tiny_imagenet_smoke/validate
+  device: auto
+
+model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 200
+  mlflow_model_name: efficientnet_b0_tiny_imagenet
+  mlflow_model_version: "1"
+
+artifacts: [pytorch, onnx, onnx_int8]
+
+eval:
+  dataset:
+    dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b
+    split: val
+  transforms:
+    name: imagenet_classify
+    version: "1"
+  image_size: 224
+  batch_size: 32
+  num_workers: 2
+  max_batches: 4
+
+gates:
+  min_top1: 0.0
+  min_top5: 0.0
+  min_macro_f1: 0.0
+  max_log_loss: 20.0
+  max_ece: 1.0
+  min_min_per_class_recall: 0.0
+  max_top1_drop: 1.0
+
+embedding_reference:
+  enabled: true
+  n_components: 8
+  max_ref_embeddings: 128
+  n_bins: 5
+  n_clusters: 4
+
+promote_production_ready: true

@@ -1,0 +1,35 @@
+# Smoke export / quantize for ResNet-50 (make demo).
+experiment:
+  name: resnet50_cifar100_optimize
+  output_dir: models/artifacts/resnet50_cifar100_head_only_smoke
+
+model:
+  architecture: resnet
+  variant: resnet50
+  num_classes: 100
+  weights_path: null
+  mlflow_model_name: resnet50_cifar100_head_only
+
+export:
+  formats: [onnx, onnx_int8, engine_fp16, engine_int8]
+  image_size: 224
+  batch_size: 1
+  opset: 18
+
+benchmark:
+  warmup: 2
+  runs: 10
+  intra_op_threads: 0
+
+calibration:
+  dataset:
+    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9
+    split: test
+  transforms:
+    name: cifar100_classify
+    version: "1"
+  max_batches: 4
+  num_workers: 2
+
+tensorrt:
+  workspace_gb: 4

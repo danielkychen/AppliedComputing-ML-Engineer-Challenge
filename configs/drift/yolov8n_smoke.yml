@@ -1,0 +1,45 @@
+# Smoke embedding drift on COCO sample images (make demo).
+experiment:
+  name: yolov8n_drift
+  output_dir: models/artifacts/yolov8n_detection_smoke/drift
+  device: auto
+
+embedding_model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 1000
+  pretrained: true
+
+reference:
+  eval:
+    dataset:
+      dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144
+      split: val
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 32
+    num_workers: 2
+    max_batches: 2
+
+current:
+  eval:
+    dataset:
+      dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144
+      split: val
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 32
+    num_workers: 2
+    max_batches: 2
+
+include_prediction_drift: false
+gate_on_prediction_drift: false
+
+thresholds:
+  max_psi: 0.25
+  alpha: 0.05
+  max_ks_frac_failed: 0.1

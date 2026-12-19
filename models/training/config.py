@@ -92,6 +92,7 @@ _CLASSIFY_DATA_KEYS = frozenset(
         "num_workers",
         "transforms",
         "selection",
+        "max_samples",
     }
 )
 _DATASET_KEYS = frozenset({"dataset_id", "split"})
@@ -303,6 +304,7 @@ class ClassifyDataConfig:
     num_workers: int = 4
     transforms: TransformsConfig = field(default_factory=TransformsConfig)
     selection: SelectionConfig | None = None
+    max_samples: int | None = None
 
 
 @dataclass
@@ -488,6 +490,29 @@ def _parse_selection_config(raw: Any) -> SelectionConfig | None:
     fraction = float(raw.get("fraction", DEFAULT_SELECTION_FRACTION))
     seed = int(raw.get("seed", DEFAULT_SELECTION_SEED))
     return SelectionConfig(fraction=fraction, seed=seed)
+
+
+def _parse_max_samples(raw: Any) -> int | None:
+    """Parse optional ``data.max_samples`` cap.
+
+    Args:
+        raw: YAML value, or ``None`` when the key is omitted.
+
+    Returns:
+        Positive sample cap, or ``None`` when unset.
+
+    Raises:
+        ValueError: The value is not a positive integer.
+    """
+    if raw in (None, ""):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("data.max_samples must be a positive integer") from exc
+    if value <= 0:
+        raise ValueError("data.max_samples must be > 0")
+    return value
 
 
 def _parse_dataset_spec(raw: Any, default_split: str) -> DatasetSpec | None:
@@ -774,6 +799,7 @@ def _load_classify_config(
         num_workers=int(data_raw.get("num_workers", 4)),
         transforms=transforms_cfg,
         selection=_parse_selection_config(data_raw.get("selection")),
+        max_samples=_parse_max_samples(data_raw.get("max_samples")),
     )
 
     early = None
@@ -1043,6 +1069,8 @@ def _validate_classify_config(config: ClassifyTrainConfig) -> None:
 
     if config.model.num_classes is not None and int(config.model.num_classes) <= 0:
         raise ValueError("model.num_classes must be > 0 when set")
+    if config.data.max_samples is not None and int(config.data.max_samples) <= 0:
+        raise ValueError("data.max_samples must be > 0")
 
     if config.model.freeze.backbone and config.model.freeze.except_last_n is not None:
         raise ValueError("Pass only one of freeze.backbone or freeze.except_last_n")

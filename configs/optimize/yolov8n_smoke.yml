@@ -1,0 +1,30 @@
+# Smoke export / quantize for YOLOv8n (make demo).
+experiment:
+  name: yolov8n_optimize
+  output_dir: models/artifacts/yolov8n_detection_smoke
+
+model:
+  architecture: yolo
+  variant: yolov8n
+  weights_path: null
+  mlflow_model_name: yolov8n_detection
+
+export:
+  formats: [onnx, onnx_int8, engine_fp16, engine_int8]
+  image_size: 320
+  batch_size: 1
+  opset: 18
+
+benchmark:
+  warmup: 2
+  runs: 10
+  intra_op_threads: 0
+
+calibration:
+  dataset:
+    dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144
+    split: val
+  max_batches: 4
+
+tensorrt:
+  workspace_gb: 4

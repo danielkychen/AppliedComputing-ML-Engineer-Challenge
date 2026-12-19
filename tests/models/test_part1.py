@@ -14,9 +14,11 @@ from models.part1 import (
     PRODUCTION_URI_PLACEHOLDER,
     CommandResult,
     build_command_chain,
+    generated_dir,
     main,
     missing_configs,
     parse_train_identity,
+    part1_report_make_command,
     run_command,
     run_pipeline,
     spec_for,
@@ -31,6 +33,17 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_unknown_model_rejected():
     with pytest.raises(ValueError, match="Unknown MODEL"):
         spec_for("not_a_model")
+
+
+def test_smoke_dry_run_prints_smoke_configs(capsys):
+    code = main(["--model", "efficientnet_b0_tiny_imagenet", "--dry-run", "--smoke"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "configs/train/efficientnet_b0_tiny_imagenet_smoke.yml" in out
+    assert "configs/optimize/efficientnet_b0_tiny_imagenet_smoke.yml" in out
+    assert "configs/validate/efficientnet_b0_tiny_imagenet_smoke.yml" in out
+    assert "configs/train/efficientnet_b0_tiny_imagenet.yml" not in out
+    assert "models/artifacts/part1/efficientnet_b0_tiny_imagenet_smoke/" in out
 
 
 def test_dry_run_prints_command_chain(capsys):
@@ -114,9 +127,46 @@ def test_challenger_optimize_uses_separate_output_dir(tmp_path: Path):
     assert payload["model"]["mlflow_model_name"] == source["model"]["mlflow_model_name"]
 
 
+def test_smoke_challenger_artifacts_do_not_overlap_production(tmp_path: Path):
+    production = spec_for("efficientnet_b0_tiny_imagenet")
+    smoke = spec_for("efficientnet_b0_tiny_imagenet", smoke=True)
+    prod_train = tmp_path / "prod_train.yml"
+    smoke_train = tmp_path / "smoke_train.yml"
+    write_challenger_train_config(production, prod_train, root=_REPO_ROOT)
+    write_challenger_train_config(smoke, smoke_train, root=_REPO_ROOT)
+    prod_dir = yaml.safe_load(prod_train.read_text())["experiment"]["output_dir"]
+    smoke_dir = yaml.safe_load(smoke_train.read_text())["experiment"]["output_dir"]
+    assert prod_dir.endswith(
+        "models/artifacts/part1/efficientnet_b0_tiny_imagenet/challenger"
+    )
+    assert smoke_dir.endswith(
+        "models/artifacts/part1/efficientnet_b0_tiny_imagenet_smoke/challenger"
+    )
+    assert generated_dir("efficientnet_b0_tiny_imagenet") != generated_dir(
+        "efficientnet_b0_tiny_imagenet", smoke=True
+    )
+    smoke_steps = build_command_chain(smoke, root=_REPO_ROOT)
+    challenger_train = next(
+        step.argv[step.argv.index("--config") + 1]
+        for step in smoke_steps
+        if step.name == "train-challenger"
+    )
+    assert "part1/efficientnet_b0_tiny_imagenet_smoke/" in challenger_train
+
+
+def test_part1_report_make_command_includes_smoke_flag():
+    assert part1_report_make_command("yolov8n") == "make part1-report MODEL=yolov8n"
+    assert (
+        part1_report_make_command("yolov8n", smoke=True)
+        == "make part1-report MODEL=yolov8n SMOKE=1"
+    )
+
+
 def test_efficientnet_shipped_configs_present():
     spec = spec_for("efficientnet_b0_tiny_imagenet")
     assert missing_configs(spec, root=_REPO_ROOT) == []
+    smoke = spec_for("efficientnet_b0_tiny_imagenet", smoke=True)
+    assert missing_configs(smoke, root=_REPO_ROOT) == []
 
 
 def _write_job_summaries(root: Path) -> None:
@@ -309,6 +359,107 @@ def test_run_pipeline_passes_uris_between_steps(tmp_path: Path):
         "22222222-2222-2222-2222-222222222222"
     )
     assert not (tmp_path / "reports").exists()
+
+
+def test_smoke_pipeline_points_report_copy_at_smoke_outputs(tmp_path: Path, capsys):
+    spec = spec_for("efficientnet_b0_tiny_imagenet", smoke=True)
+    for relative in (
+        spec.train_config,
+        spec.optimize_config,
+        spec.validate_config,
+        spec.drift_config,
+        spec.ab_config,
+        spec.regression_config,
+    ):
+        dest = tmp_path / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text((_REPO_ROOT / relative).read_text())
+
+    def runner(argv, cwd):
+        module = argv[2] if len(argv) > 2 and argv[1] == "-m" else ""
+        if module == "models.train":
+            config = argv[argv.index("--config") + 1]
+            if "challenger_train" in config:
+                output = (
+                    "Catalog model_record created: "
+                    "model_id=22222222-2222-2222-2222-222222222222\n"
+                    "MLflow train run registered: run_id=c "
+                    "model_uri=models:/efficientnet_b0_tiny_imagenet/2\n"
+                )
+            else:
+                output = (
+                    "Catalog model_record created: "
+                    "model_id=11111111-1111-1111-1111-111111111111\n"
+                    "MLflow train run registered: run_id=p "
+                    "model_uri=models:/efficientnet_b0_tiny_imagenet/1\n"
+                )
+            return CommandResult(0, output)
+        if module == "models.validate":
+            _write_stage_report(
+                tmp_path,
+                spec.validate_config,
+                "validation_metrics.json",
+                {"mlflow_run_id": "val-run", "validation_passed": 1},
+            )
+            return CommandResult(0, "Validation complete.\n")
+        if module == "models.drift":
+            _write_stage_report(
+                tmp_path,
+                spec.drift_config,
+                "drift_report.json",
+                {"mlflow_run_id": "drift-run", "drift_detected": 0},
+            )
+            return CommandResult(0, "Drift check complete.\nNo drift detected.\n")
+        if module == "models.ab_test":
+            _write_stage_report(
+                tmp_path,
+                spec.ab_config,
+                "ab_test_report.json",
+                {"mlflow_run_id": "ab-run", "challenger_wins": False},
+            )
+            return CommandResult(1, "A/B test complete.\nChallenger did not win.\n")
+        if module == "models.regression":
+            _write_stage_report(
+                tmp_path,
+                spec.regression_config,
+                "regression_report.json",
+                {"mlflow_run_id": "reg-run", "regression_passed": 1},
+            )
+            return CommandResult(0, "Regression check complete.\n")
+        return CommandResult(0, "")
+
+    code = run_pipeline(
+        "efficientnet_b0_tiny_imagenet",
+        smoke=True,
+        root=tmp_path,
+        runner=runner,
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "make part1-report MODEL=efficientnet_b0_tiny_imagenet SMOKE=1" in out
+    challenger = yaml.safe_load(
+        (
+            tmp_path
+            / "models"
+            / "artifacts"
+            / "part1"
+            / "efficientnet_b0_tiny_imagenet_smoke"
+            / "configs"
+            / "challenger_train.yml"
+        ).read_text()
+    )
+    assert challenger["experiment"]["output_dir"].endswith(
+        "models/artifacts/part1/efficientnet_b0_tiny_imagenet_smoke/challenger"
+    )
+    assert not (
+        tmp_path
+        / "models"
+        / "artifacts"
+        / "part1"
+        / "efficientnet_b0_tiny_imagenet"
+        / "configs"
+        / "challenger_train.yml"
+    ).exists()
 
 
 def test_run_pipeline_stops_when_check_crashes(tmp_path: Path):

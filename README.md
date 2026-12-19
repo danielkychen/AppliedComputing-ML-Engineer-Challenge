@@ -20,6 +20,14 @@ uv sync
 make download_all_datasets
 ```
 
+To exercise Part 1 without the full datasets and multi-hour CPU runs:
+
+```bash
+make demo
+```
+
+`make demo` downloads CIFAR-100, Tiny ImageNet, and the COCO sample (not `test_images`), starts Postgres, migrates, seeds the catalog, then runs `make part1` for all three models with the `*_smoke.yml` configs. Summaries land in `reports/part1/<model>/`, which is gitignored so a second run is not blocked by a dirty tree.
+
 Datasets already present under `datasets/<name>/` are skipped on re-run.
 
 ### CPU-only PyTorch (and the GPU override)
@@ -68,6 +76,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 │   ├── drift.py         # Drift detection CLI
 │   ├── regression.py    # Performance regression CLI
 │   ├── part1.py         # `make part1` end-to-end pipeline and report copy
+│   ├── demo.py          # `make demo` smoke path for all three models
 │   └── benchmarks_report.py  # Aggregate export metrics
 ├── configs/train/       # Classification / detection train YAMLs
 ├── configs/optimize/    # Export / quantization YAMLs
@@ -122,8 +131,9 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make ab_test CONFIG=...` | Offline A/B (`production_ready` vs `challenger`); optional promote |
 | `make drift CONFIG=...` | Drift vs passing validate reference (PSI / KS / chi-square) |
 | `make regression CONFIG=...` | Quality + latency/size budgets vs `production_ready` |
-| `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. |
-| `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/` |
+| `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. `SMOKE=1` uses `*_smoke.yml`. |
+| `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/` (`SMOKE=1` reads smoke output dirs) |
+| `make demo` | Download smoke datasets, start the catalog, run Part 1 smoke configs for all three models, and write `reports/part1/`. `DRY_RUN=1` prints the chain. |
 | `make format` | Format code with ruff |
 | `make lint` | Run ruff + docstring coverage checks |
 | `make docstrings` | Check docstring coverage (interrogate) |
@@ -214,6 +224,8 @@ After a successful train, the CLI also logs an MLflow run (`stage=train`), uploa
 YOLO train configs use `data.dataset_id` for a `format=yolo` catalog row. The loader resolves that row to `data.yaml` under the registered root (`datasets/coco-sample` after download + seed).
 
 Supported classification formats: `cifar100`, `tiny_imagenet`, `image_folder`. Official eval splits remain `test` for CIFAR-100 (no official val split) and `val` for Tiny ImageNet (`val_annotations.txt`). Shipped classifier train configs set `data.selection: {fraction: 0.1, seed: 42}` and train on `split: train_fit` while early stopping and `best.pt` use `split: holdout`. Those two splits are a class-stratified partition of the official train set (10%: 5,000 CIFAR-100 / 10,000 Tiny-ImageNet images). Combining `data.selection` with `val_dataset.split: val` or `test` is rejected. Validate, A/B, drift, and regression keep the official eval split. The resolved train config records a SHA-256 of the holdout index list so `reproduce` rebuilds the same split.
+
+Optional `data.max_samples` caps each of the train and val loaders after that split (seeded). The `*_smoke.yml` train configs set this so `make demo` stays cheap on CPU. YOLO smoke configs use `train.yolo_kwargs.fraction` instead.
 
 ### Transform recipes
 

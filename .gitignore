@@ -245,6 +245,9 @@ datasets/
 tiny-imagenet-200/
 tiny-imagenet-200.zip
 
+# Generated Part 1 summaries (`make demo` / `make part1-report`)
+reports/part1/
+
 # Model weights & training artifacts
 *.pt
 *.pth

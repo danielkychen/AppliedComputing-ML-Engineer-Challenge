@@ -294,6 +294,40 @@ def _selection_subset(
     return ClassificationSubset(dataset, indices)
 
 
+def cap_classification_dataset(
+    dataset: Dataset,
+    max_samples: int | None,
+    *,
+    seed: int = DEFAULT_SELECTION_SEED,
+) -> Dataset:
+    """Return a seeded subset of ``dataset`` with at most ``max_samples`` rows.
+
+    Args:
+        dataset: Classification dataset or subset wrapper.
+        max_samples: Cap on the number of samples. ``None`` leaves ``dataset``
+            unchanged.
+        seed: RNG seed used to choose which rows to keep.
+
+    Returns:
+        ``dataset`` when no cap applies, otherwise a ``ClassificationSubset``.
+
+    Raises:
+        ValueError: ``max_samples`` is set and is not a positive integer.
+    """
+    if max_samples is None:
+        return dataset
+    cap = int(max_samples)
+    if cap <= 0:
+        raise ValueError("max_samples must be > 0")
+    n_rows = len(dataset)
+    if cap >= n_rows:
+        return dataset
+    indices = list(range(n_rows))
+    random.Random(int(seed)).shuffle(indices)
+    chosen = sorted(indices[:cap])
+    return ClassificationSubset(dataset, chosen)
+
+
 def build_dataset(
     name: str,
     split: str,
