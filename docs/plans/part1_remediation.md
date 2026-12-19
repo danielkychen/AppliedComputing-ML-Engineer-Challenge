@@ -90,8 +90,10 @@ Do F2 and F3 first, before any lanes start.
 Some PRs need a person to run them:
 
 - **B4:** an agent writes the sweep script; the human runs it and picks the defaults.
-- **C6:** the human sizes the epochs from the throughput they measure.
+- **C6:** an agent adds timing and the configs; the human runs the timing config and sets the EfficientNet epochs.
 - **E3:** the human runs the pipeline with no agents running.
+
+The [human checklist](#human-checklist) at the end lists every manual step in order.
 
 After E3, run D3, E4, E5 and E6.
 
@@ -353,21 +355,33 @@ So the reported accuracy is optimistic.
 
 **Change:**
 
-- First measure images per second for EfficientNet-B0 on this CPU, then size the run to finish in about 2–3 hours.
+- Record training speed and time. The classifier trainer prints the wall time and train images per second for each epoch, plus the run's total wall time, and writes them to `metrics.json` and MLflow. YOLO reports the total wall time Ultralytics records, in the same places.
 - EfficientNet:
   - unfreeze the last 2 feature blocks (`freeze.except_last_n: 2`);
   - use recipe `@2`, with mixing and label smoothing 0.1;
   - bf16, gradient clipping at 1.0;
   - per-step cosine with about 0.5 epoch of warmup;
   - select on `holdout`;
-  - set the number of epochs from that measurement.
+  - set the number of epochs from the timing run (below).
 - ResNet-50: keep head-only (the card already says so), and switch to the holdout split and per-step schedule.
 - YOLOv8n: 10–20 epochs on the COCO sample.
 - Keep a `*_smoke.yml` per model for CI and `make demo`.
+- Add `configs/train/efficientnet_b0_tiny_imagenet_timing.yml`: the production config with `max_samples: 2000`, `epochs: 1` and its own `output_dir`.
+- Keep the A/B test meaningful. `write_challenger_train_config` in `models/part1.py` builds the classifier challenger by unfreezing the last 2 blocks, which the new EfficientNet production config already does. Make the challenger flip the freeze instead:
+  - head-only production gets a challenger with the last 2 blocks unfrozen (ResNet-50);
+  - partly unfrozen production gets a head-only challenger (EfficientNet).
 
-**Tests:** `tests/models/test_shipped_configs.py` covers the new files automatically.
+  E3's A/B test then still compares head-only training with partial unfreezing, as E1 intends.
 
-**Done when:** all three configs train to completion on CPU and the wall time is recorded in the run.
+**Sizing the run (human):**
+
+1. With no agents running, run `make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet_timing.yml ALLOW_DIRTY=1` and note the train images per second.
+2. Epochs = target hours × 3,600 × images per second ÷ 90,000 (the Tiny ImageNet `train_fit` images).
+3. Aim for about 1.5 hours per training run. `make part1` trains each model twice (production and challenger), so EfficientNet takes about 3 hours of E3.
+
+**Tests:** `tests/models/test_shipped_configs.py` covers the new files automatically. Add tests for the timing fields in `metrics.json` and for the challenger's freeze flip.
+
+**Done when:** the timing run reports images per second, the EfficientNet epochs come from it, and the smoke configs train in CI. The full-length runs behind the published results happen in E3, which records their wall time.
 
 ## Phase D — Validation coverage and evidence
 
@@ -460,6 +474,7 @@ Phase E produces what a reviewer actually reads: one reproducible CPU run per mo
 - On a clean tree, run `make part1` for all three models, then `make benchmarks` and `make part1-report`.
 - Commit `benchmarks/*`, `reports/part1/*`, the B4 sweep tables and the D2 drift calibration tables. Delete the stale Dec 7 files.
 - Record the machine, the wall time per step and the git SHA at the top of each report.
+- Budget for two trainings per model: `make part1` trains production and challenger. With C6's target of about 1.5 hours a run, EfficientNet alone takes about 3 hours.
 
 **Tests:** none beyond CI; this PR is data.
 
@@ -622,7 +637,26 @@ Training, optimize and validate refuse to run on a dirty git tree. Commit before
 ## Open questions
 
 - [ ] **Third model:** does the reviewer expect image similarity search (F5) as the third model, or are two classifiers plus a detector enough? This decides whether F5 is optional.
-- [ ] **CPU time budget for C6 / E3:** how many hours can the full CPU run take? The answer sets the EfficientNet epochs and image size.
+- [ ] **CPU time budget for C6 / E3:** how many hours can the full CPU run take? C6 assumes about 1.5 hours per training run, so about 3 hours for EfficientNet in E3 (production plus challenger). A different budget changes the EfficientNet epochs.
 - [ ] **GPU users after F2:** is a CPU-only default lock acceptable, with GPU documented as an override?
 - [ ] **What to commit from E3:** only the summaries, as proposed? Or also the small ONNX INT8 files, through Git LFS or a release asset, so reviewers can run inference without retraining?
 - [ ] **Dataset pins:** keep raw catalog UUIDs in configs, or also accept `slug@version` pins that resolve to the same deterministic `uuid5`? This isn't planned as a PR yet.
+
+## Human checklist
+
+These steps need a person, this machine and no agents running. Do them in order, after the code-only PRs have merged: B3, A3, E2, B4 (sweep script, current defaults kept) and C6 (timing and configs, with a placeholder of `epochs: 3`).
+
+D3, E4, E5 and E6 come after step 8, because they use E3's results.
+
+- [ ] **1. Set up the catalog:** run `make db-up`, `make db-init` and `make dataset-seed`. Training needs Postgres.
+- [ ] **2. C6, measure speed:** run `make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet_timing.yml` and note the train images per second.
+- [ ] **3. C6, set the epochs:** epochs = 1.5 × 3,600 × images per second ÷ 90,000. Replace the placeholder in `configs/train/efficientnet_b0_tiny_imagenet.yml` and merge it.
+- [ ] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights.
+- [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults and the sweep tables.
+- [ ] **6. E3, run the pipeline:** on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`.
+- [ ] **7. E3, calibrate drift:** run `uv run python scripts/drift_calibration.py --config configs/drift/<model>.yml` for the two classifiers. Commit after each run, because the script refuses a dirty tree.
+- [ ] **8. E3, publish the results:** run `make benchmarks`, then commit `benchmarks/` and the reports. `reports/part1/` is gitignored, so add it with `git add -f reports/part1`.
+- [ ] **9. D3, check the gates:** once an agent has set the gates, run `make validate CONFIG=…` for each model. E3's checkpoints should pass and a deliberately degraded one should fail.
+- [ ] **10. E4, regenerate the cards:** once the `--out` option has merged, run `uv run python -m models.model_cli card --id <uuid> --out docs/model_cards/` for each E3 model, then commit the cards.
+
+Before step 6, settle the open questions above about the third model, the CPU time budget and what to commit from E3.
