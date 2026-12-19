@@ -17,11 +17,13 @@ from models.optimization.formats import (
     ONNX,
     ONNX_FP32,
     ONNX_INT8,
+    ONNX_INT8_DYNAMIC,
     ExportResult,
 )
 from models.optimization.onnx_export import export_classifier_onnx
 from models.optimization.ort_quantize import (
     build_calibration_loader,
+    quantize_onnx_dynamic,
     quantize_onnx_static,
 )
 from models.optimization.tensorrt_utils import (
@@ -85,9 +87,10 @@ def _resolve_int8_engine_inputs(
 
 
 def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
-    """Run classifier ONNX / INT8 / optional TensorRT builds.
+    """Run classifier ONNX / static INT8 / dynamic INT8 / optional TensorRT.
 
     Engine formats are skipped (not fatal) when CUDA/``trtexec`` is missing.
+    ``onnx_int8_dynamic`` needs the FP32 graph and no calibration data.
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_classifier(config, device)
@@ -103,6 +106,7 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
 
     onnx_path = export_dir / "model.onnx"
     int8_path = export_dir / "model_int8.onnx"
+    int8_dynamic_path = export_dir / "model_int8_dynamic.onnx"
     engine_fp16 = export_dir / "model_fp16.engine"
     engine_int8 = export_dir / "model_int8.engine"
     calib_cache = export_dir / "calib.cache"
@@ -113,7 +117,9 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
         ENGINE_INT8 in formats and config.calibration.dataset is not None
     )
 
-    needs_onnx = bool({ONNX, ONNX_INT8} & formats or formats & ENGINE_FORMATS)
+    needs_onnx = bool(
+        {ONNX, ONNX_INT8, ONNX_INT8_DYNAMIC} & formats or formats & ENGINE_FORMATS
+    )
     if needs_onnx:
         export_classifier_onnx(
             model,
@@ -152,6 +158,18 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
                 runs=config.benchmark.runs,
                 intra_op_threads=config.benchmark.intra_op_threads,
             )
+
+    if ONNX_INT8_DYNAMIC in formats:
+        quantize_onnx_dynamic(onnx_path, int8_dynamic_path)
+        artifacts[ONNX_INT8_DYNAMIC] = str(int8_dynamic_path)
+        metrics["files"]["model_int8_dynamic.onnx"] = onnx_file_metrics(
+            int8_dynamic_path,
+            image_size=config.export.image_size,
+            batch_size=config.export.batch_size,
+            warmup=config.benchmark.warmup,
+            runs=config.benchmark.runs,
+            intra_op_threads=config.benchmark.intra_op_threads,
+        )
 
     def build_fp16() -> Path:
         status_path = build_engine_with_trtexec(

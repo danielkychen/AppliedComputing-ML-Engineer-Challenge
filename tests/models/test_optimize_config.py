@@ -285,6 +285,27 @@ def test_load_optimize_config_classifier_onnx_only(tmp_path: Path):
     assert loaded.model.mlflow_model_uri == _FAKE_URI
 
 
+def test_load_optimize_config_accepts_onnx_int8_dynamic(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"fake")
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            num_classes=10,
+            weights_path=str(weights),
+        ),
+        "export": {"formats": ["onnx", "onnx_int8_dynamic"]},
+        "calibration": {},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    loaded = load_optimize_config(path)
+    assert isinstance(loaded, ClassifyOptimizeConfig)
+    assert loaded.export.formats == ["onnx", "onnx_int8_dynamic"]
+    assert loaded.calibration.dataset is None
+
+
 def test_load_optimize_config_requires_calib_dataset_for_int8(tmp_path: Path):
     weights = tmp_path / "best.pt"
     weights.write_bytes(b"fake")
