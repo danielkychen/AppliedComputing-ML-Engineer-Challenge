@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from models.optimization.formats import file_size_mb
+from models.optimization.formats import artifact_size_mb, file_size_mb
 
 _DEFAULT_WARMUP = 5
 _DEFAULT_RUNS = 20
@@ -260,7 +260,7 @@ def onnx_file_metrics(
     runs: int = _DEFAULT_RUNS,
 ) -> dict[str, Any]:
     """Size (+ optional CPU/GPU ORT latency) metrics for an ONNX file."""
-    metrics: dict[str, Any] = {"size_mb": file_size_mb(path)}
+    metrics: dict[str, Any] = {"size_mb": artifact_size_mb(path)}
     if not benchmark:
         return metrics
 

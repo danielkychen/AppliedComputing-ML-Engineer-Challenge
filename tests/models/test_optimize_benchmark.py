@@ -13,6 +13,68 @@ from models.optimization.benchmark import (
     format_benchmark_report,
     onnx_file_metrics,
 )
+from models.optimization.formats import (
+    artifact_size_mb,
+    file_size_mb,
+    onnx_artifact_files,
+)
+
+
+def _write_tiny_external_onnx(directory: Path) -> tuple[Path, Path]:
+    """Export a tiny ONNX graph whose weights live in a sidecar file."""
+    import onnx
+    import torch
+    from torch import nn
+
+    class Tiny(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fc = nn.Linear(256, 256)
+
+        def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+            return self.fc(inputs)
+
+    embedded = directory / "embedded.onnx"
+    graph = directory / "model.onnx"
+    model = Tiny().eval()
+    dummy = torch.randn(1, 256)
+    torch.onnx.export(
+        model,
+        (dummy,),
+        str(embedded),
+        input_names=["input"],
+        output_names=["logits"],
+        opset_version=18,
+        dynamo=True,
+        external_data=False,
+    )
+    onnx.save_model(
+        onnx.load(str(embedded)),
+        str(graph),
+        save_as_external_data=True,
+        all_tensors_to_one_file=True,
+        location="model.onnx.data",
+        size_threshold=1024,
+    )
+    embedded.unlink()
+    sidecar = directory / "model.onnx.data"
+    assert graph.is_file() and sidecar.is_file()
+    assert sidecar.stat().st_size > 0
+    return graph, sidecar
+
+
+def test_onnx_artifact_files_and_size_include_external_data(tmp_path: Path):
+    graph, sidecar = _write_tiny_external_onnx(tmp_path)
+    files = onnx_artifact_files(graph)
+    assert files[0] == graph
+    assert sidecar in files
+    expected = file_size_mb(graph) + file_size_mb(sidecar)
+    assert artifact_size_mb(graph) == pytest.approx(expected)
+    assert artifact_size_mb(graph) > file_size_mb(graph)
+    metrics = onnx_file_metrics(
+        graph, image_size=32, batch_size=1, benchmark=False
+    )
+    assert metrics["size_mb"] == pytest.approx(expected)
 
 
 def test_format_benchmark_report_includes_cpu_and_gpu():

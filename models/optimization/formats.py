@@ -54,3 +54,65 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
 def file_size_mb(path: Path) -> float:
     """Return file size in mebibytes."""
     return path.stat().st_size / (1024 * 1024)
+
+
+def onnx_artifact_files(path: Path) -> list[Path]:
+    """Return an ONNX graph and every external-data file it names.
+
+    Locations are read with ``onnx.load(..., load_external_data=False)`` and
+    resolved relative to the model directory. Invalid ONNX yields ``[path]``
+    so callers can still size dummy or truncated files.
+
+    Args:
+        path: Path to an ``.onnx`` graph.
+
+    Returns:
+        The graph path followed by unique sidecar paths, sorted by location.
+    """
+    files = [path]
+    try:
+        import onnx
+        from onnx.external_data_helper import (
+            ExternalDataInfo,
+            _get_all_tensors,
+            uses_external_data,
+        )
+
+        model = onnx.load(path, load_external_data=False)
+    except Exception:  # noqa: BLE001 — invalid graphs still have a file size
+        return files
+
+    seen = {path.resolve()}
+    extras: list[Path] = []
+    for tensor in _get_all_tensors(model):
+        if not uses_external_data(tensor):
+            continue
+        location = ExternalDataInfo(tensor).location
+        if not location:
+            continue
+        sidecar = Path(location)
+        if not sidecar.is_absolute():
+            sidecar = path.parent / sidecar
+        resolved = sidecar.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        extras.append(sidecar)
+    extras.sort(key=lambda item: item.as_posix())
+    return files + extras
+
+
+def artifact_size_mb(path: Path) -> float:
+    """Return ONNX graph size plus named external-data files, in mebibytes.
+
+    Args:
+        path: Path to an ``.onnx`` graph.
+
+    Returns:
+        Combined size of existing files from :func:`onnx_artifact_files`.
+    """
+    total = file_size_mb(path)
+    for item in onnx_artifact_files(path)[1:]:
+        if item.is_file():
+            total += file_size_mb(item)
+    return total
