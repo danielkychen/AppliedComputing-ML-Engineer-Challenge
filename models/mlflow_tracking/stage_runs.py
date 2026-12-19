@@ -189,6 +189,9 @@ class OptimizeRunSpec:
 _MLFLOW_PARAM_VALUE_MAX = 500
 
 
+_LATENCY_STAT_KEYS = ("p50", "p90", "p99", "mean", "std", "throughput_ips")
+
+
 def flatten_export_file_metrics(export_metrics: Mapping[str, Any]) -> dict[str, float]:
     """Turn export_metrics.json-style payload into scalar MLflow metrics."""
     flat: dict[str, float] = {}
@@ -205,6 +208,14 @@ def flatten_export_file_metrics(export_metrics: Mapping[str, Any]) -> dict[str, 
                 flat[f"{stem}__{key}"] = float(value)
                 if key not in flat and "model_onnx" == stem:
                     flat[key] = float(value)
+        for device in ("cpu", "gpu"):
+            stats = entry.get(f"latency_{device}")
+            if not isinstance(stats, Mapping):
+                continue
+            for key in _LATENCY_STAT_KEYS:
+                value = stats.get(key)
+                if isinstance(value, (int, float)):
+                    flat[f"{stem}__{device}_{key}"] = float(value)
     return flat
 
 

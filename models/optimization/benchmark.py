@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import platform
 import re
 import shutil
 import subprocess
@@ -13,8 +15,10 @@ import numpy as np
 
 from models.optimization.formats import artifact_size_mb, file_size_mb
 
-_DEFAULT_WARMUP = 5
-_DEFAULT_RUNS = 20
+_DEFAULT_WARMUP = 10
+_DEFAULT_RUNS = 100
+_DEFAULT_INTRA_OP_THREADS = 0
+_CUDA_NOT_AVAILABLE = "CUDA not available"
 _TRTEXEC_MEDIAN_RE = re.compile(
     r"GPU Compute Time:.*?median\s*=\s*([\d.]+)\s*ms",
     re.IGNORECASE | re.DOTALL,
@@ -25,9 +29,227 @@ _TRTEXEC_MEAN_RE = re.compile(
 )
 
 
+def latency_stats(samples_ms: list[float], *, batch_size: int) -> dict[str, float]:
+    """Summarize timed latencies as percentiles, mean, std and throughput.
+
+    Args:
+        samples_ms: Per-run latencies in milliseconds.
+        batch_size: Images processed in each timed run.
+
+    Returns:
+        Dict with ``p50``, ``p90``, ``p99``, ``mean``, ``std`` and
+        ``throughput_ips`` (images per second at p50).
+
+    Raises:
+        ValueError: If ``samples_ms`` is empty or ``batch_size`` is not positive.
+    """
+    if not samples_ms:
+        raise ValueError("samples_ms must be non-empty")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be > 0")
+    values = np.asarray(samples_ms, dtype=np.float64)
+    p50 = float(np.percentile(values, 50))
+    throughput = (float(batch_size) * 1000.0 / p50) if p50 > 0 else 0.0
+    return {
+        "p50": p50,
+        "p90": float(np.percentile(values, 90)),
+        "p99": float(np.percentile(values, 99)),
+        "mean": float(values.mean()),
+        "std": float(values.std(ddof=0)),
+        "throughput_ips": throughput,
+    }
+
+
+def _cpuinfo_text() -> str:
+    path = Path("/proc/cpuinfo")
+    if path.is_file():
+        return path.read_text(encoding="utf-8", errors="replace")
+    try:
+        import cpuinfo  # type: ignore[import-not-found]
+    except ImportError:
+        return ""
+    info = cpuinfo.get_cpu_info()
+    flags = " ".join(str(flag) for flag in info.get("flags") or [])
+    model = str(info.get("brand_raw") or info.get("brand") or "")
+    cores = info.get("count")
+    lines = [f"model name\t: {model}", f"flags\t\t: {flags}"]
+    if cores is not None:
+        lines.append(f"cpu cores\t: {cores}")
+    return "\n".join(lines)
+
+
+def _parse_cpuinfo(text: str) -> tuple[str, int, set[str]]:
+    model = ""
+    flags: set[str] = set()
+    physical_ids: set[tuple[str, str]] = set()
+    cpu_cores: int | None = None
+    physical_id = "0"
+    core_id: str | None = None
+
+    def _flush_core() -> None:
+        nonlocal core_id
+        if core_id is not None:
+            physical_ids.add((physical_id, core_id))
+            core_id = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            _flush_core()
+            physical_id = "0"
+            continue
+        if ":" not in line:
+            continue
+        key, value = (part.strip() for part in line.split(":", 1))
+        key_l = key.lower()
+        if key_l in {"model name", "cpu model", "hardware"} and not model:
+            model = value
+        elif key_l == "flags" or key_l == "features":
+            flags.update(value.lower().split())
+        elif key_l == "physical id":
+            physical_id = value
+        elif key_l == "core id":
+            core_id = value
+        elif key_l == "cpu cores" and cpu_cores is None:
+            try:
+                cpu_cores = int(value)
+            except ValueError:
+                pass
+    _flush_core()
+
+    if physical_ids:
+        cores = len(physical_ids)
+    elif cpu_cores is not None:
+        cores = cpu_cores
+    else:
+        cores = os.cpu_count() or 1
+    if not model:
+        model = platform.processor() or platform.machine() or "unknown"
+    return model, cores, flags
+
+
+def collect_benchmark_environment() -> dict[str, Any]:
+    """Collect CPU, ISA and ONNX Runtime metadata for a benchmark run.
+
+    Returns:
+        Mapping with CPU model, physical core count, AVX2 / AVX-512 / VNNI
+        flags, ORT version and available execution providers.
+    """
+    model, cores, flags = _parse_cpuinfo(_cpuinfo_text())
+    vnni = bool(
+        flags
+        & {
+            "avx512_vnni",
+            "avx512vnni",
+            "avx_vnni",
+            "avxvnni",
+        }
+    )
+    avx512 = any(flag.startswith("avx512") for flag in flags)
+    environment: dict[str, Any] = {
+        "cpu_model": model,
+        "cpu_physical_cores": cores,
+        "avx2": "avx2" in flags,
+        "avx512": avx512,
+        "vnni": vnni,
+        "ort_version": None,
+        "ort_providers": [],
+    }
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return environment
+    environment["ort_version"] = getattr(ort, "__version__", None)
+    environment["ort_providers"] = list(ort.get_available_providers())
+    return environment
+
+
+def environment_mlflow_params(environment: dict[str, Any]) -> dict[str, str]:
+    """Flatten an environment block into string MLflow params.
+
+    Args:
+        environment: Mapping from :func:`collect_benchmark_environment`.
+
+    Returns:
+        ``env_*`` params suitable for ``log_optimize_run``.
+    """
+    providers = environment.get("ort_providers") or []
+    if isinstance(providers, (list, tuple)):
+        providers_txt = ",".join(str(item) for item in providers)
+    else:
+        providers_txt = str(providers)
+    return {
+        "env_cpu_model": str(environment.get("cpu_model") or ""),
+        "env_cpu_physical_cores": str(environment.get("cpu_physical_cores") or ""),
+        "env_avx2": str(bool(environment.get("avx2"))).lower(),
+        "env_avx512": str(bool(environment.get("avx512"))).lower(),
+        "env_vnni": str(bool(environment.get("vnni"))).lower(),
+        "env_ort_version": str(environment.get("ort_version") or ""),
+        "env_ort_providers": providers_txt,
+    }
+
+
+def environment_from_mlflow_params(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Rebuild an environment block from MLflow optimize params.
+
+    Args:
+        params: Run params that may include ``env_*`` keys.
+
+    Returns:
+        Environment mapping, or ``None`` when no CPU model was logged.
+    """
+    model = params.get("env_cpu_model")
+    if not model:
+        return None
+
+    def _flag(key: str) -> bool:
+        return str(params.get(key, "")).lower() in {"1", "true", "yes"}
+
+    cores_raw = params.get("env_cpu_physical_cores")
+    try:
+        cores = int(cores_raw) if cores_raw not in (None, "") else None
+    except (TypeError, ValueError):
+        cores = None
+    providers_raw = str(params.get("env_ort_providers") or "")
+    providers = [item for item in providers_raw.split(",") if item]
+    return {
+        "cpu_model": str(model),
+        "cpu_physical_cores": cores,
+        "avx2": _flag("env_avx2"),
+        "avx512": _flag("env_avx512"),
+        "vnni": _flag("env_vnni"),
+        "ort_version": params.get("env_ort_version") or None,
+        "ort_providers": providers,
+    }
+
+
 def _median_ms(samples: list[float]) -> float:
     ordered = sorted(samples)
     return ordered[len(ordered) // 2]
+
+
+def _session_options(*, intra_op_threads: int) -> Any:
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    options.intra_op_num_threads = int(intra_op_threads)
+    return options
+
+
+def _make_ort_session(
+    onnx_path: Path,
+    *,
+    providers: list[str],
+    intra_op_threads: int,
+) -> Any:
+    import onnxruntime as ort
+
+    return ort.InferenceSession(
+        str(onnx_path),
+        sess_options=_session_options(intra_op_threads=intra_op_threads),
+        providers=providers,
+    )
 
 
 def _resolve_onnx_feed(
@@ -58,7 +280,8 @@ def _time_ort_session(
     *,
     warmup: int,
     runs: int,
-) -> float:
+    batch_size: int,
+) -> dict[str, float]:
     for _ in range(warmup):
         session.run(None, feed)
     times: list[float] = []
@@ -66,7 +289,26 @@ def _time_ort_session(
         start = time.perf_counter()
         session.run(None, feed)
         times.append((time.perf_counter() - start) * 1000.0)
-    return _median_ms(times)
+    return latency_stats(times, batch_size=batch_size)
+
+
+def _is_cuda_unavailable(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return (
+        "cudaexecutionprovider is not available" in text
+        or "cuda not available" in text
+        or "cuda is not available" in text
+    )
+
+
+def _store_latency_stats(
+    metrics: dict[str, Any],
+    *,
+    device: str,
+    stats: dict[str, float],
+) -> None:
+    metrics[f"latency_{device}"] = dict(stats)
+    metrics[f"latency_ms_{device}"] = float(stats["p50"])
 
 
 def benchmark_onnx(
@@ -76,17 +318,32 @@ def benchmark_onnx(
     batch_size: int,
     warmup: int = _DEFAULT_WARMUP,
     runs: int = _DEFAULT_RUNS,
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
     providers: list[str] | None = None,
-) -> float:
-    """Return median ORT latency in milliseconds for ``providers``."""
-    import onnxruntime as ort
+) -> dict[str, float]:
+    """Return ORT latency stats for ``providers``.
 
-    session = ort.InferenceSession(
-        str(onnx_path),
+    Args:
+        onnx_path: Exported ONNX graph.
+        image_size: Spatial size used when an input dim is dynamic.
+        batch_size: Batch size used when the leading dim is dynamic.
+        warmup: Untimed warmup iterations.
+        runs: Timed iterations.
+        intra_op_threads: ORT intra-op thread count (``0`` = runtime default).
+        providers: Execution providers; defaults to CPU.
+
+    Returns:
+        Stats dict from :func:`latency_stats`.
+    """
+    session = _make_ort_session(
+        onnx_path,
         providers=providers or ["CPUExecutionProvider"],
+        intra_op_threads=intra_op_threads,
     )
     feed = _resolve_onnx_feed(session, image_size=image_size, batch_size=batch_size)
-    return _time_ort_session(session, feed, warmup=warmup, runs=runs)
+    return _time_ort_session(
+        session, feed, warmup=warmup, runs=runs, batch_size=batch_size
+    )
 
 
 def benchmark_onnx_cpu(
@@ -96,14 +353,16 @@ def benchmark_onnx_cpu(
     batch_size: int,
     runs: int = _DEFAULT_RUNS,
     warmup: int = _DEFAULT_WARMUP,
-) -> float:
-    """Return median CPU ORT latency in milliseconds."""
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
+) -> dict[str, float]:
+    """Return CPU ORT latency stats."""
     return benchmark_onnx(
         onnx_path,
         image_size=image_size,
         batch_size=batch_size,
         warmup=warmup,
         runs=runs,
+        intra_op_threads=intra_op_threads,
         providers=["CPUExecutionProvider"],
     )
 
@@ -115,17 +374,19 @@ def benchmark_onnx_gpu(
     batch_size: int,
     runs: int = _DEFAULT_RUNS,
     warmup: int = _DEFAULT_WARMUP,
-) -> float:
-    """Return median CUDA ORT latency, or raise if CUDA EP is unavailable."""
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
+) -> dict[str, float]:
+    """Return CUDA ORT latency stats, or raise if CUDA EP is unavailable."""
     import onnxruntime as ort
 
     available = ort.get_available_providers()
     if "CUDAExecutionProvider" not in available:
         raise RuntimeError("CUDAExecutionProvider is not available in onnxruntime")
 
-    session = ort.InferenceSession(
-        str(onnx_path),
+    session = _make_ort_session(
+        onnx_path,
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
+        intra_op_threads=intra_op_threads,
     )
     active = list(session.get_providers())
     if "CUDAExecutionProvider" not in active:
@@ -134,7 +395,9 @@ def benchmark_onnx_gpu(
             f"to {active}"
         )
     feed = _resolve_onnx_feed(session, image_size=image_size, batch_size=batch_size)
-    return _time_ort_session(session, feed, warmup=warmup, runs=runs)
+    return _time_ort_session(
+        session, feed, warmup=warmup, runs=runs, batch_size=batch_size
+    )
 
 
 def _parse_trtexec_latency_ms(output: str) -> float:
@@ -258,35 +521,46 @@ def onnx_file_metrics(
     benchmark: bool = True,
     warmup: int = _DEFAULT_WARMUP,
     runs: int = _DEFAULT_RUNS,
+    intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS,
 ) -> dict[str, Any]:
-    """Size (+ optional CPU/GPU ORT latency) metrics for an ONNX file."""
+    """Size (+ optional CPU/GPU ORT latency stats) metrics for an ONNX file."""
     metrics: dict[str, Any] = {"size_mb": artifact_size_mb(path)}
     if not benchmark:
         return metrics
 
     errors: list[str] = []
+    skipped: dict[str, str] = {}
     try:
-        metrics["latency_ms_cpu"] = benchmark_onnx_cpu(
+        cpu_stats = benchmark_onnx_cpu(
             path,
             image_size=image_size,
             batch_size=batch_size,
             warmup=warmup,
             runs=runs,
+            intra_op_threads=intra_op_threads,
         )
+        _store_latency_stats(metrics, device="cpu", stats=cpu_stats)
     except Exception as exc:  # noqa: BLE001 — keep export successful
         errors.append(f"cpu: {exc}")
 
     try:
-        metrics["latency_ms_gpu"] = benchmark_onnx_gpu(
+        gpu_stats = benchmark_onnx_gpu(
             path,
             image_size=image_size,
             batch_size=batch_size,
             warmup=warmup,
             runs=runs,
+            intra_op_threads=intra_op_threads,
         )
+        _store_latency_stats(metrics, device="gpu", stats=gpu_stats)
     except Exception as exc:  # noqa: BLE001 — GPU is optional
-        errors.append(f"gpu: {exc}")
+        if _is_cuda_unavailable(exc):
+            skipped["gpu"] = _CUDA_NOT_AVAILABLE
+        else:
+            errors.append(f"gpu: {exc}")
 
+    if skipped:
+        metrics["skipped"] = skipped
     if errors:
         metrics["latency_error"] = "; ".join(errors)
     return metrics
@@ -318,6 +592,15 @@ def engine_file_metrics(
     return metrics
 
 
+def _cpu_p50_ms(entry: dict[str, Any]) -> float | None:
+    stats = entry.get("latency_cpu")
+    if isinstance(stats, dict) and stats.get("p50") is not None:
+        return float(stats["p50"])
+    if "latency_ms_cpu" in entry:
+        return float(entry["latency_ms_cpu"])
+    return None
+
+
 def format_benchmark_report(metrics: dict[str, Any]) -> str:
     """Pretty-print per-file size / latency metrics for the terminal."""
     files = metrics.get("files") or {}
@@ -327,12 +610,29 @@ def format_benchmark_report(metrics: dict[str, Any]) -> str:
     lines = ["Benchmark results:"]
     for name, entry in files.items():
         parts = [f"size={float(entry.get('size_mb', 0.0)):.3f} MB"]
-        if "latency_ms_cpu" in entry:
-            parts.append(f"cpu={float(entry['latency_ms_cpu']):.3f} ms")
+        cpu_p50 = _cpu_p50_ms(entry)
+        raw_stats = entry.get("latency_cpu")
+        stats = raw_stats if isinstance(raw_stats, dict) else {}
+        if cpu_p50 is not None:
+            parts.append(f"cpu={cpu_p50:.3f} ms")
+            if stats.get("p90") is not None:
+                parts.append(f"p90={float(stats['p90']):.3f} ms")
+            if stats.get("throughput_ips") is not None:
+                parts.append(f"{float(stats['throughput_ips']):.2f} img/s")
+        gpu_stats = (
+            entry.get("latency_gpu")
+            if isinstance(entry.get("latency_gpu"), dict)
+            else {}
+        )
         if "latency_ms_gpu" in entry:
             parts.append(f"gpu={float(entry['latency_ms_gpu']):.3f} ms")
+        elif gpu_stats.get("p50") is not None:
+            parts.append(f"gpu={float(gpu_stats['p50']):.3f} ms")
+        skipped = entry.get("skipped") if isinstance(entry.get("skipped"), dict) else {}
+        if skipped.get("gpu") and "latency_ms_gpu" not in entry:
+            parts.append("gpu=n/a")
         if "latency_error" in entry and (
-            "latency_ms_cpu" not in entry and "latency_ms_gpu" not in entry
+            cpu_p50 is None and "latency_ms_gpu" not in entry
         ):
             parts.append(f"latency skipped ({entry['latency_error']})")
         elif "latency_error" in entry and "latency_ms_gpu" not in entry:
