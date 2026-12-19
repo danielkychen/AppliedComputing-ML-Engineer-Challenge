@@ -58,7 +58,7 @@ def build_dataloaders(
         batch_size: Loader batch size.
         num_workers: DataLoader workers.
         image_size: Resize/crop size forwarded to the recipe as ``$IMAGE_SIZE``.
-        transforms_recipe: Recipe name/path. Defaults to ``imagenet_classify``.
+        transforms_recipe: Recipe name/path. Defaults to ``imagenet_classify@1``.
         fraction: Holdout fraction for ``train_fit`` / ``holdout`` splits.
         seed: Split seed for ``train_fit`` / ``holdout`` splits.
         max_samples: Optional cap applied independently to the train and val
@@ -70,7 +70,7 @@ def build_dataloaders(
     train_name = str(train_spec["name"])
     val_name = str(val_spec["name"])
 
-    recipe = transforms_recipe or "imagenet_classify"
+    recipe = transforms_recipe or "imagenet_classify@1"
     transform_pair = load_transform_recipe(recipe, image_size=image_size)
 
     train_ds = build_dataset(

@@ -31,7 +31,7 @@ def test_cifar100_train_and_test_loaders():
         batch_size=8,
         num_workers=0,
         image_size=32,
-        transforms_recipe="cifar100_classify",
+        transforms_recipe="cifar100_classify@1",
     )
     images, labels = next(iter(loaders.train))
     assert images.shape[0] == 8
@@ -143,7 +143,7 @@ def test_build_eval_loader_reads_yolo_images(tmp_path: Path):
     root = _write_yolo_tree(tmp_path / "coco", n_images=3)
     eval_cfg = ValidateEvalConfig(
         dataset=DatasetSpec(name="yolo", root=str(root), split="val"),
-        transforms_recipe="imagenet_classify",
+        transforms_recipe="imagenet_classify@1",
         transforms_name="imagenet_classify",
         transforms_version="1",
         image_size=32,

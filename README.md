@@ -90,10 +90,11 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 ├── alembic/             # Alembic env + catalog schema revisions
 ├── alembic.ini          # Alembic config (URL from DATABASE_URL / database.yml)
 ├── docs/model_cards/    # Shipped starter model cards (ResNet / EfficientNet / YOLO)
+├── docs/images/         # Augmentation preview grids
 ├── outputs/model_cards/ # Catalog-backed cards from train/validate (gitignored)
 ├── benchmarks/          # Aggregated comparison reports (make benchmarks)
 ├── tests/               # Test suite
-├── scripts/             # Dataset download
+├── scripts/             # Dataset download and augmentation preview
 ├── datasets/            # Downloaded data (gitignored)
 ├── models/artifacts/    # Train/export outputs (gitignored)
 ├── models/mlflow/       # Local MLflow DB + artifacts (gitignored)
@@ -236,10 +237,22 @@ data:
   image_size: 224
   transforms:
     name: imagenet_classify   # or cifar100_classify
-    version: "1"
+    version: "1"              # shipped jobs still pin @1; @2 is available
 ```
 
-`$IMAGE_SIZE` in a recipe is replaced by `data.image_size`. Each recipe YAML declares `name` and `version`. Train, validate, A/B, drift, regression, and classifier INT8 calibration configs must pin that pair; unknown pairs fail with the valid list. Changing train or val steps requires a version bump. Add a new recipe by creating another YAML in `configs/transforms/` with `name`, `version`, and `train:` / `val:` step lists. Extra recipe directories can be appended with `TRANSFORMS_DIRS` (colon-separated, same as `PATH`). Duplicate `name@version` files are rejected.
+`$IMAGE_SIZE` in a recipe is replaced by `data.image_size`. Each recipe YAML declares `name` and `version`. Train, validate, A/B, drift, regression, and classifier INT8 calibration configs must pin that pair; unknown pairs fail with the valid list. Changing train or val steps requires a version bump. Add a new recipe by creating another YAML in `configs/transforms/` with `name`, `version`, and `train:` / `val:` step lists. Extra recipe directories can be appended with `TRANSFORMS_DIRS` (colon-separated, same as `PATH`). Duplicate `name@version` files are rejected. Short names resolve only when a single version exists; otherwise pass `name@version` or the YAML path.
+
+Recipe v2 (`imagenet_classify@2`, `cifar100_classify@2`) keeps the v1 val pipeline and changes train augmentation. ImageNet-style v2 uses `RandomResizedCrop` scale `0.35–1.0` instead of `0.08–1.0`, light `ColorJitter`, and `AugMix`. CIFAR-100 v2 keeps the v1 upsample / affine geometry and adds the same light jitter plus `AugMix`. `AugMix` is a project transform in `models/data/custom_transforms.py`; the recipe builder checks that registry before Albumentations. Shipped train configs still pin `@1` until the CPU fine-tune configs switch over.
+
+Preview a train recipe without downloading datasets:
+
+```bash
+uv run python scripts/preview_augmentations.py --recipe imagenet_classify@2
+```
+
+That writes a 4×4 grid to [`docs/images/imagenet_classify_v2_preview.png`](docs/images/imagenet_classify_v2_preview.png):
+
+![imagenet_classify@2 train augmentation preview](docs/images/imagenet_classify_v2_preview.png)
 
 ### Training hyperparameters
 

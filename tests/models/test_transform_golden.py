@@ -32,6 +32,12 @@ GOLDEN_VAL_HASHES = {
     ("imagenet_classify", "1"): (
         "c1d5ea8db15d17a957ed2088b42db9999ad91f0e52c9ae3584456f815dac3554"
     ),
+    ("cifar100_classify", "2"): (
+        "4db718252ba79a29638d149cecacb8f73144d24beffc0abde764d83ad576bf9b"
+    ),
+    ("imagenet_classify", "2"): (
+        "c1d5ea8db15d17a957ed2088b42db9999ad91f0e52c9ae3584456f815dac3554"
+    ),
 }
 
 # Canonical train+val step lists after ``$IMAGE_SIZE`` substitution at 224.
@@ -41,6 +47,12 @@ GOLDEN_STEP_HASHES = {
     ),
     ("imagenet_classify", "1"): (
         "517f083564275c062d51ebf7844ed46d692f059e38682724c64bee528527cc4f"
+    ),
+    ("cifar100_classify", "2"): (
+        "497c7d1fe84db8ce6c1c8ebc9ab931d8136e39d584814789d3adec7714109aee"
+    ),
+    ("imagenet_classify", "2"): (
+        "1a01e088cb672b6dd48efd8312f8e2208d5b72814e34cefbbbfb11741ef1a964"
     ),
 }
 
@@ -68,7 +80,12 @@ def _recipe_step_hash(path: Path, *, image_size: int = 224) -> str:
 
 @pytest.mark.parametrize(
     ("name", "version"),
-    [("cifar100_classify", "1"), ("imagenet_classify", "1")],
+    [
+        ("cifar100_classify", "1"),
+        ("imagenet_classify", "1"),
+        ("cifar100_classify", "2"),
+        ("imagenet_classify", "2"),
+    ],
 )
 def test_released_recipe_val_tensor_matches_golden(name: str, version: str):
     path = resolve_recipe_version(name, version)
