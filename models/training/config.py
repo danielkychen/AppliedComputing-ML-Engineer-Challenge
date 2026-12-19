@@ -31,6 +31,7 @@ _SUPPORTED_DATASET_NAMES = frozenset({"cifar100", "tiny_imagenet", "image_folder
 _CIFAR_SPLITS = frozenset({"train", "test", "val", "train_fit", "holdout"})
 _TINY_SPLITS = frozenset({"train", "val", "test", "train_fit", "holdout"})
 _SELECTION_TRAIN_SPLITS = frozenset({"train", "train_fit"})
+_SELECTION_SPLITS = frozenset({"train_fit", "holdout"})
 _OFFICIAL_EVAL_SPLITS = frozenset({"val", "test"})
 _METRIC_KEYS = frozenset({"train_loss", "train_accuracy", "val_loss", "val_accuracy"})
 _MONITOR_MODES = frozenset({"min", "max"})
@@ -880,17 +881,35 @@ def _validate_shared(
 
 
 def _validate_selection_splits(config: ClassifyTrainConfig) -> None:
-    """Require a holdout val split when ``data.selection`` is set."""
-    selection = config.data.selection
-    if selection is None:
-        return
-    if not 0.0 < float(selection.fraction) < 1.0:
-        raise ValueError("data.selection.fraction must be in (0, 1)")
+    """Keep ``train_fit`` / ``holdout`` paired with ``data.selection``.
+
+    Selection splits are carved from one train catalog row. Using them without
+    ``data.selection``, or pointing train and val at different datasets, would
+    let checkpoint selection see images that also appear in the fit split.
+    """
     train = config.data.train_dataset
     val = config.data.val_dataset
     assert train is not None and val is not None
     train_split = train.split.lower()
     val_split = val.split.lower()
+    selection = config.data.selection
+    if selection is None:
+        leaked = [
+            f"{role}={split}"
+            for role, split in (
+                ("train_dataset.split", train_split),
+                ("val_dataset.split", val_split),
+            )
+            if split in _SELECTION_SPLITS
+        ]
+        if leaked:
+            raise ValueError(
+                "train_fit and holdout require data.selection; "
+                f"got {', '.join(leaked)} without data.selection"
+            )
+        return
+    if not 0.0 < float(selection.fraction) < 1.0:
+        raise ValueError("data.selection.fraction must be in (0, 1)")
     if train_split not in _SELECTION_TRAIN_SPLITS:
         raise ValueError(
             "data.selection requires train_dataset.split to be train or train_fit, "
@@ -905,6 +924,23 @@ def _validate_selection_splits(config: ClassifyTrainConfig) -> None:
     if val_split != "holdout":
         raise ValueError(
             f"data.selection requires val_dataset.split: holdout, got '{val.split}'"
+        )
+    if train.dataset_id != val.dataset_id:
+        raise ValueError(
+            "data.selection requires train_dataset and val_dataset to pin the "
+            f"same dataset_id, got {train.dataset_id!r} and {val.dataset_id!r}"
+        )
+    if (train.name or "").lower() != (val.name or "").lower():
+        raise ValueError(
+            "data.selection requires train_dataset and val_dataset to resolve "
+            f"to the same dataset, got {train.name!r} and {val.name!r}"
+        )
+    train_root = Path(train.root or "").resolve() if train.root else None
+    val_root = Path(val.root or "").resolve() if val.root else None
+    if train_root != val_root:
+        raise ValueError(
+            "data.selection requires train_dataset and val_dataset to share "
+            f"the same root, got {train.root!r} and {val.root!r}"
         )
 
 

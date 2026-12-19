@@ -39,8 +39,14 @@ def _selection_lineage(config: ClassifyTrainConfig) -> dict[str, Any]:
     """
     selection = config.data.selection
     train = config.data.train_dataset
+    val = config.data.val_dataset
     if selection is None or train is None:
         raise ValueError("selection lineage requires data.selection and train_dataset")
+    if val is None or train.dataset_id != val.dataset_id or train.root != val.root:
+        raise ValueError(
+            "selection lineage requires train_dataset and val_dataset to "
+            "resolve to the same catalog row and root"
+        )
     labels = classification_train_labels(train.name or "", train.root)
     train_fit, holdout = stratified_holdout_indices(
         labels, fraction=selection.fraction, seed=selection.seed

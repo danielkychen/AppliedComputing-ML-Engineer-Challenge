@@ -365,3 +365,62 @@ def test_selection_rejects_unknown_keys(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="data.selection"):
         load_train_config(path)
+
+
+def test_holdout_split_requires_selection(catalog_db: Path, tmp_path: Path) -> None:
+    root = tmp_path / "cifar"
+    root.mkdir()
+    dataset_id = register_catalog_dataset(
+        slug="cifar_holdout_no_selection",
+        format="cifar100",
+        root=root,
+        num_classes=100,
+    )
+    path = tmp_path / "holdout_no_selection.yml"
+    path.write_text(
+        yaml.dump(
+            {
+                "model": {"architecture": "resnet", "variant": "resnet18"},
+                "data": {
+                    "train_dataset": {"dataset_id": dataset_id, "split": "train"},
+                    "val_dataset": {"dataset_id": dataset_id, "split": "holdout"},
+                    "transforms": {"name": "cifar100_classify", "version": "1"},
+                },
+                "train": {"epochs": 1, "scheduler": {"name": "none"}},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="require data.selection"):
+        load_train_config(path)
+
+
+def test_selection_requires_matching_dataset_ids(
+    catalog_db: Path, tmp_path: Path
+) -> None:
+    train_root = tmp_path / "cifar_train"
+    val_root = tmp_path / "cifar_val"
+    train_root.mkdir()
+    val_root.mkdir()
+    train_id = register_catalog_dataset(
+        slug="cifar_selection_train",
+        format="cifar100",
+        root=train_root,
+        num_classes=100,
+    )
+    val_id = register_catalog_dataset(
+        slug="cifar_selection_other",
+        format="cifar100",
+        root=val_root,
+        num_classes=100,
+    )
+    path = tmp_path / "select_mismatch.yml"
+    path.write_text(
+        yaml.dump(
+            _selection_payload(
+                train_id,
+                val_dataset={"dataset_id": val_id, "split": "holdout"},
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="same dataset_id"):
+        load_train_config(path)
