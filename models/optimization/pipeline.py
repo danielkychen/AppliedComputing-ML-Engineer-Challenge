@@ -29,7 +29,7 @@ from models.optimization.config import (
     OptimizeConfig,
     load_optimize_config,
 )
-from models.optimization.formats import ExportResult, write_json
+from models.optimization.formats import ExportResult, onnx_artifact_files, write_json
 from models.optimization.yolo_export import export_yolo
 from models.training.git_state import GitState
 
@@ -167,9 +167,22 @@ def _log_optimize_to_mlflow(
         (metrics_path, "metrics"),
         (manifest_path, "configs"),
     ]
+    uploaded: set[Path] = set()
     for path in export_dir.iterdir():
-        if path.is_file() and path.suffix in {".onnx", ".engine"}:
+        if not path.is_file():
+            continue
+        if path.suffix == ".engine":
             artifacts.append((path, "export"))
+            uploaded.add(path.resolve())
+            continue
+        if path.suffix != ".onnx":
+            continue
+        for artifact in onnx_artifact_files(path):
+            artifact_path = artifact.resolve()
+            if artifact_path in uploaded or not artifact.is_file():
+                continue
+            uploaded.add(artifact_path)
+            artifacts.append((artifact, "export"))
     opt_cfg = export_dir / "optimize_config.yml"
     if opt_cfg.is_file():
         artifacts.append((opt_cfg, "configs"))

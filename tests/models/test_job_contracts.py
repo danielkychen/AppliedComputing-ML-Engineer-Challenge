@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 import yaml
+from mlflow import MlflowClient
 
 from models.ab_test import main as ab_main
 from models.db.repositories.files import (
@@ -25,6 +26,7 @@ from models.job_lineage import (
     persist_job_end,
     persist_job_start,
 )
+from models.mlflow_tracking.client import configure_mlflow
 from models.optimization.config import load_optimize_config
 from models.optimization.formats import ExportResult
 from models.optimization.pipeline import run_optimize
@@ -211,6 +213,131 @@ def test_optimize_int8_requires_dataset_id(tmp_path: Path):
     path.write_text(yaml.safe_dump(payload))
     with pytest.raises(ValueError, match="dataset_id"):
         load_optimize_config(path)
+
+
+def _write_tiny_external_onnx(directory: Path) -> tuple[Path, Path]:
+    """Export a tiny ONNX graph whose weights live in a sidecar file."""
+    import onnx
+    import torch
+    from torch import nn
+
+    class Tiny(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fc = nn.Linear(256, 256)
+
+        def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+            return self.fc(inputs)
+
+    directory.mkdir(parents=True, exist_ok=True)
+    embedded = directory / "embedded.onnx"
+    graph = directory / "model.onnx"
+    model = Tiny().eval()
+    dummy = torch.randn(1, 256)
+    torch.onnx.export(
+        model,
+        (dummy,),
+        str(embedded),
+        input_names=["input"],
+        output_names=["logits"],
+        opset_version=18,
+        dynamo=True,
+        external_data=False,
+    )
+    onnx.save_model(
+        onnx.load(str(embedded)),
+        str(graph),
+        save_as_external_data=True,
+        all_tensors_to_one_file=True,
+        location="model.onnx.data",
+        size_threshold=1024,
+    )
+    embedded.unlink()
+    sidecar = directory / "model.onnx.data"
+    assert graph.is_file() and sidecar.is_file()
+    return graph, sidecar
+
+
+def test_catalog_onnx_external_data_as_export(tmp_path: Path, catalog_db: Path):
+    out = tmp_path / "job"
+    graph, sidecar = _write_tiny_external_onnx(out / "export")
+    hashes = catalog_job_artifacts(out)
+    assert hashes
+    from models.db.hashing import hash_local_file
+
+    with get_session() as session:
+        graph_row = get_file_by_kind_sha256(
+            session, "export", hash_local_file(graph).sha256
+        )
+        sidecar_row = get_file_by_kind_sha256(
+            session, "export", hash_local_file(sidecar).sha256
+        )
+    assert graph_row is not None
+    assert sidecar_row is not None
+
+
+def test_optimize_pipeline_logs_onnx_external_data(
+    tmp_path: Path, catalog_db: Path, mlflow_env: Path
+):
+    from tests.models.conftest import register_local_checkpoint
+
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"weights")
+    model_uri = register_local_checkpoint("job_ext", weights)
+    payload = _optimize_base(tmp_path, weights)
+    payload["model"]["mlflow_model_uri"] = model_uri
+    path = tmp_path / "opt.yml"
+    path.write_text(yaml.safe_dump(payload))
+    config = load_optimize_config(path)
+    export_dir = Path(config.experiment.output_dir) / "export"
+
+    def fake_export(_config):
+        graph, _sidecar = _write_tiny_external_onnx(export_dir)
+        return ExportResult(
+            artifacts={"onnx_fp32": str(graph)},
+            skipped={},
+            metrics={"files": {"model.onnx": {"size_mb": 0.3}}},
+        )
+
+    with (
+        patch(
+            "models.optimization.pipeline.export_classifier",
+            side_effect=fake_export,
+        ),
+        patch(
+            "models.optimization.tensorrt_utils.probe_tensorrt",
+            return_value=type(
+                "Status",
+                (),
+                {
+                    "available": False,
+                    "reason": "n/a",
+                    "cuda_available": False,
+                },
+            )(),
+        ),
+    ):
+        summary = run_optimize(config)
+
+    sidecar = export_dir / "model.onnx.data"
+    graph = export_dir / "model.onnx"
+    from models.db.hashing import hash_local_file
+
+    with get_session() as session:
+        assert get_file_by_kind_sha256(
+            session, "export", hash_local_file(graph).sha256
+        )
+        assert get_file_by_kind_sha256(
+            session, "export", hash_local_file(sidecar).sha256
+        )
+
+    configure_mlflow()
+    artifacts = {
+        item.path
+        for item in MlflowClient().list_artifacts(summary["mlflow_run_id"], "export")
+    }
+    assert "export/model.onnx" in artifacts
+    assert "export/model.onnx.data" in artifacts
 
 
 def test_job_snapshot_and_artifact_hashes(tmp_path: Path, catalog_db: Path):

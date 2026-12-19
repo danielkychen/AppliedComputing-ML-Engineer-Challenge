@@ -394,9 +394,25 @@ def snapshot_job_config(
         store_file(session, resolved_path, "resolved_config")
 
 
+def _is_onnx_external_data(path: Path) -> bool:
+    """Return True when a sibling ONNX graph names ``path`` as external data."""
+    from models.optimization.formats import onnx_artifact_files
+
+    resolved = path.resolve()
+    for onnx_path in path.parent.glob("*.onnx"):
+        if not onnx_path.is_file():
+            continue
+        for artifact in onnx_artifact_files(onnx_path):
+            if artifact.resolve() == resolved:
+                return True
+    return False
+
+
 def _artifact_kind(path: Path) -> str | None:
     suffix = path.suffix.lower()
     if suffix in _EXPORT_SUFFIXES:
+        return "export"
+    if _is_onnx_external_data(path):
         return "export"
     if suffix in _WEIGHT_SUFFIXES:
         return "weights"
