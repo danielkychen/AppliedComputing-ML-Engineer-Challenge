@@ -158,6 +158,18 @@ def _write_job_summaries(root: Path) -> None:
         dest.write_text((_REPO_ROOT / relative).read_text())
 
 
+def _write_stage_report(
+    root: Path, config_rel: str, filename: str, payload: dict
+) -> Path:
+    source = root / config_rel
+    output_dir = yaml.safe_load(source.read_text())["experiment"]["output_dir"]
+    report_dir = root / output_dir
+    report_dir.mkdir(parents=True, exist_ok=True)
+    path = report_dir / filename
+    path.write_text(json.dumps(payload))
+    return path
+
+
 def test_part1_report_copies_json_and_markdown(tmp_path: Path):
     _write_job_summaries(tmp_path)
     dest = write_part1_report(
@@ -230,13 +242,40 @@ def test_run_pipeline_passes_uris_between_steps(tmp_path: Path):
                     "model_uri=models:/efficientnet_b0_tiny_imagenet/1\n"
                 )
             return CommandResult(0, output)
+        if module == "models.validate":
+            _write_stage_report(
+                tmp_path,
+                spec.validate_config,
+                "validation_metrics.json",
+                {"mlflow_run_id": "val-run", "validation_passed": 1},
+            )
+            return CommandResult(0, "Validation complete.\n")
         if module == "models.drift":
-            return CommandResult(0, "No drift detected.\n")
+            _write_stage_report(
+                tmp_path,
+                spec.drift_config,
+                "drift_report.json",
+                {"mlflow_run_id": "drift-run", "drift_detected": 0},
+            )
+            return CommandResult(0, "Drift check complete.\nNo drift detected.\n")
         if module == "models.ab_test":
-            return CommandResult(1, "Challenger did not win.\n")
+            _write_stage_report(
+                tmp_path,
+                spec.ab_config,
+                "ab_test_report.json",
+                {"mlflow_run_id": "ab-run", "challenger_wins": False},
+            )
+            return CommandResult(1, "A/B test complete.\nChallenger did not win.\n")
+        if module == "models.regression":
+            _write_stage_report(
+                tmp_path,
+                spec.regression_config,
+                "regression_report.json",
+                {"mlflow_run_id": "reg-run", "regression_passed": 1},
+            )
+            return CommandResult(0, "Regression check complete.\n")
         return CommandResult(0, "")
 
-    _write_job_summaries(tmp_path)
     code = run_pipeline(
         "efficientnet_b0_tiny_imagenet",
         root=tmp_path,
@@ -269,10 +308,58 @@ def test_run_pipeline_passes_uris_between_steps(tmp_path: Path):
     assert promote[promote.index("--id") + 1] == (
         "22222222-2222-2222-2222-222222222222"
     )
-    report = (
-        tmp_path / "reports" / "part1" / "efficientnet_b0_tiny_imagenet" / "index.md"
+    assert not (tmp_path / "reports").exists()
+
+
+def test_run_pipeline_stops_when_check_crashes(tmp_path: Path):
+    spec = spec_for("efficientnet_b0_tiny_imagenet")
+    for relative in (
+        spec.train_config,
+        spec.optimize_config,
+        spec.validate_config,
+        spec.drift_config,
+        spec.ab_config,
+        spec.regression_config,
+    ):
+        dest = tmp_path / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text((_REPO_ROOT / relative).read_text())
+
+    stale = _write_stage_report(
+        tmp_path,
+        spec.drift_config,
+        "drift_report.json",
+        {"mlflow_run_id": "stale-drift", "drift_detected": 0},
     )
-    assert report.is_file()
+    calls: list[str] = []
+
+    def runner(argv, cwd):
+        module = argv[2] if len(argv) > 2 and argv[1] == "-m" else ""
+        calls.append(module)
+        if module == "models.train":
+            return CommandResult(
+                0,
+                "Catalog model_record created: "
+                "model_id=11111111-1111-1111-1111-111111111111\n"
+                "model_uri=models:/efficientnet_b0_tiny_imagenet/1\n",
+            )
+        if module == "models.drift":
+            return CommandResult(
+                1,
+                "Refusing to run on a dirty git tree. "
+                "Commit changes or pass --allow-dirty.\n",
+            )
+        return CommandResult(0, "")
+
+    code = run_pipeline(
+        "efficientnet_b0_tiny_imagenet",
+        root=tmp_path,
+        runner=runner,
+    )
+    assert code == 1
+    assert "models.ab_test" not in calls
+    assert "models.regression" not in calls
+    assert not stale.is_file()
 
 
 def test_run_pipeline_stops_when_validate_fails(tmp_path: Path):

@@ -5,6 +5,8 @@ optimize, validate and drift, then trains an alternative recipe as
 ``challenger`` and runs A/B plus regression. Each later job receives the
 MLflow URI from the matching train step via ``--model-uri`` so a re-run
 does not depend on YAML version pins such as ``mlflow_model_version: "1"``.
+Job summaries stay under gitignored ``models/artifacts/`` so a rerun does
+not dirty the tree.
 
 ``make part1-report MODEL=…`` copies the small validate / A/B / drift /
 regression summaries into ``reports/part1/<model>/``.
@@ -42,8 +44,20 @@ _MODEL_ID_RE = re.compile(
 )
 
 # A/B, drift and regression exit 1 when the comparison or gate fails.
-# That is a recorded result, not a crashed job, so the pipeline continues.
+# The same CLIs also exit 1 for dirty trees, config errors, and crashes, so
+# exit 1 counts as a recorded result only when the job printed its completion
+# line and wrote a fresh report.
 _CHECK_EXIT_CODES = frozenset({0, 1})
+_CHECK_COMPLETE_MARKERS = {
+    "drift": "Drift check complete.",
+    "ab-test": "A/B test complete.",
+    "regression": "Regression check complete.",
+}
+_CHECK_REPORT_NAMES = {
+    "drift": "drift_report.json",
+    "ab-test": "ab_test_report.json",
+    "regression": "regression_report.json",
+}
 
 Runner = Callable[[Sequence[str], Path], "CommandResult"]
 
@@ -412,6 +426,60 @@ def _job_output_dir(config_path: Path) -> Path:
     return Path(str(output_dir))
 
 
+def _argv_config_path(argv: Sequence[str], *, root: Path) -> Path | None:
+    """Return the ``--config`` path from a job argv, resolved against ``root``."""
+    try:
+        index = list(argv).index("--config")
+    except ValueError:
+        return None
+    if index + 1 >= len(argv):
+        return None
+    path = Path(argv[index + 1])
+    return path if path.is_absolute() else root / path
+
+
+def check_report_path(step: PipelineStep, *, root: Path) -> Path | None:
+    """Return the JSON report a drift / A/B / regression step must write."""
+    filename = _CHECK_REPORT_NAMES.get(step.name)
+    if filename is None:
+        return None
+    config_path = _argv_config_path(step.argv, root=root)
+    if config_path is None or not config_path.is_file():
+        return None
+    output_dir = _job_output_dir(config_path)
+    if not output_dir.is_absolute():
+        output_dir = root / output_dir
+    return output_dir / filename
+
+
+def clear_check_report(step: PipelineStep, *, root: Path) -> None:
+    """Remove a previous check report so a crash cannot reuse stale JSON."""
+    path = check_report_path(step, root=root)
+    if path is not None and path.is_file():
+        path.unlink()
+
+
+def check_recorded_result(
+    step: PipelineStep, result: CommandResult, *, root: Path
+) -> bool:
+    """Return True when exit 1 is a completed comparison, not a crash.
+
+    Args:
+        step: Pipeline step that just ran.
+        result: Captured exit code and output.
+        root: Repo root used to resolve the job report path.
+
+    Returns:
+        ``True`` only when the CLI printed its completion line and wrote the
+        expected report JSON.
+    """
+    marker = _CHECK_COMPLETE_MARKERS.get(step.name)
+    report = check_report_path(step, root=root)
+    if marker is None or report is None:
+        return False
+    return marker in result.output and report.is_file()
+
+
 def _load_json(path: Path) -> dict[str, Any]:
     """Load a JSON object from ``path``."""
     payload = json.loads(path.read_text())
@@ -568,7 +636,8 @@ def run_pipeline(
         runner: Optional command runner (tests inject a fake).
 
     Returns:
-        Process exit code. ``0`` when the chain completes.
+        Process exit code. ``0`` when the chain completes. Summaries stay
+        under ``models/artifacts/``; ``make part1-report`` copies them.
     """
     spec = spec_for(model)
     base = root if root is not None else repo_root()
@@ -614,14 +683,21 @@ def run_pipeline(
     index = 0
     while index < len(steps):
         step = steps[index]
+        if step.name in _CHECK_REPORT_NAMES:
+            clear_check_report(step, root=base)
         result = execute(step.argv, base)
-        if result.returncode not in step.allow_exit_codes:
+        recorded = result.returncode == 1 and check_recorded_result(
+            step, result, root=base
+        )
+        if result.returncode not in step.allow_exit_codes or (
+            result.returncode != 0 and not recorded
+        ):
             print(
                 f"part1 step {step.name} failed with exit {result.returncode}",
                 file=sys.stderr,
             )
             return result.returncode or 1
-        if result.returncode != 0:
+        if recorded:
             print(
                 f"part1 step {step.name} finished with exit {result.returncode} "
                 "(recorded result; continuing)"
@@ -659,8 +735,10 @@ def run_pipeline(
             )
         index += 1
 
-    write_part1_report(model, root=base)
-    print(f"Wrote reports/part1/{model}/")
+    print(
+        f"Part 1 jobs finished for {model}. "
+        f"Copy summaries with `make part1-report MODEL={model}`."
+    )
     return 0
 
 

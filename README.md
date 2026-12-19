@@ -122,7 +122,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make ab_test CONFIG=...` | Offline A/B (`production_ready` vs `challenger`); optional promote |
 | `make drift CONFIG=...` | Drift vs passing validate reference (PSI / KS / chi-square) |
 | `make regression CONFIG=...` | Quality + latency/size budgets vs `production_ready` |
-| `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. `DRY_RUN=1` prints the command chain. |
+| `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. |
 | `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/` |
 | `make format` | Format code with ruff |
 | `make lint` | Run ruff + docstring coverage checks |
