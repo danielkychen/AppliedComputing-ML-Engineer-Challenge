@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down
+.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -75,6 +75,14 @@ drift: ## Drift detection vs validate reference (CONFIG=configs/drift/....yml; A
 regression: ## Performance regression vs production_ready (CONFIG=configs/regression/....yml; ALLOW_DIRTY=1 to permit a dirty tree)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make regression CONFIG=configs/regression/efficientnet_b0_tiny_imagenet.yml"; exit 1; fi
 	uv run python -m models.regression --config $(CONFIG) $(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,)
+
+part1: ## End-to-end Part 1 pipeline (MODEL=efficientnet_b0_tiny_imagenet|resnet50_cifar100|yolov8n; DRY_RUN=1; ALLOW_DIRTY=1)
+	@if [ -z "$(MODEL)" ]; then echo "Usage: make part1 MODEL=efficientnet_b0_tiny_imagenet"; exit 1; fi
+	uv run python -m models.part1 --model $(MODEL) $(if $(filter 1 true yes TRUE YES,$(DRY_RUN)),--dry-run,) $(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,)
+
+part1-report: ## Copy Part 1 validate/A-B/drift/regression summaries into reports/part1/$(MODEL)/
+	@if [ -z "$(MODEL)" ]; then echo "Usage: make part1-report MODEL=efficientnet_b0_tiny_imagenet"; exit 1; fi
+	uv run python -m models.part1 --model $(MODEL) --report
 
 db-up: ## Start local Postgres (docker compose) and wait until healthy
 	docker compose up -d --wait postgres
