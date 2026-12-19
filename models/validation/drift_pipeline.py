@@ -20,7 +20,6 @@ from models.mlflow_tracking.stage_runs import DriftRunSpec, log_drift_run
 from models.optimization.formats import write_json
 from models.training.git_state import GitState
 from models.validation.classify_eval import (
-    build_eval_loader,
     collect_pytorch_logits_and_embeddings,
     resolve_device,
 )
@@ -40,6 +39,7 @@ from models.validation.drift_reference import (
     load_reference_from_run,
     resolve_drift_reference,
 )
+from models.validation.drift_shift import DriftShiftConfig, build_drift_eval_loader
 from models.validation.embeddings import (
     assign_clusters,
     fit_embedding_reference,
@@ -114,9 +114,10 @@ def _embed_eval(
     device: torch.device,
     *,
     collect_logits: bool,
+    shift: DriftShiftConfig | None = None,
 ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
     """Return ``(embeddings, confidences, predictions)`` from an eval loader."""
-    loader = build_eval_loader(eval_cfg)
+    loader = build_drift_eval_loader(eval_cfg, shift=shift)
     _y, logits, emb = collect_pytorch_logits_and_embeddings(
         model,
         loader,
@@ -385,6 +386,7 @@ def _run_drift_body(
                 current.eval,
                 device,
                 collect_logits=same_pred,
+                shift=current.shift,
             )
             if same_pred:
                 scores, preds = emb_scores, emb_preds
@@ -394,6 +396,7 @@ def _run_drift_body(
                 current.eval,
                 device,
                 collect_logits=True,
+                shift=current.shift,
             )
 
     parts = []
@@ -498,6 +501,15 @@ def _run_drift_body(
         "include_prediction_drift": use_prediction,
         "gate_on_prediction_drift": config.gate_on_prediction_drift,
         "n_current": n_current,
+        "shift": (
+            {
+                "corruption": current.shift.corruption,
+                "severity": current.shift.severity,
+                "seed": current.shift.seed,
+            }
+            if current.shift is not None
+            else None
+        ),
         "drift_detected": int(evaluation.drift_detected),
         **evaluation.as_dict(),
     }
@@ -551,6 +563,12 @@ def _run_drift_body(
                 "alpha": config.thresholds.alpha,
                 "max_ks_frac_failed": config.thresholds.max_ks_frac_failed,
                 "mode": summary["mode"],
+                "shift_corruption": (
+                    current.shift.corruption if current.shift is not None else ""
+                ),
+                "shift_severity": (
+                    current.shift.severity if current.shift is not None else 0
+                ),
             },
             metrics=mlflow_metrics,
             artifacts=artifact_list,

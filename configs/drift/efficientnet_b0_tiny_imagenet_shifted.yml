@@ -1,0 +1,49 @@
+# Covariate-shift drift: Tiny-ImageNet val with Gaussian blur on the current
+# window. The unshifted config compares val with itself and is expected to pass.
+experiment:
+  name: efficientnet_b0_tiny_imagenet_drift_shifted
+  output_dir: models/artifacts/efficientnet_b0_tiny_imagenet/drift_shifted
+  device: auto
+
+embedding_model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 1000
+  pretrained: true
+
+reference:
+  eval:
+    dataset:
+      dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
+      split: val
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+    max_batches: 20
+
+current:
+  eval:
+    dataset:
+      dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
+      split: val
+    transforms:
+      name: imagenet_classify
+      version: "1"
+    image_size: 224
+    batch_size: 64
+    num_workers: 4
+  shift:
+    corruption: gaussian_blur
+    severity: 4
+    seed: 0
+
+include_prediction_drift: false
+gate_on_prediction_drift: false
+
+thresholds:
+  max_psi: 0.25
+  alpha: 0.05
+  max_ks_frac_failed: 0.1

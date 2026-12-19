@@ -346,9 +346,20 @@ Compare the **current image window** to a locked **embedding reference**. The em
 
 ```bash
 make drift CONFIG=configs/drift/efficientnet_b0_tiny_imagenet.yml
+make drift CONFIG=configs/drift/efficientnet_b0_tiny_imagenet_shifted.yml
+make drift CONFIG=configs/drift/efficientnet_b0_tiny_imagenet_semantic.yml
 ```
 
 Primary checks (PCA space): PSI (`psi_max`), KS (`ks_frac_failed`), and chi-square on soft-cluster assignments. Optional `prediction_model` enables secondary score drift. Any gated trip sets `drift_detected=1` and exits non-zero. Drift never moves registry aliases.
+
+Optional `current.shift` corrupts every image in the current window before the val recipe. Keys: `corruption` (`gaussian_blur`, `brightness`, `jpeg`, or `gaussian_noise`), `severity` (1–5), and optional `seed` (default 0). The shifted EfficientNet config applies covariate shift; the semantic config scores CIFAR-100 test images against the Tiny-ImageNet reference. Calibrate the configured thresholds with:
+
+```bash
+uv run python scripts/drift_calibration.py \
+  --config configs/drift/efficientnet_b0_tiny_imagenet.yml
+```
+
+The script resamples K=20 windows from the eval split, reports the false-alarm rate, and records the detection rate for each corruption and severity in `benchmarks/drift_calibration_<model>.md`.
 
 ### Performance regression
 

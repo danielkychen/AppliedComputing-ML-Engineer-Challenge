@@ -20,6 +20,11 @@ from models.job_config import (
 from models.training.config import _reject_disabled_mlflow
 from models.validation.config import ValidateEvalConfig, _parse_dataset_spec
 from models.validation.drift import DriftThresholds
+from models.validation.drift_shift import (
+    SHIFT_CORRUPTIONS,
+    SHIFT_SEVERITIES,
+    DriftShiftConfig,
+)
 
 _TOP_LEVEL_KEYS = frozenset(
     {
@@ -54,12 +59,14 @@ _MODEL_KEYS = frozenset(
 _CURRENT_KEYS = frozenset(
     {
         "eval",
+        "shift",
         "embeddings_path",
         "embeddings_projected",
         "scores_path",
         "predictions_path",
     }
 )
+_SHIFT_KEYS = frozenset({"corruption", "severity", "seed"})
 _REFERENCE_KEYS = frozenset({"eval"})
 _THRESHOLD_KEYS = frozenset({"max_psi", "alpha", "max_ks_frac_failed"})
 _MLFLOW_KEYS = frozenset({"enabled"})
@@ -81,6 +88,11 @@ def _reject_drift_keys(raw: dict[str, Any]) -> None:
         eval_raw = current.get("eval")
         if isinstance(eval_raw, dict):
             reject_eval_keys(eval_raw, detection=False, path="current.eval")
+        shift_raw = current.get("shift")
+        if shift_raw is not None:
+            if not isinstance(shift_raw, dict):
+                raise ValueError("current.shift must be a mapping")
+            reject_unknown_keys(shift_raw, _SHIFT_KEYS, path="current.shift")
     reference = optional_mapping(raw, "reference", path="config")
     if reference is not None:
         reject_unknown_keys(reference, _REFERENCE_KEYS, path="reference")
@@ -134,6 +146,7 @@ class DriftCurrentConfig:
     embeddings_projected: bool = False
     scores_path: str | None = None
     predictions_path: str | None = None
+    shift: DriftShiftConfig | None = None
 
 
 @dataclass
@@ -263,6 +276,26 @@ def _parse_model(raw: Any, *, label: str, default_alias: bool) -> DriftModelConf
     )
 
 
+def _parse_shift(raw: Any) -> DriftShiftConfig:
+    """Parse the strict ``current.shift`` block."""
+    data = _require_mapping(raw, "current.shift")
+    reject_unknown_keys(data, _SHIFT_KEYS, path="current.shift")
+    corruption = str(data.get("corruption") or "").strip().lower()
+    if corruption not in SHIFT_CORRUPTIONS:
+        allowed = ", ".join(sorted(SHIFT_CORRUPTIONS))
+        raise ValueError(f"current.shift.corruption must be one of: {allowed}")
+    if "severity" not in data:
+        raise ValueError("current.shift.severity is required")
+    try:
+        severity = int(data["severity"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("current.shift.severity must be an integer") from exc
+    if severity not in SHIFT_SEVERITIES:
+        raise ValueError("current.shift.severity must be an integer from 1 to 5")
+    seed = int(data.get("seed", 0))
+    return DriftShiftConfig(corruption=corruption, severity=severity, seed=seed)
+
+
 def _parse_eval(raw: Any, label: str) -> ValidateEvalConfig:
     data = _require_mapping(raw, label)
     dataset = materialize_job_dataset(_parse_dataset_spec(data.get("dataset"), "eval"))
@@ -323,12 +356,19 @@ def load_drift_config(path: str | Path) -> DriftConfig:
     eval_cfg = None
     if current_raw.get("eval") is not None:
         eval_cfg = _parse_eval(current_raw.get("eval"), "current.eval")
+    shift_cfg = None
+    if current_raw.get("shift") is not None:
+        shift_cfg = _parse_shift(current_raw.get("shift"))
     if scores_path is None and eval_cfg is None and embeddings_path is None:
         raise ValueError(
             "current requires eval, embeddings_path, or scores_path/predictions_path"
         )
     if (scores_path is None) ^ (predictions_path is None):
         raise ValueError("scores_path and predictions_path must be set together")
+    if shift_cfg is not None and eval_cfg is None:
+        raise ValueError("current.shift requires current.eval")
+    if shift_cfg is not None and embeddings_path is not None:
+        raise ValueError("current.shift cannot be combined with embeddings_path")
 
     current = DriftCurrentConfig(
         eval=eval_cfg,
@@ -336,6 +376,7 @@ def load_drift_config(path: str | Path) -> DriftConfig:
         embeddings_projected=embeddings_projected,
         scores_path=str(scores_path) if scores_path else None,
         predictions_path=str(predictions_path) if predictions_path else None,
+        shift=shift_cfg,
     )
 
     ref_cfg = DriftReferenceConfig()
