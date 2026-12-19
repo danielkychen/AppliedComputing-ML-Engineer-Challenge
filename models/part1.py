@@ -10,6 +10,9 @@ not dirty the tree.
 
 ``make part1-report MODEL=…`` copies the small validate / A/B / drift /
 regression summaries into ``reports/part1/<model>/``.
+
+``--smoke`` (``make part1 SMOKE=1``) swaps every job YAML for its
+``*_smoke.yml`` sibling so ``make demo`` can finish on a laptop CPU.
 """
 
 from __future__ import annotations
@@ -136,11 +139,25 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def spec_for(model: str) -> ModelSpec:
+def smoke_config_path(path: str) -> str:
+    """Return the ``*_smoke.yml`` sibling of a shipped job config.
+
+    Args:
+        path: Production config path such as ``configs/train/yolov8n.yml``.
+
+    Returns:
+        Path with ``_smoke`` inserted before the suffix.
+    """
+    parsed = Path(path)
+    return str(parsed.with_name(f"{parsed.stem}_smoke{parsed.suffix}"))
+
+
+def spec_for(model: str, *, smoke: bool = False) -> ModelSpec:
     """Return the shipped spec for ``model``.
 
     Args:
         model: One of ``SUPPORTED_MODELS``.
+        smoke: When True, point every job at the matching ``*_smoke.yml``.
 
     Returns:
         Matching ``ModelSpec``.
@@ -149,10 +166,23 @@ def spec_for(model: str) -> ModelSpec:
         ValueError: Unknown model name.
     """
     try:
-        return _SPECS[model]
+        spec = _SPECS[model]
     except KeyError as exc:
         known = ", ".join(SUPPORTED_MODELS)
         raise ValueError(f"Unknown MODEL {model!r}. Expected one of: {known}") from exc
+    if not smoke:
+        return spec
+    return ModelSpec(
+        model=spec.model,
+        catalog_name=spec.catalog_name,
+        train_config=smoke_config_path(spec.train_config),
+        optimize_config=smoke_config_path(spec.optimize_config),
+        validate_config=smoke_config_path(spec.validate_config),
+        drift_config=smoke_config_path(spec.drift_config),
+        ab_config=smoke_config_path(spec.ab_config),
+        regression_config=smoke_config_path(spec.regression_config),
+        classify=spec.classify,
+    )
 
 
 def generated_dir(model: str, *, root: Path | None = None) -> Path:
@@ -524,6 +554,7 @@ def write_part1_report(
     *,
     root: Path | None = None,
     dest_root: Path | None = None,
+    smoke: bool = False,
 ) -> Path:
     """Copy validate / A/B / drift / regression summaries into ``reports/part1``.
 
@@ -531,6 +562,7 @@ def write_part1_report(
         model: One of ``SUPPORTED_MODELS``.
         root: Repo root that holds job artifacts and configs.
         dest_root: Optional override for the ``reports/part1`` parent.
+        smoke: Read summaries from the ``*_smoke.yml`` output directories.
 
     Returns:
         Destination directory ``reports/part1/<model>``.
@@ -539,7 +571,7 @@ def write_part1_report(
         FileNotFoundError: A required job config or summary JSON is missing.
         ValueError: Unknown model name.
     """
-    spec = spec_for(model)
+    spec = spec_for(model, smoke=smoke)
     base = root if root is not None else repo_root()
     missing = missing_configs(spec, root=base)
     if missing:
@@ -623,6 +655,7 @@ def run_pipeline(
     *,
     dry_run: bool = False,
     allow_dirty: bool = False,
+    smoke: bool = False,
     root: Path | None = None,
     runner: Runner | None = None,
 ) -> int:
@@ -632,6 +665,7 @@ def run_pipeline(
         model: One of ``SUPPORTED_MODELS``.
         dry_run: Print commands and return without executing.
         allow_dirty: Forward ``--allow-dirty`` to job CLIs.
+        smoke: Use ``*_smoke.yml`` configs instead of the production YAMLs.
         root: Repo root.
         runner: Optional command runner (tests inject a fake).
 
@@ -639,7 +673,7 @@ def run_pipeline(
         Process exit code. ``0`` when the chain completes. Summaries stay
         under ``models/artifacts/``; ``make part1-report`` copies them.
     """
-    spec = spec_for(model)
+    spec = spec_for(model, smoke=smoke)
     base = root if root is not None else repo_root()
     execute = runner or run_command
 
@@ -773,6 +807,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Copy job summaries into reports/part1/<model>/ and exit.",
     )
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Use the shipped *_smoke.yml configs (make demo).",
+    )
     return parser.parse_args(argv)
 
 
@@ -781,13 +820,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         if args.report:
-            dest = write_part1_report(args.model)
+            dest = write_part1_report(args.model, smoke=args.smoke)
             print(f"Wrote {dest}")
             return 0
         return run_pipeline(
             args.model,
             dry_run=args.dry_run,
             allow_dirty=args.allow_dirty,
+            smoke=args.smoke,
         )
     except (FileNotFoundError, ValueError) as exc:
         print(str(exc), file=sys.stderr)

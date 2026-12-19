@@ -1,0 +1,25 @@
+# Smoke train: YOLOv8n on a fraction of the COCO sample (make demo / CI).
+experiment:
+  name: yolov8n_detection
+  output_dir: models/artifacts/yolov8n_detection_smoke
+  seed: 42
+  device: auto
+  deterministic: true
+
+model:
+  architecture: yolo
+  variant: yolov8n
+  pretrained: true
+  weights_path: null
+
+data:
+  dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144
+  image_size: 320
+  num_workers: 2
+
+train:
+  epochs: 1
+  batch_size: 4
+  amp: false
+  yolo_kwargs:
+    fraction: 0.05

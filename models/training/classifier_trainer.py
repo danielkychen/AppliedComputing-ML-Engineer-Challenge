@@ -357,6 +357,7 @@ def train_classifier(config: ClassifyTrainConfig) -> dict:
         transforms_recipe=config.data.transforms.recipe,
         fraction=selection.fraction if selection is not None else 0.1,
         seed=selection.seed if selection is not None else 42,
+        max_samples=config.data.max_samples,
     )
     if loaders.transforms is not None:
         shutil.copy2(

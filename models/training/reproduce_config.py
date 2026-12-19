@@ -133,6 +133,8 @@ def _project_data(raw: Any, *, architecture: str) -> dict[str, Any]:
             "fraction": float(selection.get("fraction", 0.1)),
             "seed": int(selection.get("seed", 42)),
         }
+    if raw.get("max_samples") is not None:
+        payload["max_samples"] = int(raw["max_samples"])
     return payload
 
 

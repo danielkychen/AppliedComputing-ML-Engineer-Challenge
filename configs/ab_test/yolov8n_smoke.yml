@@ -1,0 +1,32 @@
+# Smoke offline A/B for YOLOv8n (make demo).
+experiment:
+  name: yolov8n_ab
+  output_dir: models/artifacts/yolov8n_detection_smoke/ab_test
+  device: auto
+
+model:
+  architecture: yolo
+  variant: yolov8n
+  mlflow_model_name: yolov8n_detection
+
+baseline:
+  mlflow_model_alias: production_ready
+
+candidate:
+  mlflow_model_alias: challenger
+
+eval:
+  dataset:
+    dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144
+    split: val
+  image_size: 320
+  batch_size: 4
+  num_workers: 2
+  max_batches: 4
+
+gates:
+  min_map50_95: 0.0
+
+alpha: 0.05
+bootstrap_resamples: 50
+promote: false

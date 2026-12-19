@@ -248,6 +248,9 @@ def test_train_yaml_from_resolved_keeps_optional_classifier_knobs() -> None:
     }
     assert payload["data"]["val_dataset"]["split"] == "val"
     assert "t_max" not in payload["train"]["scheduler"]
+    resolved["data"]["max_samples"] = 64
+    capped = train_yaml_from_resolved(resolved, output_dir="/tmp/repro")
+    assert capped["data"]["max_samples"] == 64
 
 
 def test_train_yaml_from_resolved_keeps_selection_and_restores_indices() -> None:

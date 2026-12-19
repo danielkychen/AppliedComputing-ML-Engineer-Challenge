@@ -33,6 +33,16 @@ def test_unknown_model_rejected():
         spec_for("not_a_model")
 
 
+def test_smoke_dry_run_prints_smoke_configs(capsys):
+    code = main(["--model", "efficientnet_b0_tiny_imagenet", "--dry-run", "--smoke"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "configs/train/efficientnet_b0_tiny_imagenet_smoke.yml" in out
+    assert "configs/optimize/efficientnet_b0_tiny_imagenet_smoke.yml" in out
+    assert "configs/validate/efficientnet_b0_tiny_imagenet_smoke.yml" in out
+    assert "configs/train/efficientnet_b0_tiny_imagenet.yml" not in out
+
+
 def test_dry_run_prints_command_chain(capsys):
     code = main(["--model", "efficientnet_b0_tiny_imagenet", "--dry-run"])
     assert code == 0
@@ -117,6 +127,8 @@ def test_challenger_optimize_uses_separate_output_dir(tmp_path: Path):
 def test_efficientnet_shipped_configs_present():
     spec = spec_for("efficientnet_b0_tiny_imagenet")
     assert missing_configs(spec, root=_REPO_ROOT) == []
+    smoke = spec_for("efficientnet_b0_tiny_imagenet", smoke=True)
+    assert missing_configs(smoke, root=_REPO_ROOT) == []
 
 
 def _write_job_summaries(root: Path) -> None:

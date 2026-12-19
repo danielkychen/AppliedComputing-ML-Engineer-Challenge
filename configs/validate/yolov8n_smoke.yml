@@ -1,0 +1,29 @@
+# Smoke release-gate validate for YOLOv8n (make demo).
+# Gates are loose so a 1-epoch fraction run still promotes production_ready.
+experiment:
+  name: yolov8n_validate
+  output_dir: models/artifacts/yolov8n_detection_smoke/validate
+  device: auto
+
+model:
+  architecture: yolo
+  variant: yolov8n
+  mlflow_model_name: yolov8n_detection
+  mlflow_model_version: "1"
+
+artifacts: [pytorch, onnx, onnx_int8]
+
+eval:
+  dataset:
+    dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144
+    split: val
+  image_size: 320
+  batch_size: 4
+  num_workers: 2
+  max_batches: 4
+
+gates:
+  min_map50_95: 0.0
+  max_map50_95_drop: 1.0
+
+promote_production_ready: true

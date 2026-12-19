@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,70 @@ def _metric_from_results(results: Any, *names: str) -> float | None:
     return None
 
 
+def yolo_eval_max_images(config: DetectValidateConfig) -> int | None:
+    """Return the YOLO eval image cap derived from ``eval.max_batches``.
+
+    Args:
+        config: Detection validate config.
+
+    Returns:
+        ``max_batches * batch_size``, or ``None`` when ``max_batches`` is unset.
+    """
+    if config.eval.max_batches is None:
+        return None
+    return max(1, int(config.eval.max_batches) * int(config.eval.batch_size))
+
+
+def materialize_yolo_eval_subset(
+    data_yaml: str | Path,
+    dest: Path,
+    *,
+    max_images: int,
+) -> Path:
+    """Write a YOLO ``data.yaml`` whose val split is the first ``max_images``.
+
+    Images and labels are copied into ``dest`` so Ultralytics can score a
+    cheap smoke subset without mutating the catalog dataset.
+
+    Args:
+        data_yaml: Source Ultralytics data YAML.
+        dest: Directory that will hold ``images/``, ``labels/``, and YAML.
+        max_images: Maximum number of val images to keep.
+
+    Returns:
+        Path to the subset ``data.yaml``.
+    """
+    source = Path(data_yaml).resolve()
+    raw = yaml.safe_load(source.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError(f"YOLO data YAML must be a mapping: {source}")
+    pairs = list_yolo_val_pairs(source, max_images=max_images)
+    if not pairs:
+        raise FileNotFoundError(f"No YOLO val images found for {source}")
+
+    images_dir = dest / "images"
+    labels_dir = dest / "labels"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    labels_dir.mkdir(parents=True, exist_ok=True)
+    for image_path, label_path in pairs:
+        shutil.copy2(image_path, images_dir / image_path.name)
+        dest_label = labels_dir / f"{image_path.stem}.txt"
+        if label_path.is_file():
+            shutil.copy2(label_path, dest_label)
+        else:
+            dest_label.write_text("")
+
+    payload = {
+        "path": str(dest.resolve()),
+        "train": "images",
+        "val": "images",
+        "names": raw.get("names") or {},
+    }
+    subset_yaml = dest / "data.yaml"
+    subset_yaml.write_text(yaml.safe_dump(payload, sort_keys=False))
+    return subset_yaml
+
+
 def evaluate_detector(
     config: DetectValidateConfig,
     weights_path: str | Path,
@@ -52,15 +118,29 @@ def evaluate_detector(
         weights_path=str(weights_path),
         device=device,
     )
-    results = model.val(
-        data=str(Path(config.eval.yolo_data_yaml).resolve()),
-        imgsz=config.eval.image_size,
-        batch=config.eval.batch_size,
-        device=device,
-        workers=config.eval.num_workers,
-        split="val",
-        verbose=False,
-    )
+    data_yaml = Path(config.eval.yolo_data_yaml).resolve()
+    max_images = yolo_eval_max_images(config)
+    tmp: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        if max_images is not None:
+            tmp = tempfile.TemporaryDirectory(prefix="yolo-eval-")
+            data_yaml = materialize_yolo_eval_subset(
+                data_yaml,
+                Path(tmp.name),
+                max_images=max_images,
+            )
+        results = model.val(
+            data=str(data_yaml),
+            imgsz=config.eval.image_size,
+            batch=config.eval.batch_size,
+            device=device,
+            workers=config.eval.num_workers,
+            split="val",
+            verbose=False,
+        )
+    finally:
+        if tmp is not None:
+            tmp.cleanup()
     map50 = _metric_from_results(results, "map50", "map_50")
     map50_95 = _metric_from_results(results, "map", "map50_95")
     precision = _metric_from_results(results, "mp", "precision")

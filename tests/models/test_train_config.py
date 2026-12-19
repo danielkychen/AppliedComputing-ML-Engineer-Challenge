@@ -43,6 +43,43 @@ def test_load_resnet_sample_config(seeded_catalog: dict[str, str]):
     assert seeded_catalog["cifar100"] == str(CIFAR100_DATASET_ID)
 
 
+def test_load_smoke_classifier_config_reads_max_samples(
+    seeded_catalog: dict[str, str],
+) -> None:
+    config = load_train_config("configs/train/efficientnet_b0_tiny_imagenet_smoke.yml")
+    assert isinstance(config, ClassifyTrainConfig)
+    assert config.data.max_samples == 128
+    assert seeded_catalog["tiny_imagenet"]
+
+
+def test_max_samples_must_be_positive(
+    seeded_catalog: dict[str, str], tmp_path: Path
+) -> None:
+    dataset_id = seeded_catalog["cifar100"]
+    path = tmp_path / "bad_cap.yml"
+    path.write_text(
+        yaml.dump(
+            {
+                "model": {"architecture": "resnet", "variant": "resnet18"},
+                "data": {
+                    "train_dataset": {
+                        "dataset_id": dataset_id,
+                        "split": "train",
+                    },
+                    "val_dataset": {
+                        "dataset_id": dataset_id,
+                        "split": "test",
+                    },
+                    "max_samples": 0,
+                    "transforms": {"name": "cifar100_classify", "version": "1"},
+                },
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="max_samples"):
+        load_train_config(path)
+
+
 def test_load_tiny_imagenet_sample_config(seeded_catalog: dict[str, str]):
     config = load_train_config("configs/train/efficientnet_b0_tiny_imagenet.yml")
     assert isinstance(config, ClassifyTrainConfig)
