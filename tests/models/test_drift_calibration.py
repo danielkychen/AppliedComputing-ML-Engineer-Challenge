@@ -10,9 +10,11 @@ import pytest
 from models.validation.drift import DriftThresholds, evaluate_embedding_drift
 from models.validation.drift_calibration import (
     calibrate_from_embedding_pools,
+    false_alarm_rate_from_embeddings,
     first_detected_severity,
     render_calibration_markdown,
     sample_window_indices,
+    score_embedding_window,
     write_calibration_markdown,
 )
 from models.validation.drift_shift import SHIFT_CORRUPTIONS
@@ -114,6 +116,54 @@ def test_sample_window_indices_bootstrap_and_errors() -> None:
         sample_window_indices(0, 4, rng)
     with pytest.raises(ValueError, match="window_size"):
         sample_window_indices(4, 0, rng)
+
+
+def test_default_windows_are_bootstrap_not_permutations() -> None:
+    rng = np.random.default_rng(1)
+    multisets = {
+        tuple(sorted(sample_window_indices(40, 40, rng).tolist())) for _ in range(20)
+    }
+    assert len(multisets) > 1
+    assert any(len(set(window)) < 40 for window in multisets)
+
+
+def test_default_window_decisions_can_differ_across_k() -> None:
+    rng = np.random.default_rng(8)
+    reference = rng.normal(size=(120, 8))
+    pool = rng.normal(size=(120, 8))
+    artifacts = fit_embedding_reference(
+        reference, n_components=4, n_bins=8, n_clusters=4, random_state=0
+    )
+    thresholds = DriftThresholds()
+    draw_rng = np.random.default_rng(108)
+    decisions = []
+    for _ in range(20):
+        idx = sample_window_indices(pool.shape[0], pool.shape[0], draw_rng)
+        decisions.append(
+            score_embedding_window(
+                artifacts=artifacts,
+                current_raw=pool[idx],
+                thresholds=thresholds,
+            ).drift_detected
+        )
+    far, n_alarms, _artifacts, size = false_alarm_rate_from_embeddings(
+        reference_embeddings=reference,
+        pool_embeddings=pool,
+        thresholds=thresholds,
+        n_windows=20,
+        window_size=None,
+        seed=108,
+        embedding_kwargs={
+            "n_components": 4,
+            "n_bins": 8,
+            "n_clusters": 4,
+            "random_state": 0,
+        },
+    )
+    assert size == pool.shape[0]
+    assert len(set(decisions)) == 2
+    assert 0 < n_alarms < 20
+    assert 0.0 < far < 1.0
 
 
 def test_calibration_cli_defaults() -> None:

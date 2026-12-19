@@ -88,17 +88,18 @@ def sample_window_indices(
     window_size: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Draw ``window_size`` row indices from a pool of ``n_pool`` embeddings.
+    """Draw a bootstrap window of ``window_size`` rows from ``n_pool``.
 
-    Samples without replacement when the pool is large enough; otherwise
-    bootstraps with replacement.
+    Samples with replacement so successive windows of the same pool are
+    distinct multisets. Drawing without replacement when ``window_size``
+    equals the pool size would only permute the same rows, and the drift
+    tests ignore row order.
     """
     if n_pool < 1:
         raise ValueError("Cannot sample a window from an empty pool")
     if window_size < 1:
         raise ValueError("window_size must be >= 1")
-    replace = window_size > n_pool
-    return rng.choice(n_pool, size=window_size, replace=replace)
+    return rng.choice(n_pool, size=window_size, replace=True)
 
 
 def score_embedding_window(
