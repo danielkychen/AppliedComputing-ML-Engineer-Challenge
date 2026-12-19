@@ -18,13 +18,17 @@ model:
     unfreeze_modules: []
 
 data:
-  # Catalog IDs from `make dataset-seed` (stable for cifar100@1 / cifar100_test@1).
+  # Catalog IDs from `make dataset-seed` (stable for cifar100@1).
+  # Holdout is carved from the train catalog row; official test stays on validate.
   train_dataset:
     dataset_id: c726012c-7a30-5b42-9f9b-8b08e9779b7b
-    split: train
+    split: train_fit
   val_dataset:
-    dataset_id: c61c706e-162f-5ef9-a8f1-62150d458ed9
-    split: test   # CIFAR-100 has no official val; use test as val
+    dataset_id: c726012c-7a30-5b42-9f9b-8b08e9779b7b
+    split: holdout
+  selection:
+    fraction: 0.1
+    seed: 42
   image_size: 224
   num_workers: 4
   transforms:

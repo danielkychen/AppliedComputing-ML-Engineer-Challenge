@@ -9,7 +9,6 @@ import yaml
 
 from models.db.seed import (
     CIFAR100_DATASET_ID,
-    CIFAR100_TEST_DATASET_ID,
     COCO_SAMPLE_DATASET_ID,
     TINY_IMAGENET_DATASET_ID,
 )
@@ -29,9 +28,13 @@ def test_load_resnet_sample_config(seeded_catalog: dict[str, str]):
     assert config.data.train_dataset is not None
     assert config.data.train_dataset.name == "cifar100"
     assert config.data.train_dataset.dataset_id == str(CIFAR100_DATASET_ID)
+    assert config.data.train_dataset.split == "train_fit"
     assert config.data.val_dataset is not None
-    assert config.data.val_dataset.split == "test"
-    assert config.data.val_dataset.dataset_id == str(CIFAR100_TEST_DATASET_ID)
+    assert config.data.val_dataset.split == "holdout"
+    assert config.data.val_dataset.dataset_id == str(CIFAR100_DATASET_ID)
+    assert config.data.selection is not None
+    assert config.data.selection.fraction == 0.1
+    assert config.data.selection.seed == 42
     assert config.model.freeze.backbone is True
     assert config.data.transforms.name == "cifar100_classify"
     assert config.data.transforms.version == "1"
@@ -45,6 +48,12 @@ def test_load_tiny_imagenet_sample_config(seeded_catalog: dict[str, str]):
     assert isinstance(config, ClassifyTrainConfig)
     assert config.data.train_dataset is not None
     assert config.data.train_dataset.dataset_id == str(TINY_IMAGENET_DATASET_ID)
+    assert config.data.train_dataset.split == "train_fit"
+    assert config.data.val_dataset is not None
+    assert config.data.val_dataset.split == "holdout"
+    assert config.data.selection is not None
+    assert config.data.selection.fraction == 0.1
+    assert config.data.selection.seed == 42
     assert seeded_catalog["tiny_imagenet"] == str(TINY_IMAGENET_DATASET_ID)
 
 
@@ -291,4 +300,127 @@ def test_unknown_yolo_variant_rejected(catalog_db: Path, tmp_path: Path):
         )
     )
     with pytest.raises(ValueError, match="Unknown YOLO variant"):
+        load_train_config(path)
+
+
+def _selection_payload(dataset_id: str, **data_overrides) -> dict:
+    data = {
+        "train_dataset": {"dataset_id": dataset_id, "split": "train_fit"},
+        "val_dataset": {"dataset_id": dataset_id, "split": "holdout"},
+        "selection": {"fraction": 0.1, "seed": 42},
+        "transforms": {"name": "cifar100_classify", "version": "1"},
+    }
+    data.update(data_overrides)
+    return {
+        "model": {"architecture": "resnet", "variant": "resnet18"},
+        "data": data,
+        "train": {"epochs": 1, "scheduler": {"name": "none"}},
+    }
+
+
+def test_selection_rejects_official_val_split(
+    catalog_db: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "cifar"
+    root.mkdir()
+    dataset_id = register_catalog_dataset(
+        slug="cifar_selection_val",
+        format="cifar100",
+        root=root,
+        num_classes=100,
+    )
+    path = tmp_path / "select_val.yml"
+    path.write_text(
+        yaml.dump(
+            _selection_payload(
+                dataset_id,
+                val_dataset={"dataset_id": dataset_id, "split": "val"},
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="val_dataset.split"):
+        load_train_config(path)
+
+
+def test_selection_rejects_unknown_keys(tmp_path: Path) -> None:
+    path = tmp_path / "select_unknown.yml"
+    path.write_text(
+        yaml.dump(
+            {
+                "model": {"architecture": "resnet", "variant": "resnet18"},
+                "data": {
+                    "train_dataset": {
+                        "dataset_id": "00000000-0000-0000-0000-000000000001",
+                        "split": "train_fit",
+                    },
+                    "val_dataset": {
+                        "dataset_id": "00000000-0000-0000-0000-000000000001",
+                        "split": "holdout",
+                    },
+                    "selection": {"fraction": 0.1, "seed": 42, "extra": True},
+                    "transforms": {"name": "cifar100_classify", "version": "1"},
+                },
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="data.selection"):
+        load_train_config(path)
+
+
+def test_holdout_split_requires_selection(catalog_db: Path, tmp_path: Path) -> None:
+    root = tmp_path / "cifar"
+    root.mkdir()
+    dataset_id = register_catalog_dataset(
+        slug="cifar_holdout_no_selection",
+        format="cifar100",
+        root=root,
+        num_classes=100,
+    )
+    path = tmp_path / "holdout_no_selection.yml"
+    path.write_text(
+        yaml.dump(
+            {
+                "model": {"architecture": "resnet", "variant": "resnet18"},
+                "data": {
+                    "train_dataset": {"dataset_id": dataset_id, "split": "train"},
+                    "val_dataset": {"dataset_id": dataset_id, "split": "holdout"},
+                    "transforms": {"name": "cifar100_classify", "version": "1"},
+                },
+                "train": {"epochs": 1, "scheduler": {"name": "none"}},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="require data.selection"):
+        load_train_config(path)
+
+
+def test_selection_requires_matching_dataset_ids(
+    catalog_db: Path, tmp_path: Path
+) -> None:
+    train_root = tmp_path / "cifar_train"
+    val_root = tmp_path / "cifar_val"
+    train_root.mkdir()
+    val_root.mkdir()
+    train_id = register_catalog_dataset(
+        slug="cifar_selection_train",
+        format="cifar100",
+        root=train_root,
+        num_classes=100,
+    )
+    val_id = register_catalog_dataset(
+        slug="cifar_selection_other",
+        format="cifar100",
+        root=val_root,
+        num_classes=100,
+    )
+    path = tmp_path / "select_mismatch.yml"
+    path.write_text(
+        yaml.dump(
+            _selection_payload(
+                train_id,
+                val_dataset={"dataset_id": val_id, "split": "holdout"},
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="same dataset_id"):
         load_train_config(path)

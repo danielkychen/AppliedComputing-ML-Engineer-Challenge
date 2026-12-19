@@ -27,8 +27,11 @@ from models.db.repositories.training_runs import (
 from models.db.session import get_engine, get_session
 from models.run_cli import main as run_cli_main
 from models.train import main
+from models.data.datasets import hash_holdout_indices, stratified_holdout_indices
+from models.training.config import load_train_config
 from models.training.git_state import GitState, default_git_cwd, inspect_git
 from models.training.resolved_config import dump_resolved_train_config
+from models.training.run_lineage import start_training_run
 from tests.models.conftest import publish_smoke_recipe, register_catalog_dataset
 from tests.models.test_train_smoke import (
     _make_image_folder,
@@ -323,9 +326,16 @@ def test_yolo_cli_uses_same_run_wrapper(
         assert resolved["data"]["yolo_data_yaml"]
 
 
-def test_dump_resolved_classify_includes_roots(seeded_catalog: dict[str, str]) -> None:
+def test_dump_resolved_classify_includes_roots(
+    seeded_catalog: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from models.training.config import load_train_config
 
+    # CI seeds stub CIFAR roots; hashing only needs labels, not image bytes.
+    monkeypatch.setattr(
+        "models.training.resolved_config.classification_train_labels",
+        lambda _name, _root=None: [index % 100 for index in range(500)],
+    )
     config = load_train_config("configs/train/resnet50_cifar100.yml")
     payload = dump_resolved_train_config(config)
     assert payload["data"]["train_dataset"]["root"]
@@ -333,6 +343,81 @@ def test_dump_resolved_classify_includes_roots(seeded_catalog: dict[str, str]) -
     assert payload["data"]["transforms"]["version"] == "1"
     assert payload["data"]["transforms"]["recipe_path"]
     assert payload["train"]["epochs"] == 20
+    selection = payload["data"]["selection"]
+    assert selection["fraction"] == 0.1
+    assert selection["seed"] == 42
+    assert len(selection["holdout_indices_hash"]) == 64
+    assert selection["holdout_size"] + selection["train_fit_size"] == 500
+
+
+def test_selection_run_stores_holdout_hash_on_training_row(
+    catalog_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train_root = _make_image_folder(tmp_path / "folder", per_class=10)
+    dataset_id = register_catalog_dataset(
+        slug="selection_folder",
+        format="image_folder",
+        root=train_root,
+        num_classes=2,
+    )
+    publish_smoke_recipe(tmp_path, monkeypatch)
+    output_dir = tmp_path / "out"
+    config_path = tmp_path / "train.yml"
+    config_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {
+                    "name": "selection_smoke",
+                    "output_dir": str(output_dir),
+                    "device": "cpu",
+                    "seed": 0,
+                },
+                "model": {
+                    "architecture": "resnet",
+                    "variant": "resnet18",
+                    "num_classes": 2,
+                    "pretrained": False,
+                },
+                "data": {
+                    "train_dataset": {
+                        "dataset_id": dataset_id,
+                        "split": "train_fit",
+                    },
+                    "val_dataset": {
+                        "dataset_id": dataset_id,
+                        "split": "holdout",
+                    },
+                    "selection": {"fraction": 0.2, "seed": 7},
+                    "image_size": 64,
+                    "num_workers": 0,
+                    "transforms": {
+                        "name": "smoke_recipe",
+                        "version": "1",
+                    },
+                },
+                "train": {
+                    "epochs": 1,
+                    "batch_size": 2,
+                    "scheduler": {"name": "none"},
+                    "mixed_precision": {"enabled": False},
+                },
+            }
+        )
+    )
+    config = load_train_config(config_path)
+    run = start_training_run(
+        config,
+        git=GitState(sha="abc123", dirty=False),
+        reproducible=True,
+    )
+    assert run is not None
+    labels = [0] * 10 + [1] * 10
+    _fit, holdout = stratified_holdout_indices(labels, fraction=0.2, seed=7)
+    stored = (run.resolved_config or {})["data"]["selection"]
+    assert stored["fraction"] == 0.2
+    assert stored["seed"] == 7
+    assert stored["holdout_indices_hash"] == hash_holdout_indices(holdout)
+    assert stored["holdout_size"] == len(holdout)
 
 
 def test_migration_adds_artifact_file_id_on_legacy_table(catalog_db: Path) -> None:

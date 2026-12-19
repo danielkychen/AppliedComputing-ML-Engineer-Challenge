@@ -16,6 +16,7 @@ import yaml
 from models.architectures.efficientnet import _EFFICIENTNET_BUILDERS
 from models.architectures.resnet import _RESNET_BUILDERS
 from models.architectures.yolo import _YOLO_VARIANTS
+from models.data.datasets import DEFAULT_SELECTION_FRACTION, DEFAULT_SELECTION_SEED
 from models.data.resolve import materialize_dataset_spec, parse_dataset_mapping
 from models.data.specs import DatasetSpec
 from models.data.transforms import load_transform_recipe, parse_recipe_pin
@@ -27,8 +28,11 @@ _SUPPORTED_OPTIMIZERS = frozenset({"adamw", "sgd"})
 _SUPPORTED_LOSSES = frozenset({"cross_entropy"})
 _SUPPORTED_SCHEDULERS = frozenset({"cosine", "step", "plateau", "none", "null", ""})
 _SUPPORTED_DATASET_NAMES = frozenset({"cifar100", "tiny_imagenet", "image_folder"})
-_CIFAR_SPLITS = frozenset({"train", "test", "val"})
-_TINY_SPLITS = frozenset({"train", "val", "test"})
+_CIFAR_SPLITS = frozenset({"train", "test", "val", "train_fit", "holdout"})
+_TINY_SPLITS = frozenset({"train", "val", "test", "train_fit", "holdout"})
+_SELECTION_TRAIN_SPLITS = frozenset({"train", "train_fit"})
+_SELECTION_SPLITS = frozenset({"train_fit", "holdout"})
+_OFFICIAL_EVAL_SPLITS = frozenset({"val", "test"})
 _METRIC_KEYS = frozenset({"train_loss", "train_accuracy", "val_loss", "val_accuracy"})
 _MONITOR_MODES = frozenset({"min", "max"})
 
@@ -81,9 +85,17 @@ _CLASSIFY_MODEL_KEYS = frozenset(
 )
 _FREEZE_KEYS = frozenset({"backbone", "except_last_n", "unfreeze_modules"})
 _CLASSIFY_DATA_KEYS = frozenset(
-    {"train_dataset", "val_dataset", "image_size", "num_workers", "transforms"}
+    {
+        "train_dataset",
+        "val_dataset",
+        "image_size",
+        "num_workers",
+        "transforms",
+        "selection",
+    }
 )
 _DATASET_KEYS = frozenset({"dataset_id", "split"})
+_SELECTION_KEYS = frozenset({"fraction", "seed"})
 _TRANSFORMS_KEYS = frozenset({"name", "version"})
 _CLASSIFY_TRAIN_KEYS = frozenset(
     {
@@ -209,6 +221,11 @@ def _reject_unknown_train_keys(raw: dict[str, Any], *, detect: bool) -> None:
     transforms = data.get("transforms")
     if isinstance(transforms, dict):
         _reject_unknown_keys(transforms, _TRANSFORMS_KEYS, path="data.transforms")
+    selection = data.get("selection")
+    if isinstance(selection, dict):
+        _reject_unknown_keys(selection, _SELECTION_KEYS, path="data.selection")
+    elif selection not in (None, ""):
+        raise ValueError("data.selection must be a mapping")
 
     _reject_unknown_keys(train, _CLASSIFY_TRAIN_KEYS, path="train")
     optimizer = train.get("optimizer")
@@ -266,6 +283,14 @@ class TransformsConfig:
 
 
 @dataclass
+class SelectionConfig:
+    """Holdout split used for checkpoint selection during training."""
+
+    fraction: float = DEFAULT_SELECTION_FRACTION
+    seed: int = DEFAULT_SELECTION_SEED
+
+
+@dataclass
 class ClassifyDataConfig:
     """Classification data sources and loader settings."""
 
@@ -274,6 +299,7 @@ class ClassifyDataConfig:
     image_size: int = 224
     num_workers: int = 4
     transforms: TransformsConfig = field(default_factory=TransformsConfig)
+    selection: SelectionConfig | None = None
 
 
 @dataclass
@@ -441,6 +467,17 @@ def _require_mapping(raw: Any, key: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"Config key '{key}' must be a mapping")
     return value
+
+
+def _parse_selection_config(raw: Any) -> SelectionConfig | None:
+    """Parse optional ``data.selection`` mapping."""
+    if raw in (None, ""):
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("data.selection must be a mapping")
+    fraction = float(raw.get("fraction", DEFAULT_SELECTION_FRACTION))
+    seed = int(raw.get("seed", DEFAULT_SELECTION_SEED))
+    return SelectionConfig(fraction=fraction, seed=seed)
 
 
 def _parse_dataset_spec(raw: Any, default_split: str) -> DatasetSpec | None:
@@ -655,6 +692,7 @@ def _load_classify_config(
         image_size=int(data_raw.get("image_size", 224)),
         num_workers=int(data_raw.get("num_workers", 4)),
         transforms=transforms_cfg,
+        selection=_parse_selection_config(data_raw.get("selection")),
     )
 
     early = None
@@ -842,6 +880,70 @@ def _validate_shared(
         raise ValueError("logging.log_every_n_steps must be > 0")
 
 
+def _validate_selection_splits(config: ClassifyTrainConfig) -> None:
+    """Keep ``train_fit`` / ``holdout`` paired with ``data.selection``.
+
+    Selection splits are carved from one train catalog row. Using them without
+    ``data.selection``, or pointing train and val at different datasets, would
+    let checkpoint selection see images that also appear in the fit split.
+    """
+    train = config.data.train_dataset
+    val = config.data.val_dataset
+    assert train is not None and val is not None
+    train_split = train.split.lower()
+    val_split = val.split.lower()
+    selection = config.data.selection
+    if selection is None:
+        leaked = [
+            f"{role}={split}"
+            for role, split in (
+                ("train_dataset.split", train_split),
+                ("val_dataset.split", val_split),
+            )
+            if split in _SELECTION_SPLITS
+        ]
+        if leaked:
+            raise ValueError(
+                "train_fit and holdout require data.selection; "
+                f"got {', '.join(leaked)} without data.selection"
+            )
+        return
+    if not 0.0 < float(selection.fraction) < 1.0:
+        raise ValueError("data.selection.fraction must be in (0, 1)")
+    if train_split not in _SELECTION_TRAIN_SPLITS:
+        raise ValueError(
+            "data.selection requires train_dataset.split to be train or train_fit, "
+            f"got '{train.split}'"
+        )
+    if val_split in _OFFICIAL_EVAL_SPLITS:
+        raise ValueError(
+            "data.selection cannot be combined with val_dataset.split "
+            f"'{val.split}'; use split: holdout so checkpoint selection does "
+            "not see the official eval set"
+        )
+    if val_split != "holdout":
+        raise ValueError(
+            f"data.selection requires val_dataset.split: holdout, got '{val.split}'"
+        )
+    if train.dataset_id != val.dataset_id:
+        raise ValueError(
+            "data.selection requires train_dataset and val_dataset to pin the "
+            f"same dataset_id, got {train.dataset_id!r} and {val.dataset_id!r}"
+        )
+    if (train.name or "").lower() != (val.name or "").lower():
+        raise ValueError(
+            "data.selection requires train_dataset and val_dataset to resolve "
+            f"to the same dataset, got {train.name!r} and {val.name!r}"
+        )
+    train_root = Path(train.root or "").resolve() if train.root else None
+    val_root = Path(val.root or "").resolve() if val.root else None
+    if train_root != val_root:
+        raise ValueError(
+            "data.selection requires train_dataset and val_dataset to share "
+            f"the same root, got {train.root!r} and {val.root!r}"
+        )
+
+
 def _validate_classify_config(config: ClassifyTrainConfig) -> None:
     """Raise if the classification config is invalid."""
     _validate_classify_variant(config.model.architecture, config.model.variant)
@@ -926,6 +1028,7 @@ def _validate_classify_config(config: ClassifyTrainConfig) -> None:
     config.data.val_dataset = _validate_dataset_spec(
         config.data.val_dataset, role="val"
     )
+    _validate_selection_splits(config)
 
     _name, _version, recipe_path = parse_recipe_pin(
         {
