@@ -90,6 +90,14 @@ def dump_resolved_train_config(config: TrainConfig) -> dict[str, Any]:
             }
             if config.data.selection is not None:
                 payload["data"]["selection"] = _selection_lineage(config)
+        train = payload.get("train")
+        if isinstance(train, dict) and isinstance(train.get("scheduler"), dict):
+            scheduler = dict(train["scheduler"])
+            if scheduler.get("warmup_steps") is None:
+                scheduler.pop("warmup_steps", None)
+            else:
+                scheduler.pop("warmup_epochs", None)
+            train["scheduler"] = scheduler
     elif isinstance(config, DetectTrainConfig):
         payload.setdefault("data", {})
         if isinstance(payload["data"], dict):

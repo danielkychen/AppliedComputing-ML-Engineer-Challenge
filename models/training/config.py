@@ -587,7 +587,14 @@ def _parse_scheduler_config(sched_raw: dict[str, Any]) -> SchedulerConfig:
     """Parse the ``scheduler`` mapping."""
     if not isinstance(sched_raw, dict):
         raise ValueError("train.scheduler must be a mapping")
-    if "warmup_steps" in sched_raw and "warmup_epochs" in sched_raw:
+    warmup_steps_raw = sched_raw.get("warmup_steps")
+    warmup_epochs_raw = sched_raw.get("warmup_epochs")
+    # Resolved dumps used to store warmup_steps beside the default
+    # warmup_epochs=0. Treat that default as unset so reproduce can reload.
+    warmup_epochs_set = (
+        warmup_epochs_raw not in (None, "") and float(warmup_epochs_raw) != 0.0
+    )
+    if warmup_steps_raw not in (None, "") and warmup_epochs_set:
         raise ValueError(
             "set only one of scheduler.warmup_steps or scheduler.warmup_epochs"
         )
@@ -597,12 +604,16 @@ def _parse_scheduler_config(sched_raw: dict[str, Any]) -> SchedulerConfig:
         interval = _default_scheduler_interval(name)
     else:
         interval = str(interval_raw).lower()
-    warmup_steps_raw = sched_raw.get("warmup_steps")
-    warmup_steps = None if warmup_steps_raw is None else int(warmup_steps_raw)
+    warmup_steps = None if warmup_steps_raw in (None, "") else int(warmup_steps_raw)
+    warmup_epochs = (
+        0.0
+        if warmup_steps is not None
+        else float(sched_raw.get("warmup_epochs", 0) or 0)
+    )
     return SchedulerConfig(
         name=name,
         interval=interval,
-        warmup_epochs=float(sched_raw.get("warmup_epochs", 0)),
+        warmup_epochs=warmup_epochs,
         warmup_steps=warmup_steps,
         eta_min=float(sched_raw.get("eta_min", 0.0)),
         step_size=int(sched_raw.get("step_size", 10)),

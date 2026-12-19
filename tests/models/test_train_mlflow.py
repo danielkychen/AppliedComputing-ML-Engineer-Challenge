@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -198,11 +199,18 @@ def test_train_cli_logs_per_step_lr_curve(
 
     client = MlflowClient()
     versions = client.search_model_versions("name='mlflow_lr_curve'")
-    history = client.get_metric_history(versions[0].run_id, "lr")
+    run = client.get_run(versions[0].run_id)
+    history = client.get_metric_history(versions[0].run_id, "learning_rate")
     lrs = [point.value for point in sorted(history, key=lambda p: p.step)]
     assert len(lrs) >= 4
     assert max(lrs) > min(lrs)
     assert lrs[-1] < max(lrs)
+    epoch_history = json.loads((output_dir / "metrics.json").read_text())
+    best_lr = float(epoch_history[0]["lr"])
+    assert run.data.metrics["lr"] == pytest.approx(best_lr)
+    lr_history = client.get_metric_history(versions[0].run_id, "lr")
+    assert len(lr_history) == 1
+    assert lr_history[0].value == pytest.approx(best_lr)
 
 
 def test_train_cli_registers_model_without_production_ready(train_mlflow_paths):

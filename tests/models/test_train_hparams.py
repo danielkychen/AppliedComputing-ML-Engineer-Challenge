@@ -23,6 +23,8 @@ from models.training.classifier_trainer import (
     train_classifier,
 )
 from models.training.config import load_train_config
+from models.training.reproduce_config import train_yaml_from_resolved
+from models.training.resolved_config import dump_resolved_train_config
 from tests.models.conftest import register_catalog_dataset
 
 
@@ -171,6 +173,65 @@ def test_warmup_epochs_must_be_less_than_epochs(tmp_path: Path, cifar_dataset_id
         cifar_dataset_id,
     )
     with pytest.raises(ValueError, match="warmup_epochs"):
+        load_train_config(path)
+
+
+def test_warmup_steps_resolved_config_reloads(tmp_path: Path, cifar_dataset_id: str):
+    path = _write_minimal_classifier_config(
+        tmp_path / "warm_steps.yml",
+        {
+            "epochs": 1,
+            "scheduler": {
+                "name": "cosine",
+                "warmup_steps": 8,
+                "eta_min": 1e-5,
+            },
+        },
+        cifar_dataset_id,
+    )
+    config = load_train_config(path)
+    resolved = dump_resolved_train_config(config)
+    scheduler = resolved["train"]["scheduler"]
+    assert scheduler["warmup_steps"] == 8
+    assert "warmup_epochs" not in scheduler
+
+    repro = train_yaml_from_resolved(resolved, output_dir=str(tmp_path / "repro"))
+    repro_path = tmp_path / "repro.yml"
+    repro_path.write_text(yaml.dump(repro))
+    reloaded = load_train_config(repro_path)
+    assert reloaded.train.scheduler.warmup_steps == 8
+    assert reloaded.train.scheduler.warmup_epochs == 0.0
+
+    # Older resolved dumps stored warmup_steps beside the default warmup_epochs.
+    legacy = dict(repro)
+    legacy["train"] = dict(repro["train"])
+    legacy["train"]["scheduler"] = {
+        **repro["train"]["scheduler"],
+        "warmup_epochs": 0.0,
+        "warmup_steps": 8,
+    }
+    legacy_path = tmp_path / "legacy_repro.yml"
+    legacy_path.write_text(yaml.dump(legacy))
+    legacy_cfg = load_train_config(legacy_path)
+    assert legacy_cfg.train.scheduler.warmup_steps == 8
+
+
+def test_warmup_steps_and_nonzero_warmup_epochs_rejected(
+    tmp_path: Path, cifar_dataset_id: str
+):
+    path = _write_minimal_classifier_config(
+        tmp_path / "both_warm.yml",
+        {
+            "epochs": 1,
+            "scheduler": {
+                "name": "cosine",
+                "warmup_steps": 8,
+                "warmup_epochs": 0.25,
+            },
+        },
+        cifar_dataset_id,
+    )
+    with pytest.raises(ValueError, match="warmup_steps"):
         load_train_config(path)
 
 

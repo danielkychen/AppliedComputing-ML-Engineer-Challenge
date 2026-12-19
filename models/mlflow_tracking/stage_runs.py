@@ -133,7 +133,10 @@ def log_and_register_train(
             if spec.metrics:
                 log_metrics(spec.metrics)
             for sample in spec.lr_history:
-                log_metrics({"lr": float(sample["lr"])}, step=int(sample["step"]))
+                log_metrics(
+                    {"learning_rate": float(sample["lr"])},
+                    step=int(sample["step"]),
+                )
 
             for path, artifact_subdir in spec.artifacts:
                 local = Path(path)

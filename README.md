@@ -248,6 +248,8 @@ train:
     # plateau: monitor, patience, factor, mode (always stepped per epoch)
 ```
 
+The per-step curve is logged to MLflow as `learning_rate`. The summary metric `lr` stays the best-epoch learning rate.
+
 Legacy scalars still work: `amp: true` and `grad_clip: 1.0`.
 
 ## Optimization (export / quantization)
