@@ -297,3 +297,16 @@ def test_find_checkpoint_file_prefers_best(tmp_path: Path):
 def test_find_checkpoint_file_missing(tmp_path: Path):
     with pytest.raises(FileNotFoundError):
         find_checkpoint_file(tmp_path)
+
+
+def test_mlflow_tracking_lazy_getattr():
+    import models.mlflow_tracking as pkg
+
+    assert callable(pkg.configure_mlflow)
+    assert callable(pkg.start_run)
+    assert callable(pkg.log_ab_test_run)
+    assert callable(pkg.search_runs_by_stage)
+    assert callable(pkg.resolve_optimize_checkpoint)
+    assert callable(pkg.register_checkpoint)
+    with pytest.raises(AttributeError):
+        _ = pkg.definitely_missing_attr

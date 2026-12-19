@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -317,3 +318,148 @@ def test_load_optimize_config_classifier_int8_with_image_folder(
     assert loaded.calibration.dataset is not None
     assert loaded.calibration.dataset.name == "image_folder"
     assert loaded.calibration.max_batches == 2
+
+
+def test_probe_tensorrt_cuda_without_trtexec():
+    with (
+        patch("torch.cuda.is_available", return_value=True),
+        patch("torch.cuda.get_device_name", return_value="Fake"),
+        patch("models.optimization.tensorrt_utils.shutil.which", return_value=None),
+        # ``import tensorrt`` raises ModuleNotFoundError when mapped to None.
+        patch.dict("sys.modules", {"tensorrt": None}),
+    ):
+        status = probe_tensorrt()
+    assert status.available is False
+    assert status.cuda_available is True
+    assert "TensorRT not found" in (status.reason or "")
+
+
+def test_probe_tensorrt_require_trtexec_ignores_python_package():
+    import types
+
+    fake_mod = types.ModuleType("tensorrt")
+    with (
+        patch("torch.cuda.is_available", return_value=True),
+        patch("torch.cuda.get_device_name", return_value="Fake"),
+        patch("models.optimization.tensorrt_utils.shutil.which", return_value=None),
+        patch.dict("sys.modules", {"tensorrt": fake_mod}),
+    ):
+        status_yolo = probe_tensorrt(require_trtexec=False)
+        status_cls = probe_tensorrt(require_trtexec=True)
+    assert status_yolo.available is True
+    assert status_cls.available is False
+    assert "trtexec not found" in (status_cls.reason or "")
+
+
+def test_config_validation_edge_cases(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"x")
+
+    def dump(payload: dict) -> Path:
+        path = tmp_path / "cfg.yml"
+        path.write_text(yaml.safe_dump(payload))
+        return path
+
+    base = {
+        "experiment": {"name": "e", "output_dir": str(tmp_path / "o")},
+        "model": {
+            "architecture": "efficientnet",
+            "variant": "efficientnet_b0",
+            "num_classes": 2,
+            "weights_path": str(weights),
+            "mlflow_model_uri": "models:/test_model/1",
+        },
+        "export": {"formats": ["onnx"]},
+    }
+
+    with pytest.raises(FileNotFoundError, match="Optimize config not found"):
+        load_optimize_config(tmp_path / "missing.yml")
+
+    (tmp_path / "cfg.yml").write_text("just a string\n")
+    with pytest.raises(ValueError, match="root must be a mapping"):
+        load_optimize_config(tmp_path / "cfg.yml")
+
+    payload = {**base, "export": "bad"}
+    with pytest.raises(ValueError, match="export must be a mapping"):
+        load_optimize_config(dump(payload))
+
+    payload = {**base, "calibration": ["not", "a", "mapping"]}
+    with pytest.raises(ValueError, match="calibration must be a mapping"):
+        load_optimize_config(dump(payload))
+
+    payload = {**base, "tensorrt": ["not", "a", "mapping"]}
+    with pytest.raises(ValueError, match="tensorrt must be a mapping"):
+        load_optimize_config(dump(payload))
+
+    payload = {
+        **base,
+        "model": {**base["model"], "architecture": "transformer"},
+    }
+    with pytest.raises(ValueError, match="Unsupported architecture"):
+        load_optimize_config(dump(payload))
+
+    payload = {
+        **base,
+        "model": {**base["model"], "variant": "efficientnet_b99"},
+    }
+    with pytest.raises(ValueError, match="Unknown EfficientNet variant"):
+        load_optimize_config(dump(payload))
+
+    payload = {
+        **base,
+        "model": {
+            "architecture": "resnet",
+            "variant": "resnet999",
+            "num_classes": 2,
+            "weights_path": str(weights),
+            "mlflow_model_uri": "models:/test_model/1",
+        },
+    }
+    with pytest.raises(ValueError, match="Unknown ResNet variant"):
+        load_optimize_config(dump(payload))
+
+    payload = {
+        **base,
+        "model": {
+            "architecture": "yolo",
+            "variant": "yolo-not-real",
+            "weights_path": str(weights),
+            "mlflow_model_uri": "models:/test_model/1",
+        },
+    }
+    with pytest.raises(ValueError, match="Unknown YOLO variant"):
+        load_optimize_config(dump(payload))
+
+    payload = {**base, "export": {"formats": ["onnx"], "batch_size": 0}}
+    with pytest.raises(ValueError, match="batch_size"):
+        load_optimize_config(dump(payload))
+
+    payload = {**base, "export": {"formats": ["onnx"], "opset": 0}}
+    with pytest.raises(ValueError, match="opset"):
+        load_optimize_config(dump(payload))
+
+    payload = {**base, "export": {"formats": []}}
+    with pytest.raises(ValueError, match="non-empty list"):
+        load_optimize_config(dump(payload))
+
+    payload = {
+        **base,
+        "model": {**base["model"], "num_classes": 0},
+    }
+    with pytest.raises(ValueError, match="num_classes must be > 0"):
+        load_optimize_config(dump(payload))
+
+    payload = {
+        **base,
+        "model": {**base["model"], "weights_path": None},
+    }
+    loaded_null = load_optimize_config(dump(payload))
+    assert loaded_null.model.weights_path is None
+    assert loaded_null.model.mlflow_model_uri == "models:/test_model/1"
+
+    # weights_path omitted; MLflow identity still required / retained
+    payload = {**base}
+    payload["model"] = {k: v for k, v in base["model"].items() if k != "weights_path"}
+    loaded_omitted = load_optimize_config(dump(payload))
+    assert loaded_omitted.model.weights_path is None
+    assert loaded_omitted.model.mlflow_model_uri == "models:/test_model/1"

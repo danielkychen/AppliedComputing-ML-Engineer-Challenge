@@ -17,7 +17,7 @@ format: ## Format code with ruff
 docstrings: ## Check docstring coverage (interrogate)
 	uv run interrogate models api
 
-COVERAGE_INCLUDE := 'models/*,monitoring/*,api/*'
+COVERAGE_INCLUDE := 'models/*,api/*'
 
 tests: ## Run the pytest suite with coverage
 	# Prefer ``coverage run`` over pytest-cov: the pytest-cov plugin can abort

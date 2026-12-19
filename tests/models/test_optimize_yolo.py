@@ -9,12 +9,16 @@ import pytest
 import yaml
 
 from models.optimization.config import (
+    DetectCalibrationConfig,
     DetectOptimizeConfig,
+    ExportConfig,
+    OptimizeExperimentConfig,
+    OptimizeModelConfig,
     load_optimize_config,
 )
 from models.optimization.pipeline import run_optimize
 from models.optimization.tensorrt_utils import TensorRTStatus
-from models.optimization.yolo_export import resolve_export_path
+from models.optimization.yolo_export import export_yolo, resolve_export_path
 
 
 @pytest.fixture(autouse=True)
@@ -203,3 +207,98 @@ def test_yolo_int8_onnx_export_mocked(
     assert Path(summary["artifacts"]["onnx_int8"]).exists()
     assert Path(summary["artifacts"]["onnx_int8"]).read_bytes() == b"int8-onnx"
     assert summary["metrics"]["files"]["model_int8.onnx"]["latency_ms_cpu"] == 3.1
+
+
+def _available_trt() -> TensorRTStatus:
+    return TensorRTStatus(
+        available=True,
+        trtexec_path="/usr/bin/trtexec",
+        cuda_available=True,
+        gpu_name="FakeGPU",
+    )
+
+
+def test_yolo_engine_builders_invoked(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"weights")
+    data_yaml = tmp_path / "data.yaml"
+    data_yaml.write_text("path: .\ntrain: images\nval: images\nnames: {0: a}\n")
+
+    mock_model = MagicMock()
+
+    def fake_export(**kwargs):
+        fmt = kwargs.get("format")
+        if fmt == "onnx":
+            path = tmp_path / ("int8.onnx" if kwargs.get("int8") else "fp32.onnx")
+        else:
+            path = tmp_path / ("int8.engine" if kwargs.get("int8") else "fp16.engine")
+        path.write_bytes(b"payload")
+        return str(path)
+
+    mock_model.export.side_effect = fake_export
+
+    config = DetectOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="y", output_dir=str(tmp_path / "out")),
+        model=OptimizeModelConfig(
+            architecture="yolo",
+            variant="yolov8n",
+            weights_path=str(weights),
+        ),
+        export=ExportConfig(
+            formats=["onnx", "onnx_int8", "engine_fp16", "engine_int8"],
+            image_size=64,
+            batch_size=1,
+            opset=18,
+        ),
+        calibration=DetectCalibrationConfig(yolo_data_yaml=str(data_yaml.resolve())),
+    )
+
+    with (
+        patch("models.optimization.yolo_export.YoloModel", return_value=mock_model),
+        patch(
+            "models.optimization.tensorrt_utils.probe_tensorrt",
+            return_value=_available_trt(),
+        ),
+        patch(
+            "models.optimization.yolo_export.onnx_file_metrics",
+            return_value={"size_mb": 1.0, "latency_ms_cpu": 1.0},
+        ),
+        patch(
+            "models.optimization.yolo_export.engine_file_metrics",
+            return_value={"size_mb": 0.5, "latency_ms_gpu": 0.3},
+        ),
+    ):
+        result = export_yolo(config)
+
+    assert result.artifacts["onnx_fp32"]
+    assert result.artifacts["onnx_int8"]
+    assert result.artifacts["engine_fp16"]
+    assert result.artifacts["engine_int8"]
+    assert result.metrics["files"]["model_fp16.engine"]["latency_ms_gpu"] == 0.3
+
+
+def test_yolo_int8_export_failure_is_skipped(tmp_path: Path):
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"weights")
+    data_yaml = tmp_path / "data.yaml"
+    data_yaml.write_text("path: .\ntrain: images\nval: images\nnames: {0: a}\n")
+
+    mock_model = MagicMock()
+    mock_model.export.side_effect = RuntimeError("export failed")
+
+    config = DetectOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="y", output_dir=str(tmp_path / "out")),
+        model=OptimizeModelConfig(
+            architecture="yolo",
+            variant="yolov8n",
+            weights_path=str(weights),
+        ),
+        export=ExportConfig(formats=["onnx_int8"], image_size=64, opset=18),
+        calibration=DetectCalibrationConfig(yolo_data_yaml=str(data_yaml.resolve())),
+    )
+
+    with patch("models.optimization.yolo_export.YoloModel", return_value=mock_model):
+        result = export_yolo(config)
+
+    assert result.artifacts["onnx_int8"] is None
+    assert "export failed" in result.skipped["onnx_int8"]

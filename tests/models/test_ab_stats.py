@@ -13,10 +13,11 @@ from models.validation.ab import (
     bootstrap_scalar_delta_pvalue,
     decide_winner,
     mcnemar_pvalue,
+    primary_metric_for_model_type,
 )
 from models.validation.detect_eval import box_iou_xyxy, per_image_ap50
 from models.validation.gates import GateThresholds
-from models.validation.metrics import TOP1
+from models.validation.metrics import MAP50_95, TOP1
 
 
 def test_mcnemar_candidate_better():
@@ -176,8 +177,9 @@ def test_per_image_ap50_penalizes_wrong_class_fps():
 
 
 def test_list_yolo_val_pairs_nested_and_txt_list(tmp_path):
-    from models.validation.detect_eval import list_yolo_val_pairs
     from PIL import Image
+
+    from models.validation.detect_eval import list_yolo_val_pairs
 
     root = tmp_path / "ds"
     for split in ("train", "val"):
@@ -313,3 +315,10 @@ def test_load_yolo_labels_converts_xywhn_and_skips_invalid_lines(tmp_path):
     assert classes.tolist() == [0, 1]
     np.testing.assert_allclose(boxes[0], [40.0, 15.0, 60.0, 35.0], atol=1e-5)
     np.testing.assert_allclose(boxes[1], [0.0, 0.0, 50.0, 25.0], atol=1e-5)
+
+
+def test_primary_metric_for_model_type():
+    assert primary_metric_for_model_type("classification") == TOP1
+    assert primary_metric_for_model_type("detection") == MAP50_95
+    with pytest.raises(ValueError, match="Unsupported"):
+        primary_metric_for_model_type("diffusion")

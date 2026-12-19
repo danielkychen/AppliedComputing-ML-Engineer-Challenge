@@ -9,24 +9,33 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 import yaml
+from PIL import Image
 from torch.utils.data import DataLoader, TensorDataset
 
 from models.architectures.efficientnet import EfficientNetModel
+from models.optimization.classify_export import export_classifier, load_classifier
 from models.optimization.config import (
     ClassifyCalibrationConfig,
     ClassifyOptimizeConfig,
     ExportConfig,
     OptimizeExperimentConfig,
     OptimizeModelConfig,
+    TensorRTConfig,
     load_optimize_config,
 )
 from models.optimization.onnx_export import export_classifier_onnx
-from models.optimization.ort_quantize import OrtCalibrationReader
+from models.optimization.ort_quantize import (
+    OrtCalibrationReader,
+    build_calibration_loader,
+    quantize_onnx_static,
+)
 from models.optimization.pipeline import run_optimize
 from models.optimization.tensorrt_utils import (
     TensorRTStatus,
+    attempt_engines,
     build_engine_with_trtexec,
 )
+from models.training.config import DatasetSpec
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +60,28 @@ def tiny_checkpoint(tmp_path: Path) -> Path:
     path = tmp_path / "best.pt"
     model.save(str(path))
     return path
+
+
+@pytest.fixture
+def tiny_checkpoint_three_class(tmp_path: Path) -> Path:
+    model = EfficientNetModel(
+        variant="efficientnet_b0",
+        num_classes=3,
+        pretrained=False,
+        device="cpu",
+    )
+    path = tmp_path / "best_three.pt"
+    model.save(str(path))
+    return path
+
+
+def _available_trt() -> TensorRTStatus:
+    return TensorRTStatus(
+        available=True,
+        trtexec_path="/usr/bin/trtexec",
+        cuda_available=True,
+        gpu_name="FakeGPU",
+    )
 
 
 def test_classifier_onnx_export_skips_tensorrt(
@@ -146,9 +177,7 @@ def test_load_classifier_pretrained_when_weights_omitted(tmp_path: Path):
     )
     from models.optimization.classify_export import load_classifier
 
-    with patch(
-        "models.optimization.classify_export.ResNetModel"
-    ) as mock_cls:
+    with patch("models.optimization.classify_export.ResNetModel") as mock_cls:
         mock_cls.return_value = MagicMock()
         load_classifier(config, torch.device("cpu"))
         kwargs = mock_cls.call_args.kwargs
@@ -293,3 +322,314 @@ def test_attempt_engines_skips_when_unavailable():
     assert artifacts["engine_fp16"] is None
     assert skipped["engine_fp16"] == "CUDA is not available"
     assert meta["available"] is False
+
+
+def test_attempt_engines_success_and_builder_failure():
+    with patch(
+        "models.optimization.tensorrt_utils.probe_tensorrt",
+        return_value=_available_trt(),
+    ):
+        artifacts, skipped, _meta = attempt_engines(
+            {"engine_fp16", "engine_int8"},
+            build_fp16=lambda: (_ for _ in ()).throw(RuntimeError("fp16 boom")),
+            build_int8=lambda: Path("/tmp/int8.engine"),
+        )
+    assert artifacts["engine_fp16"] is None
+    assert skipped["engine_fp16"] == "fp16 boom"
+    assert artifacts["engine_int8"] == "/tmp/int8.engine"
+
+    with patch(
+        "models.optimization.tensorrt_utils.probe_tensorrt",
+        return_value=_available_trt(),
+    ):
+        artifacts, skipped, _meta = attempt_engines(
+            {"engine_int8"},
+            build_int8=lambda: (_ for _ in ()).throw(RuntimeError("int8 boom")),
+        )
+    assert artifacts["engine_int8"] is None
+    assert skipped["engine_int8"] == "int8 boom"
+
+
+def test_attempt_engines_missing_builders():
+    with patch(
+        "models.optimization.tensorrt_utils.probe_tensorrt",
+        return_value=_available_trt(),
+    ):
+        artifacts, skipped, _meta = attempt_engines(
+            {"engine_fp16", "engine_int8"},
+            build_fp16=None,
+            build_int8=None,
+        )
+    assert artifacts["engine_fp16"] is None
+    assert artifacts["engine_int8"] is None
+    assert "No fp16 engine builder" in skipped["engine_fp16"]
+    assert "No int8 engine builder" in skipped["engine_int8"]
+
+
+def test_attempt_engines_no_engine_formats():
+    with patch(
+        "models.optimization.tensorrt_utils.probe_tensorrt",
+        return_value=_available_trt(),
+    ):
+        artifacts, skipped, meta = attempt_engines(
+            {"onnx"}, build_fp16=lambda: Path("x")
+        )
+    assert artifacts == {}
+    assert skipped == {}
+    assert meta["available"] is True
+
+
+def test_ort_calibration_reader_stop_iteration():
+    loader = DataLoader(
+        TensorDataset(torch.randn(1, 3, 8, 8), torch.zeros(1, dtype=torch.long)),
+        batch_size=1,
+    )
+    reader = OrtCalibrationReader(loader, "input", max_batches=5)
+    assert reader.get_next() is not None
+    assert reader.get_next() is None
+
+
+def test_build_calibration_loader_and_quantize(
+    tmp_path: Path, tiny_checkpoint_three_class: Path
+):
+    class_dir = tmp_path / "calib" / "class_a"
+    class_dir.mkdir(parents=True)
+    Image.new("RGB", (32, 32), color=(128, 64, 32)).save(class_dir / "a.png")
+
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="q", output_dir=str(tmp_path / "out")),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tiny_checkpoint_three_class),
+            num_classes=3,
+        ),
+        export=ExportConfig(
+            formats=["onnx_int8"], image_size=32, batch_size=1, opset=18
+        ),
+        calibration=ClassifyCalibrationConfig(
+            dataset=DatasetSpec(
+                name="image_folder",
+                root=str(tmp_path / "calib"),
+                split="val",
+            ),
+            transforms_recipe="imagenet_classify",
+            max_batches=1,
+            num_workers=0,
+        ),
+    )
+
+    loader = build_calibration_loader(config)
+    assert len(loader) >= 1
+
+    model = load_classifier(config, torch.device("cpu"))
+    onnx_path = tmp_path / "model.onnx"
+    int8_path = tmp_path / "model_int8.onnx"
+    export_classifier_onnx(
+        model,
+        onnx_path,
+        image_size=32,
+        batch_size=1,
+        opset=18,
+        device=torch.device("cpu"),
+    )
+    quantize_onnx_static(onnx_path, int8_path, loader, max_batches=1)
+    assert int8_path.exists() and int8_path.stat().st_size > 0
+
+
+def test_classify_engine_builders_invoked(
+    tmp_path: Path, tiny_checkpoint_three_class: Path
+):
+    calib_root = tmp_path / "calib"
+    (calib_root / "class_a").mkdir(parents=True)
+    Image.new("RGB", (32, 32), color=(1, 2, 3)).save(calib_root / "class_a" / "a.png")
+
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="e", output_dir=str(tmp_path / "out")),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tiny_checkpoint_three_class),
+            num_classes=3,
+        ),
+        export=ExportConfig(
+            formats=["onnx", "onnx_int8", "engine_fp16", "engine_int8"],
+            image_size=32,
+            batch_size=1,
+            opset=18,
+        ),
+        calibration=ClassifyCalibrationConfig(
+            dataset=DatasetSpec(name="image_folder", root=str(calib_root), split="val"),
+            transforms_recipe="imagenet_classify",
+            max_batches=1,
+            num_workers=0,
+        ),
+        tensorrt=TensorRTConfig(workspace_gb=1),
+    )
+
+    def fake_build(onnx_path, engine_path, **kwargs):
+        engine_path.write_bytes(b"engine")
+        return {"engine_path": str(engine_path), "fp16": True, "int8": False}
+
+    def fake_quantize(fp32_onnx, int8_onnx, loader, *, max_batches):
+        # Calibration batches must match export.batch_size (1).
+        batch = next(iter(loader))[0]
+        assert batch.shape[0] == 1
+        int8_onnx.write_bytes(b"int8")
+        return int8_onnx
+
+    with (
+        patch(
+            "models.optimization.tensorrt_utils.probe_tensorrt",
+            return_value=_available_trt(),
+        ),
+        patch(
+            "models.optimization.classify_export.build_engine_with_trtexec",
+            side_effect=fake_build,
+        ),
+        patch(
+            "models.optimization.classify_export.quantize_onnx_static",
+            side_effect=fake_quantize,
+        ),
+        patch(
+            "models.optimization.classify_export.onnx_file_metrics",
+            return_value={"size_mb": 1.0, "latency_ms_cpu": 0.5},
+        ),
+        patch(
+            "models.optimization.classify_export.engine_file_metrics",
+            return_value={"size_mb": 0.5, "latency_ms_gpu": 0.2},
+        ),
+    ):
+        result = export_classifier(config)
+
+    assert Path(result.artifacts["engine_fp16"]).exists()
+    assert Path(result.artifacts["engine_int8"]).exists()
+    assert Path(result.artifacts["onnx_int8"]).exists()
+    assert result.metrics["files"]["model_fp16.engine"]["latency_ms_gpu"] == 0.2
+    assert result.metrics["files"]["model_int8.engine"]["latency_ms_gpu"] == 0.2
+
+
+def test_resolve_int8_engine_inputs_prefers_qdq(
+    tmp_path: Path, tiny_checkpoint_three_class: Path
+):
+    from models.optimization.classify_export import _resolve_int8_engine_inputs
+
+    onnx = tmp_path / "model.onnx"
+    int8 = tmp_path / "model_int8.onnx"
+    cache = tmp_path / "calib.cache"
+    onnx.write_bytes(b"fp32")
+    int8.write_bytes(b"qdq")
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="e", output_dir=str(tmp_path)),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tiny_checkpoint_three_class),
+            num_classes=3,
+        ),
+        export=ExportConfig(formats=["engine_int8"]),
+        calibration=ClassifyCalibrationConfig(),
+    )
+    source, calib = _resolve_int8_engine_inputs(
+        formats={"engine_int8"},
+        onnx_path=onnx,
+        int8_path=int8,
+        calib_cache=cache,
+        config=config,
+    )
+    assert source == int8
+    assert calib is None
+
+
+def test_resolve_int8_engine_inputs_requires_cache_or_qdq(
+    tmp_path: Path, tiny_checkpoint_three_class: Path
+):
+    from models.optimization.classify_export import _resolve_int8_engine_inputs
+
+    onnx = tmp_path / "model.onnx"
+    int8 = tmp_path / "model_int8.onnx"
+    cache = tmp_path / "calib.cache"
+    onnx.write_bytes(b"fp32")
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="e", output_dir=str(tmp_path)),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tiny_checkpoint_three_class),
+            num_classes=3,
+        ),
+        export=ExportConfig(formats=["engine_int8"]),
+        calibration=ClassifyCalibrationConfig(),
+    )
+    with pytest.raises(RuntimeError, match="onnx_int8|calib.cache"):
+        _resolve_int8_engine_inputs(
+            formats={"engine_int8"},
+            onnx_path=onnx,
+            int8_path=int8,
+            calib_cache=cache,
+            config=config,
+        )
+
+
+def test_build_engine_trtexec_missing_binary(tmp_path: Path):
+    onnx = tmp_path / "m.onnx"
+    onnx.write_bytes(b"onnx")
+    with (
+        patch("models.optimization.tensorrt_utils.shutil.which", return_value=None),
+        pytest.raises(RuntimeError, match="trtexec not found"),
+    ):
+        build_engine_with_trtexec(onnx, tmp_path / "out.engine")
+
+
+def test_build_engine_trtexec_nonzero_exit(tmp_path: Path):
+    onnx = tmp_path / "m.onnx"
+    onnx.write_bytes(b"onnx")
+    completed = MagicMock(returncode=1, stdout="out", stderr="err")
+    with (
+        patch(
+            "models.optimization.tensorrt_utils.subprocess.run", return_value=completed
+        ),
+        pytest.raises(RuntimeError, match="trtexec failed"),
+    ):
+        build_engine_with_trtexec(
+            onnx,
+            tmp_path / "out.engine",
+            trtexec_path="/usr/bin/trtexec",
+            int8=True,
+            calib_cache=tmp_path / "calib.cache",
+        )
+
+
+def test_build_engine_trtexec_missing_output(tmp_path: Path):
+    onnx = tmp_path / "m.onnx"
+    onnx.write_bytes(b"onnx")
+    completed = MagicMock(returncode=0, stdout="", stderr="")
+    with (
+        patch(
+            "models.optimization.tensorrt_utils.subprocess.run", return_value=completed
+        ),
+        pytest.raises(RuntimeError, match="engine missing"),
+    ):
+        build_engine_with_trtexec(
+            onnx, tmp_path / "out.engine", trtexec_path="/usr/bin/trtexec", fp16=True
+        )
+
+
+def test_load_classifier_unknown_architecture(
+    tiny_checkpoint_three_class: Path, tmp_path: Path
+):
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(name="x", output_dir=str(tmp_path)),
+        model=OptimizeModelConfig(
+            architecture="resnet",
+            variant="resnet18",
+            weights_path=str(tiny_checkpoint_three_class),
+            num_classes=3,
+        ),
+        export=ExportConfig(formats=["onnx"]),
+        calibration=ClassifyCalibrationConfig(),
+    )
+    # Force bad architecture after construction
+    config.model.architecture = "not_a_model"
+    with pytest.raises(ValueError, match="Not a classifier architecture"):
+        load_classifier(config, torch.device("cpu"))

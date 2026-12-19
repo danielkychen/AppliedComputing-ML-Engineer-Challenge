@@ -95,6 +95,13 @@ def test_normalize_uri_remote_file_keeps_query() -> None:
     assert normalize_uri(uri) == uri
 
 
+def test_normalize_relative_file_uri(tmp_path: Path) -> None:
+    target = tmp_path / "rel.pt"
+    target.write_bytes(b"x")
+    got = normalize_uri("file://rel.pt", base=tmp_path)
+    assert Path(got).name == "rel.pt"
+
+
 def test_load_settings_from_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -382,9 +389,7 @@ def test_compose_yaml_valid() -> None:
     assert "@postgres:5432/" in api["environment"]["DATABASE_URL"]
 
 
-def test_ping_db_sqlite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ping_db_sqlite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = tmp_path / "ping.db"
     cfg = tmp_path / "database.yml"
     cfg.write_text(yaml.safe_dump({"url": f"sqlite:///{db_path}", "enabled": True}))

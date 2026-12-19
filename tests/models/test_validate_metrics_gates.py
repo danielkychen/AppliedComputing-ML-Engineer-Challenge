@@ -74,3 +74,20 @@ def test_evaluate_gates_skips_none_thresholds():
     result = evaluate_gates({"top1": 0.1}, GateThresholds())
     assert result.passed
     assert result.checked == []
+
+
+def test_gates_missing_metric_and_max_failures():
+    result = evaluate_gates(
+        {"top1": 0.9},
+        GateThresholds(min_macro_f1=0.5, max_log_loss=0.1),
+    )
+    assert not result.passed
+    assert any("missing" in f for f in result.failures)
+    assert any("log_loss" in f or "macro_f1" in f for f in result.failures)
+
+    over = evaluate_gates(
+        {"top1": 0.9, "log_loss": 0.5, "macro_f1": 0.8},
+        GateThresholds(max_log_loss=0.1),
+    )
+    assert not over.passed
+    assert any("log_loss" in f and ">" in f for f in over.failures)

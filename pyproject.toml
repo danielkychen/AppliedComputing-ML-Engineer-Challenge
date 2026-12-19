@@ -1,7 +1,7 @@
 [project]
 name = "appliedcomputing-ml-engineer-challenge"
 version = "0.1.0"
-description = "Add your description here"
+description = "CPU-only training, ONNX/INT8 export, and validation for EfficientNet-B0, ResNet-50, and YOLOv8n."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -58,7 +58,7 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-source = ["models", "monitoring", "api"]
+source = ["models", "api"]
 branch = false
 
 [tool.coverage.report]

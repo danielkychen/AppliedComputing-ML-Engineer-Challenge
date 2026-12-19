@@ -7,9 +7,11 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from models.db.catalog_models import register_trained_model
-from models.db.predictions import log_prediction
+from models.db.predictions import log_prediction, log_predictions
+from models.db.repositories import predictions as predictions_repo
 from models.db.repositories.datasets import DatasetNotFoundError, create_dataset
 from models.db.repositories.models import retire_model
 from models.db.repositories.predictions import (
@@ -412,3 +414,153 @@ def test_api_rejects_bad_source(api_client: TestClient, catalog_db: Path) -> Non
         },
     )
     assert resp.status_code == 422
+
+
+def test_api_prediction_error_and_replay_paths(
+    api_client: TestClient, catalog_db: Path
+) -> None:
+    row = register_trained_model(
+        name="cov_pred",
+        model_type="classification",
+        artifact_uri=str(_write_ckpt(catalog_db / "pred.pt")),
+    )
+    assert row is not None
+    empty = api_client.post("/predictions/batch", json={"items": []})
+    assert empty.status_code == 422
+
+    bad_source = api_client.post(
+        "/predictions/batch",
+        json={
+            "items": [
+                {
+                    "model_id": str(row.id),
+                    "prediction": {"label": 0},
+                    "source": "webhook",
+                }
+            ]
+        },
+    )
+    assert bad_source.status_code == 422
+
+    listed_bad = api_client.get("/predictions", params={"source": "webhook"})
+    assert listed_bad.status_code == 422
+
+    body = {
+        "items": [
+            {
+                "model_id": str(row.id),
+                "idempotency_key": "batch-replay",
+                "prediction": {"label": 1},
+            }
+        ]
+    }
+    first = api_client.post("/predictions/batch", json=body)
+    assert first.status_code == 201
+    replay = api_client.post("/predictions/batch", json=body)
+    assert replay.status_code == 200
+    assert replay.json()[0]["id"] == first.json()[0]["id"]
+
+
+def test_worker_prediction_helpers(
+    catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = register_trained_model(
+        name="worker_cov",
+        model_type="classification",
+        artifact_uri=str(_write_ckpt(catalog_db / "worker.pt")),
+    )
+    assert row is not None
+    logged = log_predictions(
+        [
+            PredictionCreate(
+                model_id=row.id,
+                request_id="w1",
+                prediction={"label": 0},
+                source="offline",
+            )
+        ]
+    )
+    assert logged[0][1] is True
+
+    monkeypatch.setenv("DATABASE_ENABLED", "false")
+    with pytest.raises(RuntimeError, match="database.enabled"):
+        log_prediction(PredictionCreate(model_id=row.id, prediction={"label": 0}))
+    with pytest.raises(RuntimeError, match="database.enabled"):
+        log_predictions([])
+
+
+def test_insert_prediction_integrity_recovery(
+    catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = register_trained_model(
+        name="race",
+        model_type="classification",
+        artifact_uri=str(_write_ckpt(catalog_db / "race.pt")),
+    )
+    assert row is not None
+    payload = PredictionCreate(
+        model_id=row.id,
+        idempotency_key="race-key",
+        prediction={"label": 3},
+    )
+    with get_session() as session:
+        first, _ = insert_prediction(session, payload)
+        first_id = first.id
+        finds = {"n": 0}
+        real_find = predictions_repo._find_idempotent
+
+        def fake_find(sess, item):
+            finds["n"] += 1
+            if finds["n"] == 1:
+                return None
+            return real_find(sess, item)
+
+        monkeypatch.setattr(predictions_repo, "_find_idempotent", fake_find)
+
+        def boom(*_args, **_kwargs):
+            raise IntegrityError("stmt", {}, Exception("dup"))
+
+        monkeypatch.setattr(session, "commit", boom)
+        recovered, created = insert_prediction(session, payload)
+        assert created is False
+        assert recovered.id == first_id
+
+
+def test_insert_predictions_integrity_recovery(
+    catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = register_trained_model(
+        name="batch_race",
+        model_type="classification",
+        artifact_uri=str(_write_ckpt(catalog_db / "batch_race.pt")),
+    )
+    assert row is not None
+    payload = PredictionCreate(
+        model_id=row.id,
+        idempotency_key="batch-race",
+        prediction={"label": 4},
+    )
+    with get_session() as session:
+        insert_prediction(session, payload)
+        finds = {"n": 0}
+        real_find = predictions_repo._find_idempotent
+
+        def fake_find(sess, item):
+            finds["n"] += 1
+            if finds["n"] == 1:
+                return None
+            return real_find(sess, item)
+
+        monkeypatch.setattr(predictions_repo, "_find_idempotent", fake_find)
+        calls = {"n": 0}
+        real_commit = session.commit
+
+        def flaky_commit():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise IntegrityError("stmt", {}, Exception("dup"))
+            return real_commit()
+
+        monkeypatch.setattr(session, "commit", flaky_commit)
+        results = insert_predictions(session, [payload])
+        assert results[0][1] is False

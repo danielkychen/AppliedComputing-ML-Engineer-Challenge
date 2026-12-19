@@ -9,7 +9,8 @@ import yaml
 from sqlalchemy import inspect, text
 
 from models.db.migrate import current_head_revision, upgrade_head, upgrade_head_url
-from models.db.session import create_db_engine, init_db, reset_engine
+from models.db.migrations import apply_catalog_migrations
+from models.db.session import create_db_engine, get_engine, init_db, reset_engine
 from models.db.settings import (
     ENV_CONFIG_PATH,
     ENV_DATABASE_ENABLED,
@@ -92,3 +93,24 @@ def test_upgrade_head_url_helper(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'helper.db'}"
     head = upgrade_head_url(url)
     assert head == "0002_source_run_id"
+
+
+def test_catalog_migrations_rewrite_old_idempotency_index(catalog_db: Path) -> None:
+    engine = get_engine()
+    with engine.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS uq_predictions_model_idempotency_key"))
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_predictions_idempotency_key "
+                "ON predictions (idempotency_key) "
+                "WHERE idempotency_key IS NOT NULL"
+            )
+        )
+    apply_catalog_migrations(engine)
+    names = {idx["name"] for idx in inspect(engine).get_indexes("predictions")}
+    assert "uq_predictions_model_idempotency_key" in names
+    assert "uq_predictions_idempotency_key" not in names
+
+    from sqlalchemy import create_engine
+
+    apply_catalog_migrations(create_engine("sqlite://"))
