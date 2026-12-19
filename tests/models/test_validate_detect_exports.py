@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -15,8 +15,19 @@ from models.validation.config import (
     ValidateExperimentConfig,
     ValidateModelConfig,
 )
+from models.validation.detect_eval import (
+    _metric_from_results,
+    evaluate_detector,
+    evaluate_onnx_detector,
+    evaluate_pytorch_detector,
+)
 from models.validation.gates import GateThresholds, evaluate_gates
-from models.validation.metrics import MAP50_95, MAP50_95_DROP, SIZE_MB
+from models.validation.metrics import (
+    MAP50_95,
+    MAP50_95_DROP,
+    MIN_PER_CLASS_AP50,
+    SIZE_MB,
+)
 from models.validation.pipeline import _run_detect
 
 
@@ -109,9 +120,7 @@ def test_run_detect_pytorch_only_skips_exports(tmp_path: Path):
             "models.validation.pipeline.evaluate_pytorch_detector",
             return_value={MAP50_95: 0.4},
         ) as pytorch,
-        patch(
-            "models.validation.pipeline.find_optimize_run_for_model"
-        ) as find_opt,
+        patch("models.validation.pipeline.find_optimize_run_for_model") as find_opt,
     ):
         metrics, drops, runtime = _run_detect(
             config,
@@ -272,3 +281,104 @@ def test_map50_95_drop_gate_fails_when_int8_drop_exceeds_budget(tmp_path: Path):
     )
     assert not bad.passed
     assert any("map50_95_drop" in failure for failure in bad.failures)
+
+
+def test_metric_from_results_helpers():
+    assert _metric_from_results(SimpleNamespace(box=None), "map") is None
+    box = SimpleNamespace(map50="bad", map=0.42, mp=None, precision="x")
+    results = SimpleNamespace(box=box)
+    assert _metric_from_results(results, "map50") is None
+    assert _metric_from_results(results, "map") == pytest.approx(0.42)
+    assert _metric_from_results(results, "mp", "precision") is None
+
+
+def test_evaluate_detector_mocked(tmp_path: Path):
+    yaml_path = tmp_path / "data.yaml"
+    yaml_path.write_text("path: .\ntrain: images\nval: images\nnames: {0: a}\n")
+    config = DetectValidateConfig(
+        experiment=ValidateExperimentConfig(
+            name="d", output_dir=str(tmp_path / "o"), device="cpu"
+        ),
+        model=ValidateModelConfig(
+            architecture="yolo",
+            variant="yolov8n",
+            mlflow_model_uri="models:/y/1",
+        ),
+        eval=ValidateEvalConfig(
+            dataset=DatasetSpec(name="image_folder", root=None, split="val"),
+            image_size=64,
+            batch_size=1,
+            num_workers=0,
+            yolo_data_yaml=str(yaml_path),
+        ),
+    )
+    box = SimpleNamespace(
+        map50=0.5,
+        map=0.4,
+        mp=0.6,
+        mr=0.7,
+        ap50=[0.3, 0.8],
+    )
+    fake_model = MagicMock()
+    fake_model.val.return_value = SimpleNamespace(box=box)
+
+    with (
+        patch(
+            "models.validation.detect_eval.resolve_yolo_device",
+            return_value="cpu",
+        ),
+        patch(
+            "models.validation.detect_eval.YoloModel",
+            return_value=fake_model,
+        ),
+    ):
+        metrics = evaluate_detector(config, tmp_path / "best.pt")
+        assert evaluate_pytorch_detector(config, tmp_path / "best.pt")[MAP50_95] == 0.4
+        assert evaluate_onnx_detector(config, tmp_path / "model.onnx")["map50"] == 0.5
+
+    assert metrics[MAP50_95] == pytest.approx(0.4)
+    assert metrics[MIN_PER_CLASS_AP50] == pytest.approx(0.3)
+
+    with pytest.raises(ValueError, match="yolo_data_yaml"):
+        bad = DetectValidateConfig(
+            experiment=config.experiment,
+            model=config.model,
+            eval=ValidateEvalConfig(
+                dataset=config.eval.dataset,
+                yolo_data_yaml=None,
+            ),
+        )
+        evaluate_detector(bad, tmp_path / "best.pt")
+
+
+def test_evaluate_detector_handles_bad_ap50(tmp_path: Path):
+    yaml_path = tmp_path / "data.yaml"
+    yaml_path.write_text("names: {0: a}\n")
+    config = DetectValidateConfig(
+        experiment=ValidateExperimentConfig(
+            name="d", output_dir=str(tmp_path), device="cpu"
+        ),
+        model=ValidateModelConfig(
+            architecture="yolo", variant="yolov8n", mlflow_model_uri="models:/y/1"
+        ),
+        eval=ValidateEvalConfig(
+            dataset=DatasetSpec(name="image_folder", root=None, split="val"),
+            yolo_data_yaml=str(yaml_path),
+        ),
+    )
+    box = SimpleNamespace(map50=None, map=None, mp=None, mr=None, ap50=object())
+    fake_model = MagicMock()
+    fake_model.val.return_value = SimpleNamespace(box=box)
+    with (
+        patch(
+            "models.validation.detect_eval.resolve_yolo_device",
+            return_value="cpu",
+        ),
+        patch(
+            "models.validation.detect_eval.YoloModel",
+            return_value=fake_model,
+        ),
+    ):
+        metrics = evaluate_detector(config, tmp_path / "w.pt")
+    assert metrics[MAP50_95] == 0.0
+    assert MIN_PER_CLASS_AP50 not in metrics

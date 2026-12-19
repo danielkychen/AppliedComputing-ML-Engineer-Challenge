@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -30,6 +31,8 @@ from models.mlflow_tracking.search import search_runs_by_stage
 from models.validation.ab import ABDecision
 from models.validation.ab_config import load_ab_test_config
 from models.validation.ab_pipeline import run_ab_test
+from models.validation.metrics import MAP50_95, TOP1
+from tests.models.conftest import register_folder_dataset, register_yolo_dataset
 
 
 def _write_image_folder(root: Path, *, n_per_class: int = 4) -> Path:
@@ -501,3 +504,273 @@ def test_ab_cli_exit_codes(ab_setup, mlflow_env, catalog_db):
             ]
         )
     assert code == 1
+
+
+def _write_ab_images(root: Path) -> Path:
+    for cls in ("a", "b"):
+        d = root / cls
+        d.mkdir(parents=True)
+        Image.new("RGB", (32, 32), color=(10, 20, 30)).save(d / "0.png")
+    return root
+
+
+def test_num_workers_zero_preserved_in_ab(tmp_path: Path, catalog_db: Path):
+    data_root = _write_ab_images(tmp_path / "images")
+    dataset_id = register_folder_dataset(data_root, "workers_folder")
+    ab_path = tmp_path / "ab.yml"
+    ab_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {"name": "a", "output_dir": str(tmp_path / "ao")},
+                "model": {
+                    "architecture": "efficientnet",
+                    "variant": "efficientnet_b0",
+                    "num_classes": 2,
+                },
+                "baseline": {"mlflow_model_uri": "models:/x/1"},
+                "candidate": {"mlflow_model_uri": "models:/x/2"},
+                "eval": {
+                    "dataset": {"dataset_id": dataset_id, "split": "val"},
+                    "transforms": {"name": "imagenet_classify", "version": "1"},
+                    "num_workers": 0,
+                },
+            }
+        )
+    )
+    assert load_ab_test_config(ab_path).eval.num_workers == 0
+
+
+def test_ab_cli_promoted_and_challenger_wins(tmp_path: Path, catalog_db: Path):
+    data_root = _write_ab_images(tmp_path / "images")
+    dataset_id = register_folder_dataset(data_root, "ab_cli_folder")
+    cfg = tmp_path / "ab.yml"
+    cfg.write_text(
+        yaml.dump(
+            {
+                "experiment": {"name": "x", "output_dir": str(tmp_path / "o")},
+                "model": {
+                    "architecture": "efficientnet",
+                    "variant": "efficientnet_b0",
+                    "num_classes": 2,
+                },
+                "baseline": {"mlflow_model_uri": "models:/x/1"},
+                "candidate": {"mlflow_model_uri": "models:/x/2"},
+                "eval": {
+                    "dataset": {"dataset_id": dataset_id, "split": "val"},
+                    "transforms": {"name": "imagenet_classify", "version": "1"},
+                    "num_workers": 0,
+                },
+            }
+        )
+    )
+    with patch(
+        "models.ab_test.run_ab_test",
+        return_value={
+            "promoted": True,
+            "production_ready_uri": "catalog:x/production_ready",
+            "challenger_wins": True,
+            "decision": {"reasons": []},
+        },
+    ):
+        assert ab_main(["--config", str(cfg), "--allow-dirty"]) == 0
+
+    with patch(
+        "models.ab_test.run_ab_test",
+        return_value={
+            "promoted": False,
+            "challenger_wins": True,
+            "decision": {"reasons": []},
+        },
+    ):
+        assert ab_main(["--config", str(cfg), "--allow-dirty"]) == 0
+
+
+def test_ab_detect_config_and_pipeline_mocked(tmp_path: Path, catalog_db: Path):
+    from models.mlflow_tracking.resolve import ResolvedCheckpoint
+    from models.validation.ab_pipeline import run_ab_test as run_ab
+
+    yolo_root = tmp_path / "yolo_ds"
+    yolo_root.mkdir()
+    data_yaml = yolo_root / "data.yaml"
+    data_yaml.write_text("names: {0: a}\n")
+    dataset_id = register_yolo_dataset(yolo_root, "ab_yolo")
+    cfg_path = tmp_path / "ab_det.yml"
+    cfg_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {
+                    "name": "det_ab",
+                    "output_dir": str(tmp_path / "out"),
+                    "device": "cpu",
+                },
+                "model": {"architecture": "yolo", "variant": "yolov8n"},
+                "baseline": {"mlflow_model_uri": "models:/y/1"},
+                "candidate": {"mlflow_model_uri": "models:/y/2"},
+                "eval": {
+                    "dataset": {"dataset_id": dataset_id, "split": "val"},
+                    "num_workers": 0,
+                },
+                "promote": False,
+            }
+        )
+    )
+    config = load_ab_test_config(cfg_path)
+    assert config.is_detection
+    assert config.eval.num_workers == 0
+
+    base = ResolvedCheckpoint(
+        weights_path=str(tmp_path / "b.pt"),
+        source="mlflow",
+        model_uri="models:/y/1",
+        registered_name="y",
+        version="1",
+        source_run_id="s1",
+    )
+    cand = ResolvedCheckpoint(
+        weights_path=str(tmp_path / "c.pt"),
+        source="mlflow",
+        model_uri="models:/y/2",
+        registered_name="y",
+        version="2",
+        source_run_id="s2",
+    )
+    (tmp_path / "b.pt").write_bytes(b"b")
+    (tmp_path / "c.pt").write_bytes(b"c")
+
+    metrics = {
+        MAP50_95: 0.4,
+        "map50": 0.5,
+        "precision": 0.5,
+        "recall": 0.5,
+    }
+    # Identical per-image scores → paired bootstrap p-value is 1.0 (no win).
+    tie_scores = np.array([0.2, 0.3, 0.25, 0.35])
+    with (
+        patch(
+            "models.validation.ab_pipeline.resolve_optimize_checkpoint",
+            side_effect=[base, cand],
+        ),
+        patch(
+            "models.validation.ab_pipeline.evaluate_pytorch_detector",
+            return_value=metrics,
+        ),
+        patch(
+            "models.validation.ab_pipeline.collect_per_image_ap50",
+            return_value=tie_scores,
+        ),
+        patch(
+            "models.validation.ab_pipeline.log_ab_test_run",
+            return_value=SimpleNamespace(run_id="ab1"),
+        ),
+    ):
+        summary = run_ab(config)
+
+    assert summary["mlflow_run_id"] == "ab1"
+    assert summary["challenger_wins"] is False
+    assert summary["pvalue_primary"] == 1.0
+    assert summary["per_image_ap50"]["method"] == "paired_bootstrap_per_image_ap50"
+
+
+def test_ab_promotes_with_model_id_only(
+    tmp_path: Path, mlflow_env: Path, catalog_db: Path
+):
+    from models.db.catalog_models import PromoteResult
+    from models.mlflow_tracking.resolve import ResolvedCheckpoint
+    from models.validation.ab import ABDecision
+    from models.validation.ab_pipeline import run_ab_test as run_ab
+
+    data_root = _write_ab_images(tmp_path / "images")
+    dataset_id = register_folder_dataset(data_root, "ab_promote_folder")
+    cfg_path = tmp_path / "ab_mid.yml"
+    cfg_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {
+                    "name": "cls_ab",
+                    "output_dir": str(tmp_path / "out"),
+                    "device": "cpu",
+                },
+                "model": {
+                    "architecture": "efficientnet",
+                    "variant": "efficientnet_b0",
+                    "num_classes": 2,
+                },
+                "baseline": {"mlflow_model_uri": "models:/y/1"},
+                "candidate": {"model_id": "33333333-3333-3333-3333-333333333333"},
+                "eval": {
+                    "dataset": {"dataset_id": dataset_id, "split": "val"},
+                    "transforms": {"name": "imagenet_classify", "version": "1"},
+                    "num_workers": 0,
+                },
+                "promote": True,
+            }
+        )
+    )
+    config = load_ab_test_config(cfg_path)
+    model_id = "33333333-3333-3333-3333-333333333333"
+    base = ResolvedCheckpoint(
+        weights_path=str(tmp_path / "b.pt"),
+        source="mlflow",
+        model_uri="models:/y/1",
+        registered_name="y",
+        version="1",
+        source_run_id="s1",
+    )
+    cand = ResolvedCheckpoint(
+        weights_path=str(tmp_path / "c.pt"),
+        source="catalog",
+        model_uri="catalog:y/33333333",
+        registered_name="y",
+        version=None,
+        source_run_id=None,
+        model_id=model_id,
+    )
+    (tmp_path / "b.pt").write_bytes(b"b")
+    (tmp_path / "c.pt").write_bytes(b"c")
+    decision = ABDecision(
+        challenger_wins=True,
+        primary_metric=TOP1,
+        baseline_primary=0.3,
+        candidate_primary=0.9,
+        delta_primary=0.6,
+        pvalue_primary=0.01,
+        alpha=0.05,
+        gates_passed=True,
+        gate_failures=[],
+        reasons=["ok"],
+    )
+    scored = {
+        "baseline_metrics": {TOP1: 0.3, "top5": 0.5, "macro_f1": 0.3},
+        "candidate_metrics": {TOP1: 0.9, "top5": 0.95, "macro_f1": 0.9},
+        "mcnemar": None,
+        "macro_f1_bootstrap": None,
+        "decision": decision,
+        "pvalue_primary": 0.01,
+        "primary_metric": TOP1,
+    }
+    promoted = PromoteResult(model_id=model_id, name="y", alias="production_ready")
+
+    with (
+        patch(
+            "models.validation.ab_pipeline.resolve_optimize_checkpoint",
+            side_effect=[base, cand],
+        ),
+        patch(
+            "models.validation.ab_pipeline._run_classify_ab",
+            return_value=scored,
+        ),
+        patch(
+            "models.validation.ab_pipeline.log_ab_test_run",
+            return_value=SimpleNamespace(run_id="ab2"),
+        ),
+        patch(
+            "models.db.catalog_models.promote_production_ready",
+            return_value=promoted,
+        ) as promote_mock,
+    ):
+        summary = run_ab(config)
+
+    assert summary["promoted"] is True
+    assert summary["model_id"] == model_id
+    promote_mock.assert_called_once()
+    assert promote_mock.call_args.kwargs["model_id"] == model_id

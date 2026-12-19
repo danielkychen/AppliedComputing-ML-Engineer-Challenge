@@ -9,6 +9,8 @@ import yaml
 
 from models.validation.config import (
     ClassifyValidateConfig,
+    ValidateModelConfig,
+    _has_pinned_model_identity,
     apply_model_uri_override,
     load_validate_config,
 )
@@ -163,3 +165,80 @@ def test_apply_model_uri_override(tmp_path: Path, catalog_db: Path):
     overridden = apply_model_uri_override(config, "models:/demo/1")
     assert overridden.model.mlflow_model_uri == "models:/demo/1"
     assert overridden.model.mlflow_model_name is None
+
+
+def test_validate_identity_helpers(tmp_path: Path, catalog_db: Path) -> None:
+    assert _has_pinned_model_identity(
+        ValidateModelConfig(
+            architecture="resnet",
+            variant="resnet18",
+            mlflow_model_uri="catalog:demo/production_ready",
+        )
+    )
+    assert not _has_pinned_model_identity(
+        ValidateModelConfig(
+            architecture="resnet",
+            variant="resnet18",
+            mlflow_model_uri="not-a-uri",
+        )
+    )
+    assert _has_pinned_model_identity(
+        ValidateModelConfig(
+            architecture="resnet",
+            variant="resnet18",
+            mlflow_model_uri="models:/demo/challenger",
+        )
+    )
+
+    from PIL import Image
+
+    data_root = tmp_path / "images"
+    (data_root / "a").mkdir(parents=True)
+    Image.new("RGB", (16, 16), color=(1, 2, 3)).save(data_root / "a" / "0.png")
+    from tests.models.conftest import register_folder_dataset
+
+    dataset_id = register_folder_dataset(data_root, "review_folder")
+    cfg = tmp_path / "val.yml"
+    cfg.write_text(
+        "experiment: {name: v, output_dir: " + str(tmp_path / "o") + "}\n"
+        "model:\n"
+        "  architecture: efficientnet\n"
+        "  variant: efficientnet_b0\n"
+        "  num_classes: 2\n"
+        "  mlflow_model_uri: catalog:demo/production_ready\n"
+        "eval:\n"
+        "  dataset:\n"
+        f"    dataset_id: {dataset_id}\n"
+        "    split: val\n"
+        "  transforms:\n"
+        "    name: imagenet_classify\n"
+        "    version: '1'\n"
+        "promote_production_ready: true\n"
+    )
+    loaded = load_validate_config(cfg)
+    assert isinstance(loaded, ClassifyValidateConfig)
+
+
+def test_num_workers_zero_preserved_in_validate(tmp_path: Path, catalog_db: Path):
+    data_root = _write_image_folder(tmp_path / "images")
+    dataset_id = register_folder_dataset(data_root, "workers_folder")
+    val_path = tmp_path / "val.yml"
+    val_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {"name": "v", "output_dir": str(tmp_path / "vo")},
+                "model": {
+                    "architecture": "efficientnet",
+                    "variant": "efficientnet_b0",
+                    "num_classes": 2,
+                    "mlflow_model_uri": "models:/x/1",
+                },
+                "eval": {
+                    "dataset": {"dataset_id": dataset_id, "split": "val"},
+                    "transforms": {"name": "imagenet_classify", "version": "1"},
+                    "num_workers": 0,
+                },
+            }
+        )
+    )
+    assert load_validate_config(val_path).eval.num_workers == 0

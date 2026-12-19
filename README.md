@@ -1,6 +1,6 @@
 # Applied Computing — ML Engineer Challenge
 
-ML engineer take-home project: dataset tooling, model training/serving, API, and monitoring.
+ML engineer take-home project: dataset tooling, model training/serving, and API.
 
 ## Prerequisites
 
@@ -83,7 +83,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 ├── outputs/model_cards/ # Catalog-backed cards from train/validate (gitignored)
 ├── benchmarks/          # Aggregated comparison reports (make benchmarks)
 ├── tests/               # Test suite
-├── scripts/             # Utility scripts (download, setup, docker helpers)
+├── scripts/             # Dataset download
 ├── datasets/            # Downloaded data (gitignored)
 ├── models/artifacts/    # Train/export outputs (gitignored)
 ├── models/mlflow/       # Local MLflow DB + artifacts (gitignored)
@@ -111,7 +111,7 @@ Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_
 | `make api-up` | Build/start Compose `postgres` + catalog `api` (waits until healthy) |
 | `make api-down` | Stop the Compose catalog API |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
-| `make tests` | Run the pytest suite with coverage for `models`, `monitoring`, and `api` |
+| `make tests` | Run the pytest suite with coverage for `models` and `api` |
 | `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
 | `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
@@ -134,7 +134,7 @@ After `uv sync`, from the repository root:
 make tests
 ```
 
-This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models`, `monitoring`, and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup).
+This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models` and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup).
 
 GitHub Actions runs `make tests` as its own job ("Full test suite + coverage") on every PR, with the 90% gate enforced, and uploads `coverage.xml` and `htmlcov/` as the `coverage-report` artifact. To write those files locally after `make tests`, run `make coverage-files`. CI has no `datasets/`, so tests that need downloaded data are skipped there.
 

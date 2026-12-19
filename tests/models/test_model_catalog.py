@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -270,3 +271,79 @@ def test_api_models_list_alias_retire(api_client: TestClient, catalog_db: Path) 
     assert retired.status_code == 200
     assert retired.json()["status"] == "retired"
     assert retired.json()["alias"] is None
+
+
+def test_api_model_and_dataset_error_paths(
+    api_client: TestClient, catalog_db: Path
+) -> None:
+    missing_ds = api_client.get(f"/datasets/{uuid4()}")
+    assert missing_ds.status_code == 404
+
+    bad_status = api_client.get("/models", params={"status": "nope"})
+    assert bad_status.status_code == 422
+
+    missing_model = api_client.get(f"/models/{uuid4()}")
+    assert missing_model.status_code == 404
+
+    alias_missing = api_client.post(
+        f"/models/{uuid4()}/alias",
+        json={"alias": "production_ready"},
+    )
+    assert alias_missing.status_code == 404
+
+    row = register_trained_model(
+        name="cov_model",
+        model_type="classification",
+        artifact_uri=str(_write_ckpt(catalog_db / "cov.pt")),
+    )
+    assert row is not None
+    bad_alias = api_client.post(
+        f"/models/{row.id}/alias",
+        json={"alias": "not-an-alias"},
+    )
+    assert bad_alias.status_code == 422
+
+    retire_missing = api_client.post(f"/models/{uuid4()}/retire")
+    assert retire_missing.status_code == 404
+
+
+def test_register_trained_model_rejects_bad_dataset_id(catalog_db: Path) -> None:
+    with pytest.raises(ValueError, match="Invalid dataset_id"):
+        register_trained_model(
+            name="bad_ds",
+            model_type="classification",
+            artifact_uri=str(_write_ckpt(catalog_db / "bad.pt")),
+            dataset_id="not-a-uuid",
+        )
+
+
+def test_dataset_and_model_cli_text_and_errors(
+    catalog_db: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model = register_trained_model(
+        name="cli_model",
+        model_type="classification",
+        artifact_uri=str(_write_ckpt(catalog_db / "cli.pt")),
+    )
+    assert model is not None
+    assert model_cli_main(["list"]) == 0
+    capsys.readouterr()
+    assert model_cli_main(["get", "--id", str(model.id)]) == 0
+    assert model_cli_main(["get"]) == 2
+    assert model_cli_main(["get", "--id", str(uuid4())]) == 1
+    assert model_cli_main(["promote", "--id", str(model.id)]) == 1
+    from tests.models.conftest import record_passing_evaluation
+
+    record_passing_evaluation(str(model.id))
+    assert model_cli_main(["promote", "--id", str(model.id)]) == 0
+    assert model_cli_main(["promote", "--id", str(uuid4())]) == 1
+    assert model_cli_main(["retire", "--id", str(model.id)]) == 0
+    assert model_cli_main(["retire", "--id", str(uuid4())]) == 1
+    assert model_cli_main(["list"]) == 0
+
+
+def test_cli_disabled_model_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATABASE_ENABLED", "false")
+    assert model_cli_main(["list"]) == 1

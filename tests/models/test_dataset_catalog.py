@@ -28,6 +28,7 @@ from models.db.settings import (
     load_database_settings,
 )
 from models.db.tables.datasets import DatasetCreate
+from models.db.uris import assert_allowed_dataset_root, default_datasets_root
 
 
 @pytest.fixture
@@ -504,3 +505,63 @@ def test_api_health_unreachable_db(
     detail = resp.json()["detail"]
     assert detail["database"] == "unreachable"
     assert detail["status"] == "degraded"
+
+
+def test_dataset_root_policy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("DATASETS_ALLOW_ANY_ROOT", raising=False)
+    monkeypatch.setenv("DATASETS_ROOT", str(tmp_path / "allowed"))
+    (tmp_path / "allowed").mkdir()
+    assert default_datasets_root() == (tmp_path / "allowed").resolve()
+    assert_allowed_dataset_root("s3://bucket/data")
+    inside = tmp_path / "allowed" / "cifar"
+    inside.mkdir()
+    assert_allowed_dataset_root(str(inside))
+    with pytest.raises(ValueError, match="DATASETS_ROOT"):
+        assert_allowed_dataset_root(str(tmp_path / "outside"))
+
+    monkeypatch.delenv("DATASETS_ROOT", raising=False)
+    assert default_datasets_root().name == "datasets"
+
+
+def test_dataset_cli_text_and_errors(
+    catalog_db: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = catalog_db / "cli_text"
+    root.mkdir()
+    assert (
+        dataset_cli_main(
+            [
+                "register",
+                "--slug",
+                "cli_text",
+                "--format",
+                "image_folder",
+                "--root",
+                str(root),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        dataset_cli_main(
+            [
+                "register",
+                "--slug",
+                "cli_text",
+                "--format",
+                "image_folder",
+                "--root",
+                str(root),
+            ]
+        )
+        == 0
+    )
+    assert dataset_cli_main(["list"]) == 0
+    assert dataset_cli_main(["get", "--slug", "cli_text"]) == 0
+    assert dataset_cli_main(["get"]) == 2
+    assert dataset_cli_main(["get", "--slug", "missing"]) == 1
+    from tests.models.conftest import ensure_default_dataset_roots
+
+    ensure_default_dataset_roots(Path.cwd())
+    assert dataset_cli_main(["seed"]) == 0

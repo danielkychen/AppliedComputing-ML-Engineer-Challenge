@@ -9,6 +9,9 @@ import yaml
 from PIL import Image
 
 from models.architectures.efficientnet import EfficientNetModel
+from models.db.catalog_models import attach_mlflow_mirror, register_trained_model
+from models.db.repositories.models import set_alias as catalog_set_alias
+from models.db.session import get_session
 from models.mlflow_tracking.client import (
     configure_mlflow,
     log_artifact,
@@ -21,9 +24,6 @@ from models.mlflow_tracking.lineage import (
     STAGE_REGRESSION,
     STAGE_VALIDATE,
 )
-from models.db.catalog_models import attach_mlflow_mirror, register_trained_model
-from models.db.session import get_session
-from models.db.repositories.models import set_alias as catalog_set_alias
 from models.mlflow_tracking.registry import register_checkpoint
 from models.mlflow_tracking.search import search_runs_by_stage
 from models.regression import main as regression_main
@@ -33,6 +33,7 @@ from models.validation.regression import (
 )
 from models.validation.regression_config import load_regression_config
 from models.validation.regression_pipeline import run_regression
+from tests.models.conftest import register_folder_dataset
 
 
 def test_evaluate_regression_pass_and_fail():
@@ -247,9 +248,7 @@ def regression_setup(tmp_path: Path, mlflow_env: Path, catalog_db: Path):
 
 def test_regression_pipeline_pass(regression_setup, mlflow_env):
     # Candidate latency 50 / baseline 10 = 5.0; budget 6.0 passes.
-    cfg = load_regression_config(
-        regression_setup["write_cfg"](max_latency_ratio=6.0)
-    )
+    cfg = load_regression_config(regression_setup["write_cfg"](max_latency_ratio=6.0))
     summary = run_regression(cfg)
     assert summary["regression_passed"] == 1
     assert summary["baseline_model_uri"] == regression_setup["baseline_uri"]
@@ -266,3 +265,33 @@ def test_regression_pipeline_fail_and_cli(regression_setup, mlflow_env):
     assert summary["regression_passed"] == 0
     assert any(c["failed"] and c["name"] == "latency_ratio" for c in summary["checks"])
     assert regression_main(["--config", str(cfg_path), "--allow-dirty"]) == 1
+
+
+def test_num_workers_zero_preserved_in_regression(tmp_path: Path, catalog_db: Path):
+    data_root = tmp_path / "images"
+    for cls in ("a", "b"):
+        d = data_root / cls
+        d.mkdir(parents=True)
+        Image.new("RGB", (32, 32), color=(10, 20, 30)).save(d / "0.png")
+    dataset_id = register_folder_dataset(data_root, "workers_folder")
+    reg_path = tmp_path / "reg.yml"
+    reg_path.write_text(
+        yaml.dump(
+            {
+                "experiment": {"name": "r", "output_dir": str(tmp_path / "ro")},
+                "model": {
+                    "architecture": "efficientnet",
+                    "variant": "efficientnet_b0",
+                    "num_classes": 2,
+                },
+                "baseline": {"mlflow_model_uri": "models:/x/1"},
+                "candidate": {"mlflow_model_uri": "models:/x/2"},
+                "eval": {
+                    "dataset": {"dataset_id": dataset_id, "split": "val"},
+                    "transforms": {"name": "imagenet_classify", "version": "1"},
+                    "num_workers": 0,
+                },
+            }
+        )
+    )
+    assert load_regression_config(reg_path).eval.num_workers == 0

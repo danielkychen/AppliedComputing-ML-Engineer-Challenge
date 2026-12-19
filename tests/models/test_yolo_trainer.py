@@ -5,11 +5,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 import yaml
 
-from models.training.config import load_train_config
+from models.training.config import (
+    DetectDataConfig,
+    DetectTrainConfig,
+    load_train_config,
+)
 from models.training.yolo_trainer import resolve_yolo_device, train_yolo
 from tests.models.conftest import register_catalog_dataset
 
@@ -122,4 +127,16 @@ def test_train_yolo_requires_data_yaml(tmp_path: Path, catalog_db: Path):
     config = load_train_config(config_path)
     config.data.yolo_data_yaml = ""
     with pytest.raises(ValueError, match="yolo_data_yaml"):
+        train_yolo(config)
+
+
+def test_yolo_trainer_rejects_reserved_kwargs(tmp_path: Path) -> None:
+    config = DetectTrainConfig(
+        data=DetectDataConfig(
+            dataset_id=str(uuid4()),
+            yolo_data_yaml=str(tmp_path / "data.yaml"),
+        )
+    )
+    config.train.yolo_kwargs = {"data": "other.yaml"}
+    with pytest.raises(ValueError, match="yolo_kwargs"):
         train_yolo(config)
