@@ -205,8 +205,10 @@ def ensure_default_dataset_roots(base: Path | None = None) -> None:
         if key == "coco_sample":
             data_yaml = path / "data.yaml"
             if not data_yaml.exists():
+                (path / "train.txt").write_text("./images/train_0.jpg\n")
+                (path / "val.txt").write_text("./images/val_0.jpg\n")
                 data_yaml.write_text(
-                    "path: .\ntrain: images\nval: images\nnames: {0: obj}\n"
+                    "path: .\ntrain: train.txt\nval: val.txt\nnames: {0: obj}\n"
                 )
 
 

@@ -133,7 +133,9 @@ def train_yolo(config: DetectTrainConfig) -> dict:
         "epochs": config.train.epochs,
         "imgsz": config.data.image_size,
         "batch": config.train.batch_size,
-        "project": str(output_dir),
+        # Ultralytics puts a relative project under its own runs directory, where
+        # the checkpoint lookup below would not find the weights.
+        "project": str(output_dir.resolve()),
         "name": "yolo",
         "exist_ok": True,
         "seed": config.experiment.seed,

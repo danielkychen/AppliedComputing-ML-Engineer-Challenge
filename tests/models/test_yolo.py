@@ -133,3 +133,14 @@ class TestYoloSaveLoad:
         model.save(str(dest))
         assert dest.parent.exists()
         instance.save.assert_called_once_with(str(dest))
+
+
+def test_exported_weights_are_not_moved_to_a_device(tmp_path: Path):
+    """Ultralytics raises TypeError when ``.to()`` is called on an ONNX model."""
+    weights = tmp_path / "model.onnx"
+    weights.write_bytes(b"onnx")
+    with patch("ultralytics.YOLO") as mock_yolo:
+        YoloModel(variant="yolov8n", weights_path=str(weights), device="cpu")
+        mock_yolo.return_value.to.assert_not_called()
+        YoloModel(variant="yolov8n", device="cpu")
+        mock_yolo.return_value.to.assert_called_once_with("cpu")

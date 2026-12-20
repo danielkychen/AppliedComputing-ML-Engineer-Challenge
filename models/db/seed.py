@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
 from sqlmodel import Session, select
 
 from models.data.datasets import DEFAULT_DATASET_ROOTS
@@ -43,7 +44,9 @@ def seed_dataset_id(slug: str, version: str = "1") -> uuid.UUID:
 CIFAR100_DATASET_ID = seed_dataset_id("cifar100")
 CIFAR100_TEST_DATASET_ID = seed_dataset_id("cifar100_test")
 TINY_IMAGENET_DATASET_ID = seed_dataset_id("tiny_imagenet")
-COCO_SAMPLE_DATASET_ID = seed_dataset_id("coco_sample")
+# Version 1 used the same images for train and val. Version 2 holds out a val split.
+COCO_SAMPLE_VERSION = "2"
+COCO_SAMPLE_DATASET_ID = seed_dataset_id("coco_sample", COCO_SAMPLE_VERSION)
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,7 @@ DEFAULT_SEEDS: tuple[SeedSpec, ...] = (
         format="yolo",
         root_key="coco_sample",
         num_classes=80,
+        version=COCO_SAMPLE_VERSION,
         notes="Seeded COCO sample; Ultralytics data.yaml lives under root_uri",
     ),
 )
@@ -98,6 +102,24 @@ DEFAULT_SEEDS: tuple[SeedSpec, ...] = (
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def _require_held_out_yolo_val(root: Path) -> None:
+    """Reject a YOLO root whose train and val entries name the same images.
+
+    Seeding such a tree would register the leaking split under the id that the
+    shipped configs pin.
+    """
+    data_yaml = root / "data.yaml"
+    if not data_yaml.is_file():
+        return
+    payload = yaml.safe_load(data_yaml.read_text()) or {}
+    if payload.get("train") == payload.get("val"):
+        raise ValueError(
+            f"{data_yaml} uses the same images for train and val. Run `uv run "
+            "python scripts/download_datasets.py --dataset coco_sample --data-dir "
+            "datasets` to split the existing sample, then re-run the seed."
+        )
 
 
 class SeedIdMismatchError(RuntimeError):
@@ -185,6 +207,10 @@ def seed_default_datasets(
 
     Returns:
         List of created or already-present ``Dataset`` rows.
+
+    Raises:
+        FileNotFoundError: A root is missing and ``require_exists`` is True.
+        ValueError: The YOLO sample has no held-out validation split.
     """
     root = base if base is not None else _repo_root()
     results: list[Dataset] = []
@@ -198,6 +224,8 @@ def seed_default_datasets(
                     "Run `make download_all_datasets` or set require_exists=False."
                 )
             continue
+        if spec.format == "yolo":
+            _require_held_out_yolo_val(Path(absolute))
         current_hash = compute_dataset_content_hash(absolute)
         backfill_null_dataset_hashes(session, spec.slug)
         matched = find_dataset_by_slug_hash(session, spec.slug, current_hash)

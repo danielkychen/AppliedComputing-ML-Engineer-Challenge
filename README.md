@@ -48,7 +48,14 @@ uv run python scripts/download_datasets.py --dataset cifar100 --data-dir dataset
 
 Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_images`, `all`.
 
-`coco_sample` downloads COCO val2017 + annotations, keeps a 1000-image subset with YOLO labels, and writes `datasets/coco-sample/data.yaml` for YOLO INT8 calibration.
+`coco_sample` downloads COCO val2017 + annotations, keeps a 1000-image subset with YOLO labels, and writes `datasets/coco-sample/data.yaml`. A fixed seed divides the subset into `train.txt` (800 images, used for training and INT8 calibration) and `val.txt` (200 held-out images, used for validate, A/B, drift and regression).
+
+If your `datasets/coco-sample` predates this split, its `data.yaml` uses the same images for train and val. Split it in place (nothing is downloaded), then register it as `coco_sample@2`, which the shipped YOLO configs pin:
+
+```bash
+uv run python scripts/download_datasets.py --dataset coco_sample --data-dir datasets
+make dataset-seed
+```
 
 ## Project layout
 
@@ -441,7 +448,7 @@ curl -s 'http://127.0.0.1:8000/datasets/by-slug/cifar100?version=1' | jq .
 
 `root_uri` values are stored as **absolute** paths. Unit tests use SQLite so CI does not require Docker. Helpers live in `models/db/` (`Dataset` table, repositories, `seed_default_datasets`, `normalize_uri`).
 
-Dataset rows are append-only versions. Registering the same slug with identical bytes returns the existing `dataset_id`. Changed content keeps a requested free `version`, otherwise allocates N+1 and a new UUID; `make dataset-list` is the source for that id. Updates, deletes, and Postgres `TRUNCATE` are rejected. Resolve and train recompute `content_hash` and fail if the registered root changed on disk. Seed requires dataset roots to exist (`make download_all_datasets` first); `--allow-missing` skips absent defaults so a later seed after download can pin version 1 to the real bytes. CIFAR-100 seed creates separate `cifar100` (train) and `cifar100_test` (val) rows. Re-run `make db-init` after pulling this schema.
+Dataset rows are append-only versions. Registering the same slug with identical bytes returns the existing `dataset_id`. Changed content keeps a requested free `version`, otherwise allocates N+1 and a new UUID; `make dataset-list` is the source for that id. Updates, deletes, and Postgres `TRUNCATE` are rejected. Resolve and train recompute `content_hash` and fail if the registered root changed on disk; Ultralytics `*.cache` files are not part of the hash. Seed requires dataset roots to exist (`make download_all_datasets` first); `--allow-missing` skips absent defaults so a later seed after download can pin version 1 to the real bytes. CIFAR-100 seed creates separate `cifar100` (train) and `cifar100_test` (val) rows. Re-run `make db-init` after pulling this schema.
 
 The catalog also keeps an append-only `files` table. `store_file` hashes a local path with SHA-256 and reuses an existing row for the same `(kind, sha256)`. Reuse is content-addressed: a second path with the same bytes returns the original row even if the first URI is gone. `verify_file` recomputes the digest of the stored URI and fails if those on-disk bytes changed. After `make train`, configs, recipes, `metrics.json`, and `best.pt` are hashed into this table. Re-run `make db-init` after pulling this schema so the `files` table, CHECK constraints, and immutability triggers exist.
 

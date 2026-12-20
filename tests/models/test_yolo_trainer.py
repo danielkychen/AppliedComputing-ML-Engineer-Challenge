@@ -93,6 +93,38 @@ def test_train_yolo_forwards_config(tmp_path: Path, catalog_db: Path):
     assert spec.metrics["wall_time_s"] == metrics["wall_time_s"]
 
 
+def test_train_yolo_passes_an_absolute_project(
+    tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Ultralytics moves a relative project under its own runs directory."""
+    from tests.models.conftest import register_yolo_dataset
+
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "yolo_ds"
+    root.mkdir()
+    dataset_id = register_yolo_dataset(root, "yolo_relative_output")
+    config_path = tmp_path / "yolo.yml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "experiment": {"name": "yolo", "output_dir": "models/artifacts/y"},
+                "model": {"architecture": "yolo", "variant": "yolov8n"},
+                "data": {"dataset_id": dataset_id},
+                "train": {"epochs": 1},
+            }
+        )
+    )
+    mock_model = MagicMock()
+    mock_model.train.return_value = {"ok": True}
+    with patch("models.training.yolo_trainer.YoloModel", return_value=mock_model):
+        summary = train_yolo(load_train_config(config_path))
+
+    kwargs = mock_model.train.call_args.kwargs
+    assert Path(kwargs["project"]).is_absolute()
+    saved = Path(kwargs["project"]) / kwargs["name"] / "weights" / "best.pt"
+    assert saved == Path(summary["best_checkpoint"]).resolve()
+
+
 def test_yolo_wall_time_reads_ultralytics_results_csv(tmp_path: Path):
     csv_path = tmp_path / "yolo" / "results.csv"
     csv_path.parent.mkdir(parents=True)

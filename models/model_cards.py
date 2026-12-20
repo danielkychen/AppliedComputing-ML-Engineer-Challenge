@@ -283,7 +283,7 @@ def render_shipped_config_card(*, name: str, config_path: Path) -> str:
     if architecture == "yolo":
         lines.append(
             "Object detection on the COCO sample catalog dataset "
-            "(`make dataset-seed` → `coco_sample@1`)."
+            "(`make dataset-seed` → `coco_sample@2`)."
         )
     else:
         lines.append(

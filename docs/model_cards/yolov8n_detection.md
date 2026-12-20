@@ -9,11 +9,11 @@ _Starter card from `configs/train/yolov8n_coco_sample.yml`. Re-run `python -m mo
 
 ## Intended use
 
-Object detection on the COCO sample catalog dataset (`make dataset-seed` → `coco_sample@1`).
+Object detection on the COCO sample catalog dataset (`make dataset-seed` → `coco_sample@2`).
 
 ## Training data
 
-- **dataset_id pin:** `53a60c63-3ada-5da1-a53a-a3e4c64a8144` (resolve slug/version via `make dataset-list`).
+- **dataset_id pin:** `a5f0f3fc-d5ff-5764-8262-36070ca63326` (resolve slug/version via `make dataset-list`).
 
 ## Transforms
 
