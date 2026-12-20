@@ -55,6 +55,17 @@ def test_manifest_hash_changes_with_bytes(tmp_path: Path) -> None:
         compute_dataset_content_hash(tmp_path / "nope")
 
 
+def test_manifest_hash_skips_ultralytics_label_cache(tmp_path: Path) -> None:
+    root = tmp_path / "yolo"
+    root.mkdir()
+    (root / "data.yaml").write_text("names: {0: a}\n")
+    before = compute_dataset_content_hash(root)
+    (root / "labels.cache").write_bytes(b"train scan")
+    assert compute_dataset_content_hash(root) == before
+    (root / "labels.cache").write_bytes(b"val scan")
+    assert compute_dataset_content_hash(root) == before
+
+
 def test_manifest_hash_ignores_restored_mtime(tmp_path: Path) -> None:
     root = tmp_path / "mtime"
     root.mkdir()
@@ -318,3 +329,55 @@ def test_get_missing_dataset_still_raises(catalog_db: Path) -> None:
     with get_session() as session:
         with pytest.raises(DatasetNotFoundError):
             get_dataset_by_id(session, uuid4())
+
+
+def test_seed_moves_existing_coco_sample_to_the_pinned_version(
+    catalog_db: Path,
+) -> None:
+    from models.db.seed import COCO_SAMPLE_DATASET_ID, seed_dataset_id
+
+    ensure_default_dataset_roots(catalog_db)
+    root = catalog_db / "datasets" / "coco-sample"
+    split_yaml = (root / "data.yaml").read_text()
+    (root / "data.yaml").write_text(
+        "path: .\ntrain: images\nval: images\nnames: {0: obj}\n"
+    )
+    with get_session() as session:
+        create_dataset(
+            session,
+            DatasetCreate(
+                slug="coco_sample",
+                version="1",
+                display_name="COCO sample",
+                format="yolo",
+                root_uri=str(root),
+                num_classes=80,
+            ),
+            dataset_id=seed_dataset_id("coco_sample", "1"),
+        )
+        with pytest.raises(ValueError, match="same images for train and val"):
+            seed_default_datasets(session, require_exists=True, base=catalog_db)
+
+        (root / "data.yaml").write_text(split_yaml)
+        rows = seed_default_datasets(session, require_exists=True, base=catalog_db)
+        by_slug = {row.slug: row for row in rows}
+        assert by_slug["coco_sample"].version == "2"
+        assert by_slug["coco_sample"].id == COCO_SAMPLE_DATASET_ID
+
+
+def test_shipped_yolo_configs_pin_the_held_out_sample() -> None:
+    import yaml
+
+    from models.db.seed import COCO_SAMPLE_DATASET_ID
+
+    def dataset_ids(node: object) -> list[str]:
+        if isinstance(node, dict):
+            own = [str(v) for k, v in node.items() if k == "dataset_id"]
+            return own + [i for v in node.values() for i in dataset_ids(v)]
+        return []
+
+    configs = sorted(Path("configs").rglob("yolov8n*.yml"))
+    assert len(configs) == 12
+    for path in configs:
+        ids = dataset_ids(yaml.safe_load(path.read_text()))
+        assert ids and set(ids) == {str(COCO_SAMPLE_DATASET_ID)}, path

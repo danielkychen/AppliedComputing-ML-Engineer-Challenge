@@ -145,6 +145,10 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
 
     imgsz = config.export.image_size
     data_yaml = config.calibration.yolo_data_yaml
+    # Ultralytics calibrates on ``val`` unless told otherwise, which would leak
+    # the eval images into the INT8 ranges.
+    calibration_dataset = config.calibration.dataset
+    calibration_split = calibration_dataset.split if calibration_dataset else "train"
     # Ultralytics ONNX is static batch-1 unless dynamic=True. Enable a
     # dynamic axis whenever any requested benchmark batch is not 1, including
     # a single size such as [8]; otherwise the feed stays batch 1 while stats
@@ -186,6 +190,7 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
                 imgsz=imgsz,
                 int8=True,
                 data=data_yaml,
+                split=calibration_split,
                 simplify=True,
                 opset=config.export.opset,
                 dynamic=onnx_dynamic,
@@ -240,6 +245,7 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
             imgsz=imgsz,
             int8=True,
             data=data_yaml,
+            split=calibration_split,
             device=0,
         )
         src = resolve_export_path(

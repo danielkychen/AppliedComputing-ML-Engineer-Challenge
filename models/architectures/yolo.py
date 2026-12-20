@@ -71,7 +71,8 @@ class YoloModel:
             )
 
         self.model = YOLO(weights)
-        if device is not None:
+        # Exported formats such as ONNX reject ``.to()``; they take ``device`` per call.
+        if device is not None and Path(weights).suffix.lower() == ".pt":
             self.model.to(device)
 
     @property

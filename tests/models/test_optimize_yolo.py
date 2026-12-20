@@ -176,6 +176,7 @@ def test_yolo_int8_onnx_export_mocked(
     def fake_export(**kwargs):
         assert kwargs.get("int8") is True
         assert kwargs.get("data") == str(data_yaml.resolve())
+        assert kwargs.get("split") == "train"
         int8_onnx.write_bytes(b"int8-onnx")
         return str(int8_onnx)
 
@@ -190,7 +191,7 @@ def test_yolo_int8_onnx_export_mocked(
             "mlflow_model_uri": model_uri,
         },
         "export": {"formats": ["onnx_int8"], "image_size": 640},
-        "calibration": {"dataset": {"dataset_id": dataset_id, "split": "val"}},
+        "calibration": {"dataset": {"dataset_id": dataset_id, "split": "train"}},
     }
     config_path = tmp_path / "opt.yml"
     config_path.write_text(yaml.safe_dump(cfg))

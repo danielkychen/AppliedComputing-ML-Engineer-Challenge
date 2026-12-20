@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import random
 import shutil
 import tarfile
 import zipfile
@@ -186,6 +187,11 @@ COCO_CAT_TO_IDX: dict[int, int] = {
 }
 
 
+# Share of the COCO sample held out for validation, and the split seed.
+COCO_SAMPLE_VAL_FRACTION = 0.2
+COCO_SAMPLE_SPLIT_SEED = 42
+
+
 def coco_bbox_to_yolo(
     bbox: list[float], img_w: float, img_h: float
 ) -> tuple[float, float, float, float] | None:
@@ -235,12 +241,60 @@ def write_coco_sample_data_yaml(sample_root: Path) -> Path:
     data_yaml = sample_root / "data.yaml"
     payload = {
         "path": str(sample_root.resolve()),
-        "train": "images",
-        "val": "images",
+        "train": "train.txt",
+        "val": "val.txt",
         "names": COCO80_NAMES,
     }
     data_yaml.write_text(yaml.safe_dump(payload, sort_keys=False))
     return data_yaml
+
+
+def split_coco_sample(
+    sample_root: Path,
+    *,
+    val_fraction: float = COCO_SAMPLE_VAL_FRACTION,
+    seed: int = COCO_SAMPLE_SPLIT_SEED,
+) -> Path:
+    """Write disjoint ``train.txt`` / ``val.txt`` lists and ``data.yaml``.
+
+    Images and labels stay where they are, so an existing sample can be split
+    without downloading COCO again. The split depends only on the file names
+    and ``seed``. Entries start with ``./`` because Ultralytics resolves only
+    those relative to the list file.
+
+    Args:
+        sample_root: Prepared sample containing ``images/*.jpg``.
+        val_fraction: Share of images held out for validation.
+        seed: Shuffle seed.
+
+    Returns:
+        Path to the rewritten ``data.yaml``.
+
+    Raises:
+        ValueError: ``val_fraction`` is outside (0, 1), or there are fewer than
+            two images to split.
+    """
+    if not 0.0 < val_fraction < 1.0:
+        raise ValueError(f"val_fraction must be between 0 and 1, got {val_fraction}")
+    names = sorted(path.name for path in (sample_root / "images").glob("*.jpg"))
+    if len(names) < 2:
+        raise ValueError(
+            f"Need at least 2 images under {sample_root / 'images'} to hold out "
+            f"a validation split, found {len(names)}"
+        )
+    random.Random(seed).shuffle(names)
+    val_count = min(max(1, round(len(names) * val_fraction)), len(names) - 1)
+    splits = {"val.txt": names[:val_count], "train.txt": names[val_count:]}
+    for list_name, members in splits.items():
+        lines = "".join(f"./images/{name}\n" for name in sorted(members))
+        (sample_root / list_name).write_text(lines)
+    return write_coco_sample_data_yaml(sample_root)
+
+
+def coco_sample_needs_split(data_yaml: Path) -> bool:
+    """Return True when train and val in ``data_yaml`` name the same images."""
+    payload = yaml.safe_load(data_yaml.read_text()) or {}
+    return payload.get("train") == payload.get("val")
 
 
 def prepare_coco_sample_from_annotations(
@@ -254,10 +308,9 @@ def prepare_coco_sample_from_annotations(
     """Subset COCO val images + labels into an Ultralytics-ready folder.
 
     Expects ``images_dir`` to contain ``*.jpg`` files referenced by the
-    annotations JSON (typically extracted ``val2017/``).
+    annotations JSON (typically extracted ``val2017/``). The sample is then
+    divided into disjoint train and val lists by ``split_coco_sample``.
     """
-    import random
-
     with annotations_json.open() as f:
         coco = json.load(f)
 
@@ -308,7 +361,7 @@ def prepare_coco_sample_from_annotations(
             f"No COCO images found under {images_dir} for the selected sample"
         )
 
-    return write_coco_sample_data_yaml(sample_root)
+    return split_coco_sample(sample_root)
 
 
 class DatasetDownloader:
@@ -445,6 +498,10 @@ class DatasetDownloader:
         sample_root = self.data_dir / config["sample_dir"]
         data_yaml = sample_root / "data.yaml"
         if data_yaml.exists():
+            if coco_sample_needs_split(data_yaml):
+                split_coco_sample(sample_root)
+                print(f"Split existing coco_sample into train/val at {sample_root}")
+                return sample_root
             print(f"Dataset coco_sample already exists at {sample_root}")
             return sample_root
 

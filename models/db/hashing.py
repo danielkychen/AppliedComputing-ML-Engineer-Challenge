@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _CHUNK_SIZE = 1024 * 1024
+# Ultralytics rewrites ``labels.cache`` inside the dataset root whenever it scans
+# a split. It is derived from the labels, so it is not part of dataset identity.
+_DERIVED_SUFFIXES = frozenset({".cache"})
 _MANIFEST_CACHE: dict[
     tuple[str, tuple[tuple[str, int, int, int, int], ...]], FileDigest
 ] = {}
@@ -20,6 +23,15 @@ class FileDigest:
 
     sha256: str
     size_bytes: int
+
+
+def _manifest_files(root: Path) -> list[Path]:
+    """Return sorted files under ``root``, skipping derived cache files."""
+    return sorted(
+        path
+        for path in root.rglob("*")
+        if path.is_file() and path.suffix.lower() not in _DERIVED_SUFFIXES
+    )
 
 
 def _stat_fingerprint(target: Path) -> tuple[tuple[str, int, int, int, int], ...]:
@@ -36,7 +48,7 @@ def _stat_fingerprint(target: Path) -> tuple[tuple[str, int, int, int, int], ...
             ),
         )
     entries: list[tuple[str, int, int, int, int]] = []
-    for child in sorted(path for path in target.rglob("*") if path.is_file()):
+    for child in _manifest_files(target):
         stat = child.stat()
         entries.append(
             (
@@ -57,6 +69,9 @@ def _hash_entry(path: Path, relative: str) -> tuple[str, int, str]:
 
 def hash_directory_manifest(path: str | Path) -> FileDigest:
     """Hash a directory tree from relative paths, sizes, and file digests.
+
+    Derived ``*.cache`` files (Ultralytics label caches) are skipped, because
+    training rewrites them without changing the dataset.
 
     Args:
         path: Existing directory.
@@ -79,7 +94,7 @@ def hash_directory_manifest(path: str | Path) -> FileDigest:
     cached = _MANIFEST_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    files = sorted(child for child in target.rglob("*") if child.is_file())
+    files = _manifest_files(target)
     if len(files) >= 32:
         with ThreadPoolExecutor() as pool:
             entries = list(

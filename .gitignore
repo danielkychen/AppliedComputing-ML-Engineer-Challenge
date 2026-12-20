@@ -260,6 +260,8 @@ reports/part1/
 *.joblib
 wandb/
 mlruns/
+# Ultralytics logs its own MLflow run here during YOLO training
+/mlflow.db
 lightning_logs/
 outputs/
 runs/

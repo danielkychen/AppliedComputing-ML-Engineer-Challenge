@@ -25,7 +25,7 @@ embedding_model:
 reference:
   eval:
     dataset:
-      dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144  # coco_sample@1
+      dataset_id: a5f0f3fc-d5ff-5764-8262-36070ca63326  # coco_sample@2
       split: val
     transforms:
       name: imagenet_classify
@@ -38,7 +38,7 @@ reference:
 current:
   eval:
     dataset:
-      dataset_id: 53a60c63-3ada-5da1-a53a-a3e4c64a8144  # coco_sample@1
+      dataset_id: a5f0f3fc-d5ff-5764-8262-36070ca63326  # coco_sample@2
       split: val
     transforms:
       name: imagenet_classify
