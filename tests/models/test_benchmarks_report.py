@@ -76,6 +76,9 @@ def test_render_markdown_includes_percentile_columns_and_environment():
     assert "6.000" in text
     assert "200.00" in text
     assert " batch |" in text or "| batch |" in text
+    assert "top1" in text
+    assert "map50_95" in text
+    assert "delta_vs_pytorch" in text
 
 
 def test_render_markdown_includes_pytorch_and_batch_rows():
@@ -120,6 +123,22 @@ def test_render_markdown_highlights():
             experiment="a",
             model_type="efficientnet",
             variant="b0",
+            artifact="pytorch",
+            export_dir="x",
+            image_size=224,
+            batch_size=1,
+            size_mb=12.0,
+            latency_ms_cpu=10.0,
+            latency_ms_gpu=None,
+            p50=10.0,
+            top1=0.80,
+            delta_vs_pytorch=0.0,
+            model_uri="models:/a/1",
+        ),
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
             artifact="model.onnx",
             export_dir="x",
             image_size=224,
@@ -127,27 +146,219 @@ def test_render_markdown_highlights():
             size_mb=10.0,
             latency_ms_cpu=5.0,
             latency_ms_gpu=None,
+            p50=5.0,
+            top1=0.80,
+            delta_vs_pytorch=0.0,
+            model_uri="models:/a/1",
         ),
         BenchmarkRow(
             experiment="a",
             model_type="efficientnet",
             variant="b0",
-            artifact="model_fp16.engine",
+            artifact="model_int8.onnx",
             export_dir="x",
             image_size=224,
             batch_size=1,
             size_mb=4.0,
-            latency_ms_cpu=None,
-            latency_ms_gpu=1.0,
+            latency_ms_cpu=4.0,
+            latency_ms_gpu=None,
+            p50=4.0,
+            top1=0.795,
+            delta_vs_pytorch=-0.005,
             run_id="run-1",
+            model_uri="models:/a/1",
+        ),
+        BenchmarkRow(
+            experiment="b",
+            model_type="resnet",
+            variant="resnet50",
+            artifact="model.onnx",
+            export_dir="y",
+            image_size=224,
+            batch_size=1,
+            size_mb=1.0,
+            latency_ms_cpu=20.0,
+            latency_ms_gpu=None,
+            p50=20.0,
+        ),
+    ]
+    text = render_markdown(rows)
+    assert "Fastest GPU:" not in text
+    assert "Smallest artifact:" not in text
+    assert "### a / efficientnet b0 (models:/a/1)" in text
+    assert "### b / resnet resnet50" in text
+    assert "Fastest within accuracy budget: `model_int8.onnx`" in text
+    assert "INT8 size vs FP32:" in text
+    assert "Speed-up vs PyTorch: 2.50×" in text
+    assert "run-1" in text
+    assert "models:/a/1" in text
+
+
+def test_render_markdown_skips_budget_highlight_without_accuracy():
+    rows = [
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="pytorch",
+            export_dir="x",
+            image_size=224,
+            batch_size=1,
+            size_mb=12.0,
+            latency_ms_cpu=10.0,
+            latency_ms_gpu=None,
+            p50=10.0,
+        ),
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="model.onnx",
+            export_dir="x",
+            image_size=224,
+            batch_size=1,
+            size_mb=10.0,
+            latency_ms_cpu=5.0,
+            latency_ms_gpu=None,
+            p50=5.0,
+        ),
+    ]
+    text = render_markdown(rows)
+    assert "Fastest within accuracy budget:" not in text
+    assert "Speed-up vs PyTorch:" not in text
+
+
+def test_render_markdown_highlights_do_not_mix_model_uris():
+    rows = [
+        BenchmarkRow(
+            experiment="shared",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="pytorch",
+            export_dir="prod",
+            image_size=224,
+            batch_size=1,
+            size_mb=12.0,
+            latency_ms_cpu=10.0,
+            latency_ms_gpu=None,
+            p50=10.0,
+            top1=0.80,
+            delta_vs_pytorch=0.0,
+            model_uri="models:/shared/1",
+        ),
+        BenchmarkRow(
+            experiment="shared",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="model_int8.onnx",
+            export_dir="prod",
+            image_size=224,
+            batch_size=1,
+            size_mb=4.0,
+            latency_ms_cpu=4.0,
+            latency_ms_gpu=None,
+            p50=4.0,
+            top1=0.795,
+            delta_vs_pytorch=-0.005,
+            model_uri="models:/shared/1",
+        ),
+        BenchmarkRow(
+            experiment="shared",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="pytorch",
+            export_dir="smoke",
+            image_size=224,
+            batch_size=1,
+            size_mb=12.0,
+            latency_ms_cpu=11.0,
+            latency_ms_gpu=None,
+            p50=11.0,
+            top1=0.40,
+            delta_vs_pytorch=0.0,
+            model_uri="models:/shared/2",
+        ),
+        BenchmarkRow(
+            experiment="shared",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="model_int8.onnx",
+            export_dir="smoke",
+            image_size=224,
+            batch_size=1,
+            size_mb=4.0,
+            latency_ms_cpu=3.0,
+            latency_ms_gpu=None,
+            p50=3.0,
+            top1=0.20,
+            delta_vs_pytorch=-0.20,
+            model_uri="models:/shared/2",
+        ),
+    ]
+    text = render_markdown(rows)
+    assert "### shared / efficientnet b0 (models:/shared/1)" in text
+    assert "### shared / efficientnet b0 (models:/shared/2)" in text
+    prod, smoke = text.split("### shared / efficientnet b0 (models:/shared/2)")
+    assert "Fastest within accuracy budget: `model_int8.onnx`" in prod
+    assert "Fastest within accuracy budget: `pytorch`" in smoke
+    assert "Fastest within accuracy budget: `model_int8.onnx`" not in smoke
+
+
+def test_render_markdown_speedup_requires_same_highlight_batch():
+    rows = [
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="pytorch",
+            export_dir="x",
+            image_size=224,
+            batch_size=1,
+            size_mb=12.0,
+            latency_ms_cpu=10.0,
+            latency_ms_gpu=None,
+            p50=10.0,
+            top1=0.80,
+            delta_vs_pytorch=0.0,
+            model_uri="models:/a/1",
+        ),
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="model.onnx",
+            export_dir="x",
+            image_size=224,
+            batch_size=1,
+            size_mb=10.0,
+            latency_ms_cpu=5.0,
+            latency_ms_gpu=None,
+            p50=5.0,
+            top1=0.80,
+            delta_vs_pytorch=0.0,
+            model_uri="models:/a/1",
+        ),
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="model_int8.onnx",
+            export_dir="x",
+            image_size=224,
+            batch_size=8,
+            size_mb=4.0,
+            latency_ms_cpu=2.0,
+            latency_ms_gpu=None,
+            p50=2.0,
+            top1=0.795,
+            delta_vs_pytorch=-0.005,
             model_uri="models:/a/1",
         ),
     ]
     text = render_markdown(rows)
-    assert "Fastest GPU: `a` / `model_fp16.engine`" in text
-    assert "Smallest artifact: `a` / `model_fp16.engine`" in text
-    assert "run-1" in text
-    assert "models:/a/1" in text
+    assert "INT8 size vs FP32:" not in text
+    assert "`model_int8.onnx` vs `pytorch`" not in text
+    assert "Speed-up vs PyTorch: 2.00× (`model.onnx` vs `pytorch` at batch 1)" in text
 
 
 def test_cli_main_no_runs(tmp_path: Path, capsys, mlflow_env: Path):
