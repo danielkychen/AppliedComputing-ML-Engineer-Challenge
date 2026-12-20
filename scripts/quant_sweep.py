@@ -375,8 +375,17 @@ def _measure_row(
             p50_ms=None,
             accuracy=None,
             delta_vs_fp32=None,
-            error=str(exc),
+            error=markdown_table_cell(str(exc)),
         )
+
+
+def markdown_table_cell(value: str) -> str:
+    """Return ``value`` as one markdown table cell.
+
+    Exception text may contain newlines or ``|``. Collapse whitespace so a
+    failed variant stays on a single row, then escape pipes.
+    """
+    return " ".join(value.split()).replace("|", "\\|")
 
 
 def accuracy_metric_name(config: OptimizeConfig) -> str:
@@ -424,7 +433,7 @@ def write_sweep_markdown(
         p50 = "" if row.p50_ms is None else f"{row.p50_ms:.3f}"
         accuracy = "" if row.accuracy is None else f"{row.accuracy:.4f}"
         delta = "" if row.delta_vs_fp32 is None else f"{row.delta_vs_fp32:.4f}"
-        error = row.error.replace("|", "\\|")
+        error = markdown_table_cell(row.error)
         lines.append(
             f"| {row.name} | {row.format} | {row.activation_type} | "
             f"{row.per_channel} | {row.calibrate_method} | {p50} | "
@@ -512,7 +521,7 @@ def run_quant_sweep(
                     p50_ms=None,
                     accuracy=None,
                     delta_vs_fp32=None,
-                    error=str(exc),
+                    error=markdown_table_cell(str(exc)),
                 )
             )
             continue

@@ -30,10 +30,13 @@ from models.optimization.ort_quantize import (
 )
 from models.training.config import DatasetSpec
 from scripts.quant_sweep import (
+    SweepRow,
     iter_sweep_variants,
+    markdown_table_cell,
     run_quant_sweep,
     sibling_validate_config_path,
     sweep_quantization_base,
+    write_sweep_markdown,
 )
 
 
@@ -223,6 +226,74 @@ def test_yolo_sweep_quantization_leaves_concat_and_sigmoid_in_float(tmp_path: Pa
     assert set(decode) == {"/model.22/Concat_3", "/model.22/Sigmoid"}
     for node in decode.values():
         assert all(producers.get(name) != "DequantizeLinear" for name in node.input)
+
+
+def test_markdown_table_cell_collapses_newlines_and_escapes_pipes():
+    assert markdown_table_cell("ORT failed\nline2 | extra\r\nline3") == (
+        "ORT failed line2 \\| extra line3"
+    )
+
+
+def test_write_sweep_markdown_keeps_multiline_errors_on_one_row(tmp_path: Path):
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(
+            name="sweep",
+            output_dir=str(tmp_path / "artifacts"),
+        ),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tmp_path / "best.pt"),
+            num_classes=3,
+        ),
+        export=ExportConfig(formats=["onnx"], image_size=32, batch_size=1, opset=18),
+        calibration=ClassifyCalibrationConfig(num_samples=16, seed=42, num_workers=0),
+    )
+    output = tmp_path / "quant_sweep_errors.md"
+    write_sweep_markdown(
+        output,
+        config_path=Path("configs/optimize/efficientnet_b0_tiny_imagenet.yml"),
+        config=config,
+        rows=[
+            SweepRow("fp32", "", "", "", "", 1.0, 0.5, 0.0),
+            SweepRow(
+                "qdq_qint8_pc0_minmax",
+                "qdq",
+                "qint8",
+                "false",
+                "minmax",
+                None,
+                None,
+                None,
+                error="ORT failed\nline2 | extra\nline3",
+            ),
+            SweepRow(
+                "qdq_qint8_pc0_entropy",
+                "qdq",
+                "qint8",
+                "false",
+                "entropy",
+                2.0,
+                0.4,
+                0.1,
+            ),
+        ],
+        eval_limit=8,
+        environment={},
+    )
+    text = output.read_text(encoding="utf-8")
+    rows = [
+        line
+        for line in text.splitlines()
+        if line.startswith("| ")
+        and not line.startswith("| variant")
+        and "---" not in line
+    ]
+    assert len(rows) == 3
+    assert rows[1].startswith("| qdq_qint8_pc0_minmax |")
+    assert "ORT failed line2 \\| extra line3" in rows[1]
+    assert rows[2].startswith("| qdq_qint8_pc0_entropy |")
+    assert "\nline2" not in text
 
 
 def test_sibling_validate_config_uses_optimize_stem():
