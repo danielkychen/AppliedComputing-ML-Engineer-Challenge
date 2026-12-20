@@ -711,3 +711,47 @@ def test_later_smoke_validate_does_not_replace_full_accuracy(mlflow_env: Path):
     assert by_artifact["model.onnx"].top1 == pytest.approx(0.80)
     assert by_artifact["model_int8.onnx"].top1 == pytest.approx(0.78)
     assert by_artifact["model_int8.onnx"].delta_vs_pytorch == pytest.approx(-0.02)
+
+
+def test_later_capped_validate_without_logged_max_batches_keeps_full_accuracy(
+    mlflow_env: Path, tmp_path: Path
+):
+    capped_cfg = tmp_path / "efficientnet_capped.yml"
+    capped_cfg.write_text("eval:\n  max_batches: 4\n")
+    _log_optimize(
+        experiment_name="capped_join",
+        export_dir=None,
+        files={
+            "pytorch": {"size_mb": 12.0, "latency_ms_cpu": 10.0},
+            "model.onnx": {"size_mb": 10.0, "latency_ms_cpu": 5.0},
+            "model_int8.onnx": {"size_mb": 4.0, "latency_ms_cpu": 4.0},
+        },
+        model_uri="models:/capped/1",
+    )
+    _log_validate(
+        model_uri="models:/capped/1",
+        config_path="configs/validate/efficientnet_b0_tiny_imagenet.yml",
+        artifacts="pytorch,onnx,onnx_int8",
+        metrics={
+            "top1": 0.80,
+            "onnx_top1_drop": 0.00,
+            "onnx_int8_top1_drop": 0.02,
+        },
+    )
+    _log_validate(
+        model_uri="models:/capped/1",
+        experiment_name="capped_join_validate",
+        config_path=str(capped_cfg),
+        artifacts="pytorch,onnx,onnx_int8",
+        metrics={
+            "top1": 0.10,
+            "onnx_top1_drop": 0.00,
+            "onnx_int8_top1_drop": 0.05,
+        },
+    )
+    rows = collect_rows()
+    by_artifact = {row.artifact: row for row in rows}
+    assert by_artifact["pytorch"].top1 == pytest.approx(0.80)
+    assert by_artifact["model.onnx"].top1 == pytest.approx(0.80)
+    assert by_artifact["model_int8.onnx"].top1 == pytest.approx(0.78)
+    assert by_artifact["model_int8.onnx"].delta_vs_pytorch == pytest.approx(-0.02)

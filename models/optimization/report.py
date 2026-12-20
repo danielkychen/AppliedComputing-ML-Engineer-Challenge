@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from models.mlflow_tracking.lineage import (
     MODEL_TYPE_DETECTION,
     STAGE_OPTIMIZE,
@@ -326,17 +328,45 @@ def _validate_runs_by_uri(
     return grouped
 
 
+def _validate_config_path(run: RunSummary) -> str:
+    return str(run.tags.get("config_path") or run.params.get("config_path") or "")
+
+
 def _validate_config_name(run: RunSummary) -> str:
-    path = run.tags.get("config_path") or run.params.get("config_path") or ""
-    return Path(str(path).replace("\\", "/")).name.lower()
+    return Path(_validate_config_path(run).replace("\\", "/")).name.lower()
+
+
+def _max_batches_from_validate_config(run: RunSummary) -> int | None:
+    path_str = _validate_config_path(run)
+    if not path_str:
+        return None
+    path = Path(path_str)
+    if not path.is_file():
+        return None
+    try:
+        payload = yaml.safe_load(path.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    eval_block = payload.get("eval")
+    if not isinstance(eval_block, dict):
+        return None
+    return _optional_int(eval_block.get("max_batches"))
 
 
 def _is_partial_validate_run(run: RunSummary) -> bool:
-    """True for smoke or capped validate runs that should not replace a full gate."""
+    """True for smoke or capped validate runs that should not replace a full gate.
+
+    The validate pipeline logs ``config_path`` but not ``eval.max_batches``, so
+    capped runs are detected from the YAML as well as from MLflow params.
+    """
     if "smoke" in _validate_config_name(run):
         return True
     max_batches = run.params.get("max_batches")
-    return max_batches not in (None, "")
+    if max_batches not in (None, ""):
+        return True
+    return _max_batches_from_validate_config(run) is not None
 
 
 def _run_scored_export_artifacts(run: RunSummary) -> bool:
