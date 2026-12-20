@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import csv
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from models.mlflow_tracking.lineage import STAGE_OPTIMIZE
+from models.mlflow_tracking.lineage import (
+    MODEL_TYPE_DETECTION,
+    STAGE_OPTIMIZE,
+    STAGE_VALIDATE,
+)
 from models.mlflow_tracking.search import RunSummary, search_runs_by_stage
 from models.mlflow_tracking.settings import MlflowSettings
 from models.optimization.benchmark import environment_from_mlflow_params
@@ -37,6 +41,15 @@ _METRIC_SUFFIXES = tuple(
     sorted((f"__{key}" for key in _METRIC_KEYS), key=len, reverse=True)
 )
 _BATCH_STEM_RE = re.compile(r"^(?P<stem>.+)__b(?P<batch>[1-9]\d*)$")
+_OPTIMIZE_TO_VALIDATE_ARTIFACT = {
+    "pytorch": "pytorch",
+    "model.onnx": "onnx",
+    "model_int8.onnx": "onnx_int8",
+}
+_TOP1_ACCURACY_BUDGET = 0.01
+_MAP50_95_ACCURACY_BUDGET = 0.02
+_FP32_ONNX = "model.onnx"
+_INT8_ONNX = "model_int8.onnx"
 
 
 @dataclass(frozen=True)
@@ -63,6 +76,9 @@ class BenchmarkRow:
     run_id: str | None = None
     model_uri: str | None = None
     source: str = "mlflow"
+    top1: float | None = None
+    map50_95: float | None = None
+    delta_vs_pytorch: float | None = None
 
 
 def _optional_float(value: Any) -> float | None:
@@ -256,6 +272,174 @@ def _run_group_key(row: BenchmarkRow) -> str:
     return f"experiment:{row.experiment}"
 
 
+def _normalize_model_uri(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _validate_model_uri(run: RunSummary) -> str | None:
+    return _normalize_model_uri(
+        run.tags.get("candidate_model_uri") or run.params.get("model_uri")
+    )
+
+
+def _accuracy_metric_name(run: RunSummary, row: BenchmarkRow) -> str:
+    architecture = (
+        (run.tags.get("architecture") or row.model_type or "").strip().lower()
+    )
+    model_type = (run.tags.get("model_type") or "").strip()
+    if architecture == "yolo" or model_type == MODEL_TYPE_DETECTION:
+        return "map50_95"
+    if "map50_95" in run.metrics and "top1" not in run.metrics:
+        return "map50_95"
+    return "top1"
+
+
+def _artifact_accuracy(
+    run: RunSummary,
+    *,
+    validate_artifact: str,
+    metric_name: str,
+) -> float | None:
+    pytorch_accuracy = _optional_float(run.metrics.get(metric_name))
+    if validate_artifact == "pytorch":
+        return pytorch_accuracy
+    drop_key = f"{validate_artifact}_{metric_name}_drop"
+    drop = _optional_float(run.metrics.get(drop_key))
+    if pytorch_accuracy is None or drop is None:
+        return None
+    return pytorch_accuracy - drop
+
+
+def _validate_runs_by_uri(
+    *,
+    settings: MlflowSettings | None = None,
+) -> dict[str, list[RunSummary]]:
+    grouped: dict[str, list[RunSummary]] = {}
+    for run in search_runs_by_stage(STAGE_VALIDATE, settings=settings):
+        uri = _validate_model_uri(run)
+        if uri is None:
+            continue
+        grouped.setdefault(uri, []).append(run)
+    return grouped
+
+
+def _validate_config_path(run: RunSummary) -> str:
+    return str(run.tags.get("config_path") or run.params.get("config_path") or "")
+
+
+def _validate_config_name(run: RunSummary) -> str:
+    return Path(_validate_config_path(run).replace("\\", "/")).name.lower()
+
+
+def _is_partial_validate_run(run: RunSummary) -> bool:
+    """True for smoke or capped validate runs that should not replace a full gate.
+
+    Uses the run's logged ``config_path`` name and ``max_batches`` param, not
+    the current contents of that path, so later YAML edits cannot relabel a
+    historical run.
+    """
+    if "smoke" in _validate_config_name(run):
+        return True
+    max_batches = run.params.get("max_batches")
+    return max_batches not in (None, "")
+
+
+def _run_scored_export_artifacts(run: RunSummary) -> bool:
+    artifacts = [
+        item.strip()
+        for item in (run.params.get("artifacts") or "").split(",")
+        if item.strip()
+    ]
+    if any(name != "pytorch" for name in artifacts):
+        return True
+    export_drop_keys = (
+        "onnx_top1_drop",
+        "onnx_int8_top1_drop",
+        "onnx_map50_95_drop",
+        "onnx_int8_map50_95_drop",
+    )
+    return any(key in run.metrics for key in export_drop_keys)
+
+
+def _canonical_validate_run(runs: list[RunSummary]) -> RunSummary | None:
+    """Pick one validate run so every artifact shares the same PyTorch baseline.
+
+    Full release-gate runs win over later smoke or ``max_batches`` runs. Among
+    those, prefer a run that scored ONNX exports so a later pytorch-only
+    validate cannot split the table across two evals.
+    """
+    if not runs:
+        return None
+    full_runs = [run for run in runs if not _is_partial_validate_run(run)]
+    pool = full_runs or list(runs)
+    export_runs = [run for run in pool if _run_scored_export_artifacts(run)]
+    chosen = export_runs or pool
+    return chosen[0]
+
+
+def join_validate_accuracy(
+    rows: list[BenchmarkRow],
+    *,
+    settings: MlflowSettings | None = None,
+) -> list[BenchmarkRow]:
+    """Attach validate accuracy to optimize rows for the same model version.
+
+    Accuracy is independent of batch size, so every batch row for a matched
+    artifact receives the same ``top1`` / ``map50_95`` and ``delta_vs_pytorch``.
+    All artifacts for one model URI are read from a single canonical validate
+    run, so the displayed PyTorch score, export scores, and deltas agree.
+    A missing validate run, unmatched model version, or unscored artifact
+    leaves those cells empty.
+    """
+    if not rows:
+        return rows
+    validate_by_uri = _validate_runs_by_uri(settings=settings)
+
+    joined: list[BenchmarkRow] = []
+    for row in rows:
+        model_uri = _normalize_model_uri(row.model_uri)
+        validate_artifact = _OPTIMIZE_TO_VALIDATE_ARTIFACT.get(row.artifact)
+        validate_runs = validate_by_uri.get(model_uri) if model_uri else None
+        validate_run = _canonical_validate_run(validate_runs) if validate_runs else None
+        if validate_run is None or validate_artifact is None:
+            joined.append(row)
+            continue
+        metric_name = _accuracy_metric_name(validate_run, row)
+        accuracy = _artifact_accuracy(
+            validate_run,
+            validate_artifact=validate_artifact,
+            metric_name=metric_name,
+        )
+        pytorch_accuracy = _artifact_accuracy(
+            validate_run,
+            validate_artifact="pytorch",
+            metric_name=metric_name,
+        )
+        delta = None
+        if accuracy is not None and pytorch_accuracy is not None:
+            delta = accuracy - pytorch_accuracy
+        if metric_name == "map50_95":
+            joined.append(
+                replace(
+                    row,
+                    map50_95=accuracy,
+                    delta_vs_pytorch=delta,
+                )
+            )
+        else:
+            joined.append(
+                replace(
+                    row,
+                    top1=accuracy,
+                    delta_vs_pytorch=delta,
+                )
+            )
+    return joined
+
+
 def collect_mlflow_optimize_rows(
     *,
     settings: MlflowSettings | None = None,
@@ -292,11 +476,12 @@ def collect_rows(
     *,
     settings: MlflowSettings | None = None,
 ) -> list[BenchmarkRow]:
-    """Collect benchmark rows from MLflow optimize runs only."""
+    """Collect optimize rows and join matching validate accuracy."""
     try:
-        return collect_mlflow_optimize_rows(settings=settings)
+        rows = collect_mlflow_optimize_rows(settings=settings)
     except Exception:  # noqa: BLE001 — empty report is better than a crash
         return []
+    return join_validate_accuracy(rows, settings=settings)
 
 
 def collect_report_environment(
@@ -318,6 +503,12 @@ def collect_report_environment(
 def _fmt_num(value: float | None, digits: int = 3) -> str:
     if value is None:
         return "n/a"
+    return f"{value:.{digits}f}"
+
+
+def _fmt_accuracy(value: float | None, digits: int = 4) -> str:
+    if value is None:
+        return ""
     return f"{value:.{digits}f}"
 
 
@@ -347,6 +538,152 @@ def _environment_header_lines(environment: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def _row_accuracy(row: BenchmarkRow) -> float | None:
+    if row.map50_95 is not None:
+        return row.map50_95
+    return row.top1
+
+
+def _row_latency(row: BenchmarkRow) -> float | None:
+    if row.p50 is not None:
+        return row.p50
+    return row.latency_ms_cpu
+
+
+def _accuracy_budget(row: BenchmarkRow) -> float:
+    if row.model_type.strip().lower() == "yolo" or row.map50_95 is not None:
+        return _MAP50_95_ACCURACY_BUDGET
+    return _TOP1_ACCURACY_BUDGET
+
+
+def _model_group_key(row: BenchmarkRow) -> tuple[str, str, str, str, str]:
+    return (
+        row.experiment,
+        row.model_type,
+        row.variant,
+        row.model_uri or "",
+        row.export_dir or "",
+    )
+
+
+def _highlight_batch_rows(rows: list[BenchmarkRow]) -> list[BenchmarkRow]:
+    batch_one = [row for row in rows if row.batch_size == 1]
+    if batch_one:
+        return batch_one
+    batches = [row.batch_size for row in rows if row.batch_size is not None]
+    if not batches:
+        return rows
+    chosen = min(batches)
+    return [row for row in rows if row.batch_size == chosen]
+
+
+def _artifact_row(
+    rows: list[BenchmarkRow],
+    artifact: str,
+) -> BenchmarkRow | None:
+    matches = [row for row in rows if row.artifact == artifact]
+    if not matches:
+        return None
+    return matches[0]
+
+
+def _model_highlight_lines(
+    key: tuple[str, str, str, str, str],
+    rows: list[BenchmarkRow],
+) -> list[str]:
+    experiment, model_type, variant, model_uri, _export_dir = key
+    label = experiment
+    if model_type or variant:
+        label = f"{experiment} / {model_type or 'n/a'} {variant}".rstrip()
+    if model_uri:
+        label = f"{label} ({model_uri})"
+    lines = [f"### {label}", ""]
+    highlight_rows = _highlight_batch_rows(rows)
+    pytorch = _artifact_row(highlight_rows, "pytorch")
+    int8 = _artifact_row(highlight_rows, _INT8_ONNX)
+    fp32 = _artifact_row(highlight_rows, _FP32_ONNX)
+    pytorch_accuracy = _row_accuracy(pytorch) if pytorch is not None else None
+    budget = _accuracy_budget(highlight_rows[0]) if highlight_rows else 0.0
+
+    if pytorch_accuracy is not None:
+        eligible: list[BenchmarkRow] = []
+        for row in highlight_rows:
+            accuracy = _row_accuracy(row)
+            latency = _row_latency(row)
+            if accuracy is None or latency is None:
+                continue
+            if accuracy - pytorch_accuracy < -budget:
+                continue
+            eligible.append(row)
+        if eligible:
+            best = min(
+                eligible,
+                key=lambda row: _row_latency(row) or float("inf"),
+            )
+            metric = "map50_95" if best.map50_95 is not None else "top1"
+            lines.append(
+                f"- Fastest within accuracy budget: `{best.artifact}` "
+                f"({_fmt_num(_row_latency(best))} ms p50, "
+                f"{metric} {_fmt_accuracy(_row_accuracy(best))})"
+            )
+
+    if (
+        fp32 is not None
+        and int8 is not None
+        and fp32.size_mb is not None
+        and int8.size_mb is not None
+        and fp32.size_mb > 0
+    ):
+        reduction = (fp32.size_mb - int8.size_mb) / fp32.size_mb * 100.0
+        lines.append(
+            f"- INT8 size vs FP32: `{_INT8_ONNX}` {_fmt_num(int8.size_mb)} MB "
+            f"vs `{_FP32_ONNX}` {_fmt_num(fp32.size_mb)} MB "
+            f"({reduction:.1f}% smaller)"
+        )
+
+    speed_row = int8 if int8 is not None else None
+    if speed_row is None and pytorch_accuracy is not None:
+        budget_rows = [
+            row
+            for row in highlight_rows
+            if _row_accuracy(row) is not None
+            and _row_latency(row) is not None
+            and (_row_accuracy(row) or 0.0) - pytorch_accuracy >= -budget
+        ]
+        if budget_rows:
+            speed_row = min(
+                budget_rows,
+                key=lambda row: _row_latency(row) or float("inf"),
+            )
+    pytorch_latency = _row_latency(pytorch) if pytorch is not None else None
+    speed_latency = _row_latency(speed_row) if speed_row is not None else None
+    same_batch = (
+        pytorch is not None
+        and speed_row is not None
+        and pytorch.batch_size == speed_row.batch_size
+    )
+    if (
+        pytorch is not None
+        and speed_row is not None
+        and same_batch
+        and pytorch_latency is not None
+        and speed_latency is not None
+        and speed_latency > 0
+    ):
+        speedup = pytorch_latency / speed_latency
+        batch = pytorch.batch_size
+        batch_txt = f" at batch {batch}" if batch is not None else ""
+        lines.append(
+            f"- Speed-up vs PyTorch: {speedup:.2f}× "
+            f"(`{speed_row.artifact}` vs `pytorch`{batch_txt})"
+        )
+
+    if len(lines) == 2:
+        lines.append("- No per-model highlight metrics available yet.")
+    lines.append("")
+    return lines
+
+
 def render_markdown(
     rows: list[BenchmarkRow],
     *,
@@ -374,12 +711,16 @@ def render_markdown(
     header = (
         "| experiment | model | variant | artifact | image_size | batch | "
         "size_mb | p50 | p90 | p99 | mean | std | throughput_ips | "
-        "latency_ms_cpu | latency_ms_gpu | run_id | model_uri |"
+        "latency_ms_cpu | latency_ms_gpu | top1 | map50_95 | delta_vs_pytorch | "
+        "run_id | model_uri |"
     )
     lines.extend(
         [
             header,
-            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
+            (
+                "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+                "---:|---:|---:|---:|---:|---:|---|---|"
+            ),
         ]
     )
     for row in rows:
@@ -402,6 +743,9 @@ def render_markdown(
                     _fmt_num(row.throughput_ips, digits=2),
                     _fmt_num(row.latency_ms_cpu),
                     _fmt_num(row.latency_ms_gpu),
+                    _fmt_accuracy(row.top1),
+                    _fmt_accuracy(row.map50_95),
+                    _fmt_accuracy(row.delta_vs_pytorch),
                     row.run_id or "n/a",
                     row.model_uri or "n/a",
                 ]
@@ -410,40 +754,17 @@ def render_markdown(
         )
     lines.append("")
 
-    with_gpu = [row for row in rows if row.latency_ms_gpu is not None]
-    with_cpu = [
-        row for row in rows if row.p50 is not None or row.latency_ms_cpu is not None
-    ]
-    with_size = [row for row in rows if row.size_mb is not None]
     lines.append("## Highlights")
     lines.append("")
-    if with_gpu:
-        best = min(with_gpu, key=lambda row: row.latency_ms_gpu or float("inf"))
-        lines.append(
-            f"- Fastest GPU: `{best.experiment}` / `{best.artifact}` "
-            f"({_fmt_num(best.latency_ms_gpu)} ms)"
-        )
-    if with_cpu:
-        best = min(
-            with_cpu,
-            key=lambda row: (
-                row.p50 if row.p50 is not None else (row.latency_ms_cpu or float("inf"))
-            ),
-        )
-        fastest = best.p50 if best.p50 is not None else best.latency_ms_cpu
-        lines.append(
-            f"- Fastest CPU: `{best.experiment}` / `{best.artifact}` "
-            f"({_fmt_num(fastest)} ms p50)"
-        )
-    if with_size:
-        best = min(with_size, key=lambda row: row.size_mb or float("inf"))
-        lines.append(
-            f"- Smallest artifact: `{best.experiment}` / `{best.artifact}` "
-            f"({_fmt_num(best.size_mb)} MB)"
-        )
-    if not (with_gpu or with_cpu or with_size):
+    grouped: dict[tuple[str, str, str, str, str], list[BenchmarkRow]] = {}
+    for row in rows:
+        grouped.setdefault(_model_group_key(row), []).append(row)
+    if not grouped:
         lines.append("- No numeric metrics available yet.")
-    lines.append("")
+        lines.append("")
+        return "\n".join(lines)
+    for key in sorted(grouped):
+        lines.extend(_model_highlight_lines(key, grouped[key]))
     return "\n".join(lines)
 
 
@@ -471,6 +792,9 @@ def write_csv(path: Path, rows: list[BenchmarkRow]) -> None:
         "run_id",
         "model_uri",
         "source",
+        "top1",
+        "map50_95",
+        "delta_vs_pytorch",
     ]
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
@@ -500,7 +824,7 @@ def write_benchmark_report(
     output_dir: Path | str = "benchmarks",
     settings: MlflowSettings | None = None,
 ) -> dict[str, Any]:
-    """Load MLflow optimize runs and write ``benchmarks/`` reports.
+    """Load MLflow optimize and validate runs and write ``benchmarks/`` reports.
 
     Outputs:
         - ``summary.json``

@@ -155,6 +155,7 @@ def test_validate_pass_sets_production_ready(
     assert runs
     assert runs[0].metrics.get("validation_passed") == 1.0
     assert "top1" in runs[0].metrics
+    assert runs[0].params.get("max_batches") == "2"
 
 
 def test_validate_fail_does_not_set_production_ready(
