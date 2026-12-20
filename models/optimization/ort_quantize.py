@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,10 @@ from models.optimization.config import (
 
 # Independent of export.batch_size when the ONNX batch axis is dynamic.
 DEFAULT_CALIBRATION_BATCH_SIZE = 32
+# Ultralytics INT8 keeps decode / activation ops in float; only weighted ops
+# are quantized, plus the detect-head output convolutions stay excluded.
+_YOLO_WEIGHTED_OPS = frozenset({"Conv", "Gemm", "MatMul"})
+_YOLO_HEAD_INDEX_RE = re.compile(r"/model\.(\d+)/")
 
 
 class OrtCalibrationReader:
@@ -293,6 +298,50 @@ def build_yolo_calibration_loader(
         num_workers=0,
         pin_memory=torch.cuda.is_available(),
     )
+
+
+def _yolo_detect_head_pattern(graph: Any) -> re.Pattern[str]:
+    """Return the Ultralytics pattern for detect-head output convolutions.
+
+    Args:
+        graph: ONNX ``GraphProto`` whose node names may include ``/model.N/``.
+
+    Returns:
+        Pattern matching the last ``/model.N/`` block's bare Conv / dfl nodes.
+    """
+    head = max(
+        (
+            int(match[1])
+            for node in graph.node
+            if (match := _YOLO_HEAD_INDEX_RE.search(node.name))
+        ),
+        default=-1,
+    )
+    return re.compile(rf".*/model\.{head}/((?!.*/conv/).*/Conv(Transpose)?$|dfl/)")
+
+
+def yolo_nodes_to_exclude(onnx_path: Path) -> list[str]:
+    """Return YOLO nodes that Ultralytics INT8 leaves in float.
+
+    Non-weighted ops such as ``Concat`` and ``Sigmoid`` stay excluded so a
+    single INT8 scale is not shared across box pixels and class scores. The
+    detect-head output convolutions are excluded as well.
+
+    Args:
+        onnx_path: FP32 YOLO ONNX graph.
+
+    Returns:
+        Node names to pass as ``quantization.nodes_to_exclude``.
+    """
+    import onnx
+
+    model = onnx.load(str(onnx_path), load_external_data=False)
+    head = _yolo_detect_head_pattern(model.graph)
+    return [
+        node.name
+        for node in model.graph.node
+        if node.op_type not in _YOLO_WEIGHTED_OPS or head.match(node.name)
+    ]
 
 
 def quantize_onnx_static(
