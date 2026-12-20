@@ -75,6 +75,43 @@ def test_render_markdown_includes_percentile_columns_and_environment():
     assert "VNNI: no" in text
     assert "6.000" in text
     assert "200.00" in text
+    assert " batch |" in text or "| batch |" in text
+
+
+def test_render_markdown_includes_pytorch_and_batch_rows():
+    rows = [
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="pytorch",
+            export_dir="x",
+            image_size=224,
+            batch_size=1,
+            size_mb=12.0,
+            latency_ms_cpu=9.0,
+            latency_ms_gpu=None,
+            p50=9.0,
+        ),
+        BenchmarkRow(
+            experiment="a",
+            model_type="efficientnet",
+            variant="b0",
+            artifact="model.onnx",
+            export_dir="x",
+            image_size=224,
+            batch_size=8,
+            size_mb=10.0,
+            latency_ms_cpu=20.0,
+            latency_ms_gpu=None,
+            p50=20.0,
+        ),
+    ]
+    text = render_markdown(rows)
+    assert "| pytorch |" in text or " pytorch |" in text
+    assert "| 1 |" in text
+    assert "| 8 |" in text
+    assert "pytorch" in text
 
 
 def test_render_markdown_highlights():

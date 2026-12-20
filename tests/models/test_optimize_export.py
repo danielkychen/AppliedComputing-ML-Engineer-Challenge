@@ -141,6 +141,8 @@ def test_classifier_onnx_export_skips_tensorrt(
     cpu_stats = onnx_metrics["latency_cpu"]
     assert {"p50", "p90", "p99", "throughput_ips"} <= set(cpu_stats)
     assert onnx_metrics["latency_ms_cpu"] == cpu_stats["p50"]
+    pytorch_metrics = summary["metrics"]["files"]["pytorch"]
+    assert pytorch_metrics["latency_ms_cpu"] == pytorch_metrics["latency_cpu"]["p50"]
     manifest = json.loads((export_dir / "manifest.json").read_text())
     assert manifest["environment"]["cpu_model"]
     assert "vnni" in manifest["environment"]
@@ -148,6 +150,7 @@ def test_classifier_onnx_export_skips_tensorrt(
     assert manifest["quantization"]["activation_type"] == "qint8"
     assert manifest["quantization"]["calibrate_method"] == "minmax"
     assert manifest["quantization"]["per_channel"] is False
+    assert manifest["benchmark"]["batch_sizes"] == [1]
 
 
 def test_export_onnx_helper_runs(tiny_checkpoint: Path, tmp_path: Path):

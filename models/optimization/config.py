@@ -55,7 +55,7 @@ _CLASSIFY_CALIB_KEYS = frozenset(
     {"dataset", "transforms", "num_samples", "seed", "num_workers"}
 )
 _DETECT_CALIB_KEYS = frozenset({"dataset", "num_samples", "seed"})
-_BENCHMARK_KEYS = frozenset({"warmup", "runs", "intra_op_threads"})
+_BENCHMARK_KEYS = frozenset({"warmup", "runs", "intra_op_threads", "batch_sizes"})
 _QUANTIZATION_KEYS = frozenset(
     {
         "format",
@@ -76,6 +76,7 @@ _MLFLOW_KEYS = frozenset({"enabled"})
 _DEFAULT_BENCHMARK_WARMUP = 10
 _DEFAULT_BENCHMARK_RUNS = 100
 _DEFAULT_INTRA_OP_THREADS = 0
+_DEFAULT_BATCH_SIZES = (1,)
 _DEFAULT_QUANT_FORMAT = "qdq"
 _DEFAULT_ACTIVATION_TYPE = "qint8"
 _DEFAULT_WEIGHT_TYPE = "qint8"
@@ -156,11 +157,12 @@ class DetectCalibrationConfig:
 
 @dataclass
 class BenchmarkConfig:
-    """ORT latency measurement knobs."""
+    """ORT and PyTorch latency measurement knobs."""
 
     warmup: int = _DEFAULT_BENCHMARK_WARMUP
     runs: int = _DEFAULT_BENCHMARK_RUNS
     intra_op_threads: int = _DEFAULT_INTRA_OP_THREADS
+    batch_sizes: list[int] = field(default_factory=lambda: list(_DEFAULT_BATCH_SIZES))
 
 
 @dataclass
@@ -321,6 +323,33 @@ def _parse_export(export_raw: dict[str, Any], *, detect: bool = False) -> Export
     )
 
 
+def _parse_batch_sizes(value: Any) -> list[int]:
+    """Return a non-empty list of unique positive batch sizes.
+
+    Args:
+        value: Raw ``benchmark.batch_sizes`` value, or ``None`` for the default.
+
+    Returns:
+        Parsed batch sizes, preserving request order.
+    """
+    if value is None:
+        return list(_DEFAULT_BATCH_SIZES)
+    if not isinstance(value, list) or not value:
+        raise ValueError("benchmark.batch_sizes must be a non-empty list of integers")
+    sizes: list[int] = []
+    seen: set[int] = set()
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ValueError("benchmark.batch_sizes entries must be integers")
+        if item <= 0:
+            raise ValueError("benchmark.batch_sizes entries must be > 0")
+        if item in seen:
+            raise ValueError("benchmark.batch_sizes entries must be unique")
+        seen.add(item)
+        sizes.append(item)
+    return sizes
+
+
 def _parse_benchmark(bench_raw: dict[str, Any]) -> BenchmarkConfig:
     warmup = int(bench_raw.get("warmup", _DEFAULT_BENCHMARK_WARMUP))
     runs = int(bench_raw.get("runs", _DEFAULT_BENCHMARK_RUNS))
@@ -335,6 +364,7 @@ def _parse_benchmark(bench_raw: dict[str, Any]) -> BenchmarkConfig:
         warmup=warmup,
         runs=runs,
         intra_op_threads=intra_op_threads,
+        batch_sizes=_parse_batch_sizes(bench_raw.get("batch_sizes")),
     )
 
 

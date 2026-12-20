@@ -22,6 +22,7 @@ benchmark:
   warmup: 10
   runs: 100
   intra_op_threads: 0  # 0 = ONNX Runtime default (all available threads)
+  batch_sizes: [1, 8]
 
 calibration:
   dataset:
