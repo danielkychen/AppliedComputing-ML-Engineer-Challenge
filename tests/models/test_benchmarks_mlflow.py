@@ -447,16 +447,25 @@ def _log_validate(
     variant: str = "efficientnet_b0",
     model_type: str = MODEL_TYPE_CLASSIFICATION,
     experiment_name: str = "demo_validate",
+    config_path: str | None = None,
+    artifacts: str | None = None,
+    max_batches: str | None = None,
 ) -> str:
+    params = {"model_uri": model_uri, "version": model_uri.rsplit("/", 1)[-1]}
+    if artifacts is not None:
+        params["artifacts"] = artifacts
+    if max_batches is not None:
+        params["max_batches"] = max_batches
     result = log_validate_run(
         ValidateRunSpec(
             experiment_name=experiment_name,
             model_type=model_type,
             architecture=architecture,
             variant=variant,
-            params={"model_uri": model_uri, "version": model_uri.rsplit("/", 1)[-1]},
+            params=params,
             metrics=metrics,
             candidate_model_uri=model_uri,
+            config_path=config_path,
             validation_passed=True,
         )
     )
@@ -575,9 +584,7 @@ def test_missing_validate_leaves_accuracy_empty(mlflow_env: Path, tmp_path: Path
     assert summary["rows"][0]["delta_vs_pytorch"] is None
     markdown = (out / "comparison.md").read_text()
     data_lines = [
-        line
-        for line in markdown.splitlines()
-        if line.startswith("| no_validate |")
+        line for line in markdown.splitlines() if line.startswith("| no_validate |")
     ]
     assert len(data_lines) == 1
     cells = [cell.strip() for cell in data_lines[0].strip("|").split("|")]
@@ -656,7 +663,51 @@ def test_later_pytorch_only_validate_keeps_export_accuracy(mlflow_env: Path):
     )
     rows = collect_rows()
     by_artifact = {row.artifact: row for row in rows}
-    assert by_artifact["pytorch"].top1 == pytest.approx(0.81)
+    assert by_artifact["pytorch"].top1 == pytest.approx(0.80)
+    assert by_artifact["model.onnx"].top1 == pytest.approx(0.80)
+    assert by_artifact["model_int8.onnx"].top1 == pytest.approx(0.78)
+    assert by_artifact["model_int8.onnx"].delta_vs_pytorch == pytest.approx(-0.02)
+    assert by_artifact["model_int8.onnx"].delta_vs_pytorch == pytest.approx(
+        by_artifact["model_int8.onnx"].top1 - by_artifact["pytorch"].top1
+    )
+
+
+def test_later_smoke_validate_does_not_replace_full_accuracy(mlflow_env: Path):
+    _log_optimize(
+        experiment_name="smoke_join",
+        export_dir=None,
+        files={
+            "pytorch": {"size_mb": 12.0, "latency_ms_cpu": 10.0},
+            "model.onnx": {"size_mb": 10.0, "latency_ms_cpu": 5.0},
+            "model_int8.onnx": {"size_mb": 4.0, "latency_ms_cpu": 4.0},
+        },
+        model_uri="models:/smoke/1",
+    )
+    _log_validate(
+        model_uri="models:/smoke/1",
+        config_path="configs/validate/efficientnet_b0_tiny_imagenet.yml",
+        artifacts="pytorch,onnx,onnx_int8",
+        metrics={
+            "top1": 0.80,
+            "onnx_top1_drop": 0.00,
+            "onnx_int8_top1_drop": 0.02,
+        },
+    )
+    _log_validate(
+        model_uri="models:/smoke/1",
+        experiment_name="smoke_join_validate",
+        config_path="configs/validate/efficientnet_b0_tiny_imagenet_smoke.yml",
+        artifacts="pytorch,onnx,onnx_int8",
+        max_batches="4",
+        metrics={
+            "top1": 0.10,
+            "onnx_top1_drop": 0.00,
+            "onnx_int8_top1_drop": 0.05,
+        },
+    )
+    rows = collect_rows()
+    by_artifact = {row.artifact: row for row in rows}
+    assert by_artifact["pytorch"].top1 == pytest.approx(0.80)
     assert by_artifact["model.onnx"].top1 == pytest.approx(0.80)
     assert by_artifact["model_int8.onnx"].top1 == pytest.approx(0.78)
     assert by_artifact["model_int8.onnx"].delta_vs_pytorch == pytest.approx(-0.02)

@@ -326,35 +326,50 @@ def _validate_runs_by_uri(
     return grouped
 
 
-def _accuracy_from_validate_runs(
-    runs: list[RunSummary],
-    row: BenchmarkRow,
-    *,
-    validate_artifact: str,
-) -> tuple[float | None, float | None, str]:
-    """Return artifact accuracy, matching pytorch baseline, and metric name.
+def _validate_config_name(run: RunSummary) -> str:
+    path = run.tags.get("config_path") or run.params.get("config_path") or ""
+    return Path(str(path).replace("\\", "/")).name.lower()
 
-    Walks newest-first and keeps the latest run that actually scored the
-    requested artifact, so a later pytorch-only validate does not erase
-    earlier ONNX / INT8 scores.
+
+def _is_partial_validate_run(run: RunSummary) -> bool:
+    """True for smoke or capped validate runs that should not replace a full gate."""
+    if "smoke" in _validate_config_name(run):
+        return True
+    max_batches = run.params.get("max_batches")
+    return max_batches not in (None, "")
+
+
+def _run_scored_export_artifacts(run: RunSummary) -> bool:
+    artifacts = [
+        item.strip()
+        for item in (run.params.get("artifacts") or "").split(",")
+        if item.strip()
+    ]
+    if any(name != "pytorch" for name in artifacts):
+        return True
+    export_drop_keys = (
+        "onnx_top1_drop",
+        "onnx_int8_top1_drop",
+        "onnx_map50_95_drop",
+        "onnx_int8_map50_95_drop",
+    )
+    return any(key in run.metrics for key in export_drop_keys)
+
+
+def _canonical_validate_run(runs: list[RunSummary]) -> RunSummary | None:
+    """Pick one validate run so every artifact shares the same PyTorch baseline.
+
+    Full release-gate runs win over later smoke or ``max_batches`` runs. Among
+    those, prefer a run that scored ONNX exports so a later pytorch-only
+    validate cannot split the table across two evals.
     """
-    metric_name = "map50_95" if row.model_type.strip().lower() == "yolo" else "top1"
-    for run in runs:
-        metric_name = _accuracy_metric_name(run, row)
-        accuracy = _artifact_accuracy(
-            run,
-            validate_artifact=validate_artifact,
-            metric_name=metric_name,
-        )
-        if accuracy is None:
-            continue
-        pytorch_accuracy = _artifact_accuracy(
-            run,
-            validate_artifact="pytorch",
-            metric_name=metric_name,
-        )
-        return accuracy, pytorch_accuracy, metric_name
-    return None, None, metric_name
+    if not runs:
+        return None
+    full_runs = [run for run in runs if not _is_partial_validate_run(run)]
+    pool = full_runs or list(runs)
+    export_runs = [run for run in pool if _run_scored_export_artifacts(run)]
+    chosen = export_runs or pool
+    return chosen[0]
 
 
 def join_validate_accuracy(
@@ -366,6 +381,8 @@ def join_validate_accuracy(
 
     Accuracy is independent of batch size, so every batch row for a matched
     artifact receives the same ``top1`` / ``map50_95`` and ``delta_vs_pytorch``.
+    All artifacts for one model URI are read from a single canonical validate
+    run, so the displayed PyTorch score, export scores, and deltas agree.
     A missing validate run, unmatched model version, or unscored artifact
     leaves those cells empty.
     """
@@ -378,13 +395,20 @@ def join_validate_accuracy(
         model_uri = _normalize_model_uri(row.model_uri)
         validate_artifact = _OPTIMIZE_TO_VALIDATE_ARTIFACT.get(row.artifact)
         validate_runs = validate_by_uri.get(model_uri) if model_uri else None
-        if not validate_runs or validate_artifact is None:
+        validate_run = _canonical_validate_run(validate_runs) if validate_runs else None
+        if validate_run is None or validate_artifact is None:
             joined.append(row)
             continue
-        accuracy, pytorch_accuracy, metric_name = _accuracy_from_validate_runs(
-            validate_runs,
-            row,
+        metric_name = _accuracy_metric_name(validate_run, row)
+        accuracy = _artifact_accuracy(
+            validate_run,
             validate_artifact=validate_artifact,
+            metric_name=metric_name,
+        )
+        pytorch_accuracy = _artifact_accuracy(
+            validate_run,
+            validate_artifact="pytorch",
+            metric_name=metric_name,
         )
         delta = None
         if accuracy is not None and pytorch_accuracy is not None:
