@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import yaml
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -147,9 +148,30 @@ def next_dataset_version(versions: list[str]) -> str:
     return str(len(versions) + 1)
 
 
+def _legacy_null_hash_backfill_allowed(row: Dataset) -> bool:
+    """Return whether a NULL hash may be filled from current on-disk bytes.
+
+    ``coco_sample@1`` recorded the unsplit sample, where train and val named
+    the same images. After the held-out split those bytes are gone, so writing
+    the current tree hash onto version 1 would hide the change and stop seed
+    from creating ``coco_sample@2``.
+    """
+    if row.slug != "coco_sample" or str(row.version) != "1":
+        return True
+    data_yaml = Path(row.root_uri) / "data.yaml"
+    if not data_yaml.is_file():
+        return True
+    payload = yaml.safe_load(data_yaml.read_text()) or {}
+    if not isinstance(payload, dict):
+        return True
+    return payload.get("train") == payload.get("val")
+
+
 def backfill_dataset_content_hash(session: Session, row: Dataset) -> Dataset:
     """Fill a legacy NULL ``content_hash`` from current on-disk bytes."""
     if row.content_hash:
+        return row
+    if not _legacy_null_hash_backfill_allowed(row):
         return row
     computed = compute_dataset_content_hash(row.root_uri)
     bind = session.get_bind()

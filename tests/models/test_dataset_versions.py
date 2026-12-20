@@ -365,6 +365,51 @@ def test_seed_moves_existing_coco_sample_to_the_pinned_version(
         assert by_slug["coco_sample"].id == COCO_SAMPLE_DATASET_ID
 
 
+def test_seed_creates_coco_sample_v2_when_v1_hash_is_null(
+    catalog_db: Path,
+) -> None:
+    from models.db.seed import COCO_SAMPLE_DATASET_ID, seed_dataset_id
+    from models.db.session import init_db
+    from models.db.settings import load_database_settings
+
+    ensure_default_dataset_roots(catalog_db)
+    root = catalog_db / "datasets" / "coco-sample"
+    split_yaml = (root / "data.yaml").read_text()
+    (root / "data.yaml").write_text(
+        "path: .\ntrain: images\nval: images\nnames: {0: obj}\n"
+    )
+    with get_session() as session:
+        create_dataset(
+            session,
+            DatasetCreate(
+                slug="coco_sample",
+                version="1",
+                display_name="COCO sample",
+                format="yolo",
+                root_uri=str(root),
+                num_classes=80,
+            ),
+            dataset_id=seed_dataset_id("coco_sample", "1"),
+        )
+    engine = get_engine()
+    with engine.begin() as conn:
+        conn.execute(text("DROP TRIGGER IF EXISTS datasets_no_update"))
+        conn.execute(
+            text("UPDATE datasets SET content_hash = NULL WHERE slug = 'coco_sample'")
+        )
+    init_db(load_database_settings())
+    (root / "data.yaml").write_text(split_yaml)
+    with get_session() as session:
+        rows = seed_default_datasets(session, require_exists=True, base=catalog_db)
+        by_slug = {row.slug: row for row in rows}
+        assert by_slug["coco_sample"].version == "2"
+        assert by_slug["coco_sample"].id == COCO_SAMPLE_DATASET_ID
+        kept = get_dataset_by_slug_version(session, "coco_sample", "1")
+        assert kept.content_hash is None
+        versions = {row.version for row in list_datasets(session, slug="coco_sample")}
+        assert versions == {"1", "2"}
+
+
 def test_shipped_yolo_configs_pin_the_held_out_sample() -> None:
     import yaml
 
