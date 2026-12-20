@@ -207,7 +207,7 @@ def _flatten_metric_entry(
     copy_bare_onnx: bool,
 ) -> None:
     """Copy one metrics mapping into ``flat`` under ``stem``."""
-    for key in ("size_mb", "latency_ms_cpu", "latency_ms_gpu"):
+    for key in ("size_mb", "latency_ms_cpu", "latency_ms_gpu", "batch_size"):
         value = entry.get(key)
         if isinstance(value, (int, float)):
             flat[f"{stem}__{key}"] = float(value)

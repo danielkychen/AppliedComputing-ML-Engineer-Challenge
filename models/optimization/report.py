@@ -15,7 +15,7 @@ from models.mlflow_tracking.settings import MlflowSettings
 from models.optimization.benchmark import environment_from_mlflow_params
 from models.optimization.formats import write_json
 
-_SCALAR_METRIC_KEYS = ("size_mb", "latency_ms_cpu", "latency_ms_gpu")
+_SCALAR_METRIC_KEYS = ("size_mb", "latency_ms_cpu", "latency_ms_gpu", "batch_size")
 _CPU_STAT_KEYS = (
     "cpu_p50",
     "cpu_p90",
@@ -90,6 +90,21 @@ def metric_stem_to_artifact(stem: str) -> str:
     if stem.endswith("_engine"):
         return f"{stem[: -len('_engine')]}.engine"
     return stem
+
+
+def _primary_benchmark_batch(params: dict[str, Any]) -> int | None:
+    """Return the batch size that was actually timed for unbatched rows.
+
+    Prefers ``batch_sizes`` (the A3 benchmark sweep) over ``batch_size``
+    (``export.batch_size``), which may differ from the timed batch.
+    """
+    raw_sizes = params.get("batch_sizes")
+    if raw_sizes not in (None, ""):
+        first = str(raw_sizes).split(",")[0].strip()
+        parsed = _optional_int(first)
+        if parsed is not None:
+            return parsed
+    return _optional_int(params.get("batch_size"))
 
 
 def _split_batch_stem(stem: str) -> tuple[str, int | None]:
@@ -220,37 +235,48 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
             continue
         stem = artifact.replace(".", "_")
         latency_error = params.get(f"{stem}__latency_error") or None
+        batch_size = _optional_int(entry.get("batch_size"))
+        if batch_size is None:
+            batch_size = _primary_benchmark_batch(params)
         rows.append(
             _make_row(
                 artifact,
                 entry,
-                batch_size=_optional_int(params.get("batch_size")),
+                batch_size=batch_size,
                 latency_error=latency_error,
             )
         )
     return rows
 
 
-def _row_key(row: BenchmarkRow) -> str:
-    batch = row.batch_size if row.batch_size is not None else "na"
+def _run_group_key(row: BenchmarkRow) -> str:
+    """Identify the optimize export a report row belongs to."""
     if row.export_dir:
-        return f"export:{row.export_dir}::{row.artifact}::b{batch}"
-    return f"experiment:{row.experiment}::{row.artifact}::b{batch}"
+        return f"export:{row.export_dir}"
+    return f"experiment:{row.experiment}"
 
 
 def collect_mlflow_optimize_rows(
     *,
     settings: MlflowSettings | None = None,
 ) -> list[BenchmarkRow]:
-    """Load optimize-stage runs from MLflow; newest run wins per key."""
-    # search_runs_by_stage returns newest-first; first write keeps the latest.
-    by_key: dict[str, BenchmarkRow] = {}
+    """Load optimize-stage runs from MLflow; newest run wins per export.
+
+    A later run of the same ``export_dir`` replaces every artifact and batch
+    row from the previous run, including batches the new sweep omitted.
+    """
+    # search_runs_by_stage returns newest-first; first group write keeps latest.
+    seen_groups: set[str] = set()
+    rows: list[BenchmarkRow] = []
     for run in search_runs_by_stage(STAGE_OPTIMIZE, settings=settings):
-        for row in rows_from_optimize_run(run):
-            key = _row_key(row)
-            if key not in by_key:
-                by_key[key] = row
-    rows = list(by_key.values())
+        run_rows = rows_from_optimize_run(run)
+        if not run_rows:
+            continue
+        key = _run_group_key(run_rows[0])
+        if key in seen_groups:
+            continue
+        seen_groups.add(key)
+        rows.extend(run_rows)
     rows.sort(
         key=lambda row: (
             row.experiment,

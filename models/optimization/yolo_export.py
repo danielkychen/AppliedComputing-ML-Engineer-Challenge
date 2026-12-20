@@ -145,9 +145,11 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
 
     imgsz = config.export.image_size
     data_yaml = config.calibration.yolo_data_yaml
-    # Ultralytics ONNX is static batch-1 unless dynamic=True. Only flip that
-    # when the benchmark sweep needs more than one batch size.
-    onnx_dynamic = len(batch_sizes) > 1
+    # Ultralytics ONNX is static batch-1 unless dynamic=True. Enable a
+    # dynamic axis whenever any requested benchmark batch is not 1, including
+    # a single size such as [8]; otherwise the feed stays batch 1 while stats
+    # and the report label use the requested size.
+    onnx_dynamic = any(size != 1 for size in batch_sizes)
 
     if ONNX in formats:
         result = model.export(
