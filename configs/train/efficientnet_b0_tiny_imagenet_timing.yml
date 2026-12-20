@@ -49,7 +49,9 @@ train:
     warmup_epochs: 0.5
     eta_min: 0.000001
   mixed_precision:
-    enabled: true
+    # Off because CPUs without AVX512-BF16 or AMX emulate bfloat16, which made
+    # training about 6x slower on the i7-7500U. Turn it on for hardware with support.
+    enabled: false
     dtype: bfloat16
   grad_clip:
     enabled: true

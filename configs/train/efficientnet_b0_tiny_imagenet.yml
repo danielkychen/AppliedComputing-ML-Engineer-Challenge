@@ -1,5 +1,5 @@
 # EfficientNet-B0 on Tiny ImageNet (partial unfreeze of the last 2 feature blocks).
-# epochs: 3 is a placeholder until the human timing run sets the CPU budget.
+# epochs: 2 is sized for about 2.5 hours on an i7-7500U (see the timing config).
 experiment:
   name: efficientnet_b0_tiny_imagenet
   output_dir: models/artifacts/efficientnet_b0_tiny_imagenet
@@ -35,7 +35,7 @@ data:
     version: "2"
 
 train:
-  epochs: 3
+  epochs: 2
   batch_size: 64
   optimizer:
     name: adamw
@@ -47,7 +47,9 @@ train:
     warmup_epochs: 0.5
     eta_min: 0.000001
   mixed_precision:
-    enabled: true
+    # Off because CPUs without AVX512-BF16 or AMX emulate bfloat16, which made
+    # training about 6x slower on the i7-7500U. Turn it on for hardware with support.
+    enabled: false
     dtype: bfloat16
   grad_clip:
     enabled: true

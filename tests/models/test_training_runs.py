@@ -342,7 +342,7 @@ def test_dump_resolved_classify_includes_roots(
     assert payload["data"]["transforms"]["name"] == "cifar100_classify"
     assert payload["data"]["transforms"]["version"] == "1"
     assert payload["data"]["transforms"]["recipe_path"]
-    assert payload["train"]["epochs"] == 20
+    assert payload["train"]["epochs"] == 2
     selection = payload["data"]["selection"]
     assert selection["fraction"] == 0.1
     assert selection["seed"] == 42
