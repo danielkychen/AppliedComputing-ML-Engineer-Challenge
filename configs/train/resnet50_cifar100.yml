@@ -1,4 +1,5 @@
 # ResNet-50 on CIFAR-100 (head-only fine-tune)
+# epochs: 2 is sized for about 3 hours on an i7-7500U (about 8 images/s).
 experiment:
   name: resnet50_cifar100_head_only
   output_dir: models/artifacts/resnet50_cifar100_head_only
@@ -36,7 +37,7 @@ data:
     version: "1"
 
 train:
-  epochs: 20
+  epochs: 2
   batch_size: 64
   optimizer:
     name: adamw
@@ -45,10 +46,12 @@ train:
   scheduler:
     name: cosine          # cosine | step | plateau | none
     interval: step
-    warmup_epochs: 2
+    warmup_epochs: 0.2
     eta_min: 0.00001
   mixed_precision:
-    enabled: true
+    # Off because CPUs without AVX512-BF16 or AMX emulate bfloat16, which made
+    # training about 6x slower on the i7-7500U. Turn it on for hardware with support.
+    enabled: false
     dtype: bfloat16       # CPU requires bfloat16; float16 is CUDA-only
   grad_clip:
     enabled: true

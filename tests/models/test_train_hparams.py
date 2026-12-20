@@ -59,14 +59,16 @@ def cifar_dataset_id(catalog_db: Path, tmp_path: Path) -> str:
 
 def test_sample_configs_parse_amp_clip_scheduler(seeded_catalog: dict[str, str]):
     config = load_train_config("configs/train/resnet50_cifar100.yml")
-    assert config.train.mixed_precision.enabled is True
+    assert config.train.mixed_precision.enabled is False
     assert config.train.mixed_precision.dtype == "bfloat16"
     assert config.train.grad_clip.enabled is True
     assert config.train.grad_clip.max_norm == 1.0
     assert config.train.scheduler.name == "cosine"
     assert config.train.scheduler.interval == "step"
-    assert config.train.scheduler.warmup_epochs == 2
-    assert config.train.amp is True  # alias
+    assert config.train.scheduler.warmup_epochs == 0.2
+    assert config.train.amp is False  # alias
+    smoke = load_train_config("configs/train/resnet50_cifar100_smoke.yml")
+    assert smoke.train.mixed_precision.enabled is True
 
 
 def test_legacy_amp_and_grad_clip_scalars(tmp_path: Path, cifar_dataset_id: str):

@@ -282,7 +282,9 @@ On CPU, mixed precision uses `torch.autocast` with `bfloat16`. Requesting `float
 
 Legacy scalars still work: `amp: true` and `grad_clip: 1.0`. On CPU, `amp: true` defaults to `bfloat16`.
 
-EfficientNet production trains with `freeze.except_last_n: 2` (last two feature blocks plus the head), MixUp / CutMix, and `label_smoothing: 0.1`. `except_last_n` counts feature blocks (`features.7` / `features.8` on EfficientNet-B0, `layer3` / `layer4` on ResNet), not raw backbone children. Production `epochs: 3` is a placeholder until `configs/train/efficientnet_b0_tiny_imagenet_timing.yml` measures train images per second (`max_samples: 2000`, one epoch). ResNet-50 stays head-only. YOLOv8n production trains for 10 epochs. Smoke configs stay at one epoch.
+The production and timing classifier configs set `mixed_precision.enabled: false`. CPUs without AVX512-BF16 or AMX have to emulate `bfloat16`. On the i7-7500U used here, EfficientNet-B0 training ran at 4.0 images per second with it and 22.9 without it (synthetic images, batch 16). Turn it on for a GPU or a CPU with native support. The smoke configs keep it on, so CI still exercises mixed precision.
+
+EfficientNet production trains with `freeze.except_last_n: 2` (last two feature blocks plus the head), MixUp / CutMix, and `label_smoothing: 0.1`. `except_last_n` counts feature blocks (`features.7` / `features.8` on EfficientNet-B0, `layer3` / `layer4` on ResNet), not raw backbone children. Production runs 2 epochs, sized for about 2.5 hours on that CPU. To size a run for another machine, measure train images per second with `configs/train/efficientnet_b0_tiny_imagenet_timing.yml` (`max_samples: 2000`, one epoch). ResNet-50 stays head-only and runs 2 epochs, about 3 hours. YOLOv8n production trains for 10 epochs. Smoke configs stay at one epoch.
 
 Each classifier epoch prints wall time and train images per second. The run writes `wall_time_s` and `train_images_per_sec` to `metrics.json` and MLflow. YOLO records Ultralytics total wall time in the same places.
 
