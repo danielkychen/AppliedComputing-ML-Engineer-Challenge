@@ -1,28 +1,40 @@
-"""ONNX Runtime INT8 quantization for classifiers."""
+"""ONNX Runtime INT8 quantization for classifiers and YOLO sweep graphs."""
 
 from __future__ import annotations
 
+import random
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from PIL import Image
+from torch.utils.data import DataLoader, Subset
 
 from models.data.datasets import (
     DEFAULT_SELECTION_FRACTION,
     DEFAULT_SELECTION_SEED,
     ClassificationSubset,
+    YoloImageDataset,
     build_dataset,
     classification_labels,
     stratified_sample_indices,
 )
 from models.data.transforms import load_transform_recipe
-from models.optimization.config import ClassifyOptimizeConfig, QuantizationConfig
+from models.optimization.config import (
+    ClassifyOptimizeConfig,
+    DetectOptimizeConfig,
+    QuantizationConfig,
+)
 
 # Independent of export.batch_size when the ONNX batch axis is dynamic.
 DEFAULT_CALIBRATION_BATCH_SIZE = 32
+# Ultralytics INT8 keeps decode / activation ops in float; only weighted ops
+# are quantized, plus the detect-head output convolutions stay excluded.
+_YOLO_WEIGHTED_OPS = frozenset({"Conv", "Gemm", "MatMul"})
+_YOLO_HEAD_INDEX_RE = re.compile(r"/model\.(\d+)/")
 
 
 class OrtCalibrationReader:
@@ -58,6 +70,36 @@ class OrtCalibrationReader:
             array = array[:remaining]
         self._seen += int(array.shape[0])
         return {self.input_name: array}
+
+    def rewind(self) -> None:
+        """Reset the reader so calibration can make another pass."""
+        self._iter = None
+        self._seen = 0
+
+
+def onnx_input_name(onnx_path: Path, *, default: str = "input") -> str:
+    """Return the first graph input name, or ``default`` when unreadable.
+
+    Classifier exports use ``input``. Ultralytics YOLO ONNX uses ``images``.
+    Dummy test graphs that are not valid ONNX fall back to ``default``.
+
+    Args:
+        onnx_path: Exported ONNX graph.
+        default: Name used when the graph cannot be loaded.
+
+    Returns:
+        ONNX input tensor name.
+    """
+    try:
+        import onnx
+
+        model = onnx.load(str(onnx_path), load_external_data=False)
+    except Exception:  # noqa: BLE001 — dummy graphs still need a reader name
+        return default
+    if not model.graph.input:
+        return default
+    name = str(model.graph.input[0].name or "").strip()
+    return name or default
 
 
 def onnx_static_batch_size(onnx_path: Path) -> int | None:
@@ -163,6 +205,145 @@ def build_calibration_loader(
     )
 
 
+def letterbox_yolo_image(image: Image.Image, image_size: int) -> torch.Tensor:
+    """Letterbox a PIL image to a square YOLO tensor in ``[0, 1]``.
+
+    Args:
+        image: RGB detection image.
+        image_size: Square export size.
+
+    Returns:
+        Float32 CHW tensor of shape ``(3, image_size, image_size)``.
+    """
+    rgb = image.convert("RGB")
+    width, height = rgb.size
+    scale = min(image_size / max(width, 1), image_size / max(height, 1))
+    new_w = max(1, int(round(width * scale)))
+    new_h = max(1, int(round(height * scale)))
+    resampling = getattr(Image, "Resampling", Image).BILINEAR
+    resized = rgb.resize((new_w, new_h), resampling)
+    canvas = Image.new("RGB", (image_size, image_size), (114, 114, 114))
+    canvas.paste(resized, ((image_size - new_w) // 2, (image_size - new_h) // 2))
+    array = np.asarray(canvas, dtype=np.float32) / 255.0
+    return torch.from_numpy(array).permute(2, 0, 1).contiguous()
+
+
+class YoloLetterboxTransform:
+    """Callable letterbox transform for YOLO calibration images."""
+
+    def __init__(self, image_size: int):
+        """Store the square export size.
+
+        Args:
+            image_size: Square export size in pixels.
+        """
+        self.image_size = int(image_size)
+
+    def __call__(self, image: Image.Image) -> torch.Tensor:
+        """Letterbox ``image`` to ``image_size``.
+
+        Args:
+            image: RGB detection image.
+
+        Returns:
+            Float32 CHW tensor.
+        """
+        return letterbox_yolo_image(image, self.image_size)
+
+
+def build_yolo_calibration_loader(
+    config: DetectOptimizeConfig,
+    *,
+    onnx_path: Path | None = None,
+) -> DataLoader:
+    """Build a YOLO calibration loader from the train split.
+
+    Samples up to ``calibration.num_samples`` images with ``calibration.seed``.
+    Images are letterboxed and scaled to ``[0, 1]``, matching YOLO ONNX input.
+
+    Args:
+        config: YOLO optimize config with a calibration dataset.
+        onnx_path: Optional FP32 ONNX used to pick the loader batch size.
+
+    Returns:
+        Loader over the sampled calibration images.
+
+    Raises:
+        ValueError: ``calibration.dataset`` is missing.
+    """
+    spec = config.calibration.dataset
+    if spec is None:
+        raise ValueError("calibration.dataset is required for YOLO int8 sweep")
+    root = spec.root or config.calibration.yolo_data_yaml
+    if not root:
+        raise ValueError("YOLO calibration requires a dataset root or data YAML")
+    dataset = YoloImageDataset(
+        root,
+        split=spec.split,
+        transform=YoloLetterboxTransform(config.export.image_size),
+    )
+    sample_n = min(int(config.calibration.num_samples), len(dataset))
+    rng = random.Random(int(config.calibration.seed))
+    indices = list(range(len(dataset)))
+    rng.shuffle(indices)
+    subset = Subset(dataset, sorted(indices[:sample_n]))
+    batch_size = calibration_loader_batch_size(
+        num_samples=len(subset),
+        onnx_path=onnx_path,
+    )
+    return DataLoader(
+        subset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=0,
+        pin_memory=torch.cuda.is_available(),
+    )
+
+
+def _yolo_detect_head_pattern(graph: Any) -> re.Pattern[str]:
+    """Return the Ultralytics pattern for detect-head output convolutions.
+
+    Args:
+        graph: ONNX ``GraphProto`` whose node names may include ``/model.N/``.
+
+    Returns:
+        Pattern matching the last ``/model.N/`` block's bare Conv / dfl nodes.
+    """
+    head = max(
+        (
+            int(match[1])
+            for node in graph.node
+            if (match := _YOLO_HEAD_INDEX_RE.search(node.name))
+        ),
+        default=-1,
+    )
+    return re.compile(rf".*/model\.{head}/((?!.*/conv/).*/Conv(Transpose)?$|dfl/)")
+
+
+def yolo_nodes_to_exclude(onnx_path: Path) -> list[str]:
+    """Return YOLO nodes that Ultralytics INT8 leaves in float.
+
+    Non-weighted ops such as ``Concat`` and ``Sigmoid`` stay excluded so a
+    single INT8 scale is not shared across box pixels and class scores. The
+    detect-head output convolutions are excluded as well.
+
+    Args:
+        onnx_path: FP32 YOLO ONNX graph.
+
+    Returns:
+        Node names to pass as ``quantization.nodes_to_exclude``.
+    """
+    import onnx
+
+    model = onnx.load(str(onnx_path), load_external_data=False)
+    head = _yolo_detect_head_pattern(model.graph)
+    return [
+        node.name
+        for node in model.graph.node
+        if node.op_type not in _YOLO_WEIGHTED_OPS or head.match(node.name)
+    ]
+
+
 def quantize_onnx_static(
     fp32_onnx: Path,
     int8_onnx: Path,
@@ -208,25 +389,30 @@ def quantize_onnx_static(
         "percentile": CalibrationMethod.Percentile,
     }[settings.calibrate_method]
 
-    class Reader(CalibrationDataReader):
-        """Adapter around ``OrtCalibrationReader``."""
-
-        def __init__(self) -> None:
-            self._inner = OrtCalibrationReader(
-                loader=loader,
-                input_name="input",
-                num_samples=num_samples,
-            )
-
-        def get_next(self) -> dict[str, np.ndarray] | None:
-            return self._inner.get_next()
-
     int8_onnx.parent.mkdir(parents=True, exist_ok=True)
     preprocessed = fp32_onnx.with_name(fp32_onnx.stem + "_preprocessed.onnx")
     quant_pre_process(
         input_model_path=str(fp32_onnx),
         output_model_path=str(preprocessed),
     )
+    input_name = onnx_input_name(preprocessed)
+
+    class Reader(CalibrationDataReader):
+        """Adapter around ``OrtCalibrationReader``."""
+
+        def __init__(self) -> None:
+            self._inner = OrtCalibrationReader(
+                loader=loader,
+                input_name=input_name,
+                num_samples=num_samples,
+            )
+
+        def get_next(self) -> dict[str, np.ndarray] | None:
+            return self._inner.get_next()
+
+        def rewind(self) -> None:
+            self._inner.rewind()
+
     try:
         quantize_static(
             model_input=str(preprocessed),

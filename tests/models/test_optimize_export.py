@@ -412,6 +412,8 @@ def test_ort_calibration_reader_stop_iteration():
     reader = OrtCalibrationReader(loader, "input", num_samples=5)
     assert reader.get_next() is not None
     assert reader.get_next() is None
+    reader.rewind()
+    assert reader.get_next() is not None
 
 
 def test_build_calibration_loader_and_quantize(
