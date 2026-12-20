@@ -713,11 +713,9 @@ def test_later_smoke_validate_does_not_replace_full_accuracy(mlflow_env: Path):
     assert by_artifact["model_int8.onnx"].delta_vs_pytorch == pytest.approx(-0.02)
 
 
-def test_later_capped_validate_without_logged_max_batches_keeps_full_accuracy(
-    mlflow_env: Path, tmp_path: Path
-):
-    capped_cfg = tmp_path / "efficientnet_capped.yml"
-    capped_cfg.write_text("eval:\n  max_batches: 4\n")
+def test_later_capped_validate_keeps_full_accuracy(mlflow_env: Path, tmp_path: Path):
+    shared_cfg = tmp_path / "efficientnet_shared.yml"
+    shared_cfg.write_text("eval:\n  batch_size: 64\n")
     _log_optimize(
         experiment_name="capped_join",
         export_dir=None,
@@ -730,8 +728,9 @@ def test_later_capped_validate_without_logged_max_batches_keeps_full_accuracy(
     )
     _log_validate(
         model_uri="models:/capped/1",
-        config_path="configs/validate/efficientnet_b0_tiny_imagenet.yml",
+        config_path=str(shared_cfg),
         artifacts="pytorch,onnx,onnx_int8",
+        max_batches="",
         metrics={
             "top1": 0.80,
             "onnx_top1_drop": 0.00,
@@ -741,14 +740,16 @@ def test_later_capped_validate_without_logged_max_batches_keeps_full_accuracy(
     _log_validate(
         model_uri="models:/capped/1",
         experiment_name="capped_join_validate",
-        config_path=str(capped_cfg),
+        config_path=str(shared_cfg),
         artifacts="pytorch,onnx,onnx_int8",
+        max_batches="4",
         metrics={
             "top1": 0.10,
             "onnx_top1_drop": 0.00,
             "onnx_int8_top1_drop": 0.05,
         },
     )
+    shared_cfg.write_text("eval:\n  max_batches: 4\n")
     rows = collect_rows()
     by_artifact = {row.artifact: row for row in rows}
     assert by_artifact["pytorch"].top1 == pytest.approx(0.80)

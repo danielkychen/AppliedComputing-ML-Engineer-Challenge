@@ -403,6 +403,9 @@ def _run_validate_body(
                 "promote_production_ready": config.promote_production_ready,
                 "image_size": config.eval.image_size,
                 "batch_size": config.eval.batch_size,
+                "max_batches": (
+                    "" if config.eval.max_batches is None else config.eval.max_batches
+                ),
             },
             metrics=mlflow_metrics,
             artifacts=[
