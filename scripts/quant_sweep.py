@@ -375,7 +375,7 @@ def _measure_row(
             p50_ms=None,
             accuracy=None,
             delta_vs_fp32=None,
-            error=markdown_table_cell(str(exc)),
+            error=str(exc),
         )
 
 
@@ -383,7 +383,8 @@ def markdown_table_cell(value: str) -> str:
     """Return ``value`` as one markdown table cell.
 
     Exception text may contain newlines or ``|``. Collapse whitespace so a
-    failed variant stays on a single row, then escape pipes.
+    failed variant stays on a single row, then escape pipes. Apply this once
+    when writing the report so stored errors stay unescaped.
     """
     return " ".join(value.split()).replace("|", "\\|")
 
@@ -521,7 +522,7 @@ def run_quant_sweep(
                     p50_ms=None,
                     accuracy=None,
                     delta_vs_fp32=None,
-                    error=markdown_table_cell(str(exc)),
+                    error=str(exc),
                 )
             )
             continue

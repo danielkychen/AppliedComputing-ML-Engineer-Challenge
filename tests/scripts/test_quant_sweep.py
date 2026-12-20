@@ -292,8 +292,56 @@ def test_write_sweep_markdown_keeps_multiline_errors_on_one_row(tmp_path: Path):
     assert len(rows) == 3
     assert rows[1].startswith("| qdq_qint8_pc0_minmax |")
     assert "ORT failed line2 \\| extra line3" in rows[1]
+    assert "\\\\|" not in rows[1]
     assert rows[2].startswith("| qdq_qint8_pc0_entropy |")
     assert "\nline2" not in text
+
+
+def test_failed_sweep_error_is_escaped_once_when_written(tmp_path: Path):
+    raw = "ORT failed: expected |a| got |b|"
+    row = SweepRow(
+        "qdq_qint8_pc0_minmax",
+        "qdq",
+        "qint8",
+        "false",
+        "minmax",
+        None,
+        None,
+        None,
+        error=raw,
+    )
+    assert row.error == raw
+    config = ClassifyOptimizeConfig(
+        experiment=OptimizeExperimentConfig(
+            name="sweep",
+            output_dir=str(tmp_path / "artifacts"),
+        ),
+        model=OptimizeModelConfig(
+            architecture="efficientnet",
+            variant="efficientnet_b0",
+            weights_path=str(tmp_path / "best.pt"),
+            num_classes=3,
+        ),
+        export=ExportConfig(formats=["onnx"], image_size=32, batch_size=1, opset=18),
+        calibration=ClassifyCalibrationConfig(num_samples=16, seed=42, num_workers=0),
+    )
+    output = tmp_path / "quant_sweep_pipe.md"
+    write_sweep_markdown(
+        output,
+        config_path=Path("configs/optimize/efficientnet_b0_tiny_imagenet.yml"),
+        config=config,
+        rows=[row],
+        eval_limit=8,
+        environment={},
+    )
+    text = output.read_text(encoding="utf-8")
+    failed = next(
+        line
+        for line in text.splitlines()
+        if line.startswith("| qdq_qint8_pc0_minmax |")
+    )
+    assert failed.endswith("| ORT failed: expected \\|a\\| got \\|b\\| |")
+    assert "\\\\|" not in failed
 
 
 def test_sibling_validate_config_uses_optimize_stem():
