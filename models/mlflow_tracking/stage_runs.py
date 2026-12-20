@@ -199,8 +199,37 @@ _MLFLOW_PARAM_VALUE_MAX = 500
 _LATENCY_STAT_KEYS = ("p50", "p90", "p99", "mean", "std", "throughput_ips")
 
 
+def _flatten_metric_entry(
+    flat: dict[str, float],
+    stem: str,
+    entry: Mapping[str, Any],
+    *,
+    copy_bare_onnx: bool,
+) -> None:
+    """Copy one metrics mapping into ``flat`` under ``stem``."""
+    for key in ("size_mb", "latency_ms_cpu", "latency_ms_gpu", "batch_size"):
+        value = entry.get(key)
+        if isinstance(value, (int, float)):
+            flat[f"{stem}__{key}"] = float(value)
+            if copy_bare_onnx and key not in flat and "model_onnx" == stem:
+                flat[key] = float(value)
+    for device in ("cpu", "gpu"):
+        stats = entry.get(f"latency_{device}")
+        if not isinstance(stats, Mapping):
+            continue
+        for key in _LATENCY_STAT_KEYS:
+            value = stats.get(key)
+            if isinstance(value, (int, float)):
+                flat[f"{stem}__{device}_{key}"] = float(value)
+
+
 def flatten_export_file_metrics(export_metrics: Mapping[str, Any]) -> dict[str, float]:
-    """Turn export_metrics.json-style payload into scalar MLflow metrics."""
+    """Turn export_metrics.json-style payload into scalar MLflow metrics.
+
+    Unprefixed ``<stem>__*`` keys keep the primary (first) batch so validate
+    and regression still read batch-1 FP32 ONNX. When a file entry carries a
+    ``batches`` map, each size is also logged as ``<stem>__b<N>__*``.
+    """
     flat: dict[str, float] = {}
     files = export_metrics.get("files") if isinstance(export_metrics, Mapping) else None
     if not isinstance(files, dict):
@@ -209,20 +238,23 @@ def flatten_export_file_metrics(export_metrics: Mapping[str, Any]) -> dict[str, 
         if not isinstance(entry, Mapping):
             continue
         stem = str(file_name).replace(".", "_")
-        for key in ("size_mb", "latency_ms_cpu", "latency_ms_gpu"):
-            value = entry.get(key)
-            if isinstance(value, (int, float)):
-                flat[f"{stem}__{key}"] = float(value)
-                if key not in flat and "model_onnx" == stem:
-                    flat[key] = float(value)
-        for device in ("cpu", "gpu"):
-            stats = entry.get(f"latency_{device}")
-            if not isinstance(stats, Mapping):
+        _flatten_metric_entry(flat, stem, entry, copy_bare_onnx=True)
+        batches = entry.get("batches")
+        if not isinstance(batches, Mapping):
+            continue
+        for batch_key, batch_entry in batches.items():
+            if not isinstance(batch_entry, Mapping):
                 continue
-            for key in _LATENCY_STAT_KEYS:
-                value = stats.get(key)
-                if isinstance(value, (int, float)):
-                    flat[f"{stem}__{device}_{key}"] = float(value)
+            try:
+                batch_size = int(batch_key)
+            except (TypeError, ValueError):
+                continue
+            _flatten_metric_entry(
+                flat,
+                f"{stem}__b{batch_size}",
+                batch_entry,
+                copy_bare_onnx=False,
+            )
     return flat
 
 
@@ -241,14 +273,30 @@ def flatten_export_file_latency_errors(
     for file_name, entry in files.items():
         if not isinstance(entry, Mapping):
             continue
-        raw = entry.get("latency_error")
-        if raw is None or raw == "":
-            continue
-        text = str(raw)
-        if len(text) > _MLFLOW_PARAM_VALUE_MAX:
-            text = f"{text[: _MLFLOW_PARAM_VALUE_MAX - 3]}..."
         stem = str(file_name).replace(".", "_")
-        flat[f"{stem}__latency_error"] = text
+        raw = entry.get("latency_error")
+        if raw not in (None, ""):
+            text = str(raw)
+            if len(text) > _MLFLOW_PARAM_VALUE_MAX:
+                text = f"{text[: _MLFLOW_PARAM_VALUE_MAX - 3]}..."
+            flat[f"{stem}__latency_error"] = text
+        batches = entry.get("batches")
+        if not isinstance(batches, Mapping):
+            continue
+        for batch_key, batch_entry in batches.items():
+            if not isinstance(batch_entry, Mapping):
+                continue
+            batch_raw = batch_entry.get("latency_error")
+            if batch_raw in (None, ""):
+                continue
+            try:
+                batch_size = int(batch_key)
+            except (TypeError, ValueError):
+                continue
+            text = str(batch_raw)
+            if len(text) > _MLFLOW_PARAM_VALUE_MAX:
+                text = f"{text[: _MLFLOW_PARAM_VALUE_MAX - 3]}..."
+            flat[f"{stem}__b{batch_size}__latency_error"] = text
     return flat
 
 

@@ -10,11 +10,14 @@ import pytest
 from models.optimization.benchmark import (
     _time_ort_session,
     benchmark_engine,
+    benchmark_pytorch,
     collect_benchmark_environment,
     engine_file_metrics,
     format_benchmark_report,
     latency_stats,
     onnx_file_metrics,
+    pytorch_file_metrics,
+    sweep_onnx_file_metrics,
 )
 from models.optimization.formats import (
     artifact_size_mb,
@@ -74,9 +77,7 @@ def test_onnx_artifact_files_and_size_include_external_data(tmp_path: Path):
     expected = file_size_mb(graph) + file_size_mb(sidecar)
     assert artifact_size_mb(graph) == pytest.approx(expected)
     assert artifact_size_mb(graph) > file_size_mb(graph)
-    metrics = onnx_file_metrics(
-        graph, image_size=32, batch_size=1, benchmark=False
-    )
+    metrics = onnx_file_metrics(graph, image_size=32, batch_size=1, benchmark=False)
     assert metrics["size_mb"] == pytest.approx(expected)
 
 
@@ -418,6 +419,105 @@ def test_benchmark_engine_falls_back_to_ultralytics(tmp_path: Path):
         latency = benchmark_engine(engine, image_size=640, runs=3)
     assert latency == 2.25
     mocked.assert_called_once()
+
+
+def test_benchmark_pytorch_times_tiny_module_under_inference_mode():
+    import torch
+    from torch import nn
+
+    seen: list[bool] = []
+
+    class Tiny(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv2d(3, 4, kernel_size=1)
+
+        def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+            seen.append(torch.is_inference_mode_enabled())
+            return self.conv(inputs)
+
+    stats = benchmark_pytorch(
+        Tiny(),
+        image_size=8,
+        batch_size=2,
+        warmup=1,
+        runs=3,
+        intra_op_threads=1,
+    )
+    assert seen
+    assert all(seen)
+    assert set(stats) == {"p50", "p90", "p99", "mean", "std", "throughput_ips"}
+    assert stats["p50"] > 0
+    assert stats["throughput_ips"] == pytest.approx(2 * 1000.0 / stats["p50"])
+
+
+def test_pytorch_file_metrics_records_checkpoint_size(tmp_path: Path):
+    import torch
+    from torch import nn
+
+    class Tiny(nn.Module):
+        def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+            return inputs.mean(dim=(2, 3))
+
+    weights = tmp_path / "best.pt"
+    weights.write_bytes(b"checkpoint-bytes")
+    metrics = pytorch_file_metrics(
+        Tiny(),
+        weights_path=weights,
+        image_size=8,
+        batch_size=1,
+        warmup=0,
+        runs=2,
+        intra_op_threads=1,
+    )
+    assert metrics["size_mb"] > 0
+    assert metrics["batch_size"] == 1
+    assert metrics["latency_ms_cpu"] == metrics["latency_cpu"]["p50"]
+
+
+def _write_tiny_dynamic_onnx(path: Path) -> Path:
+    import torch
+    from torch import nn
+
+    class Tiny(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv2d(3, 4, kernel_size=1)
+
+        def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+            return self.conv(inputs)
+
+    dummy = torch.randn(1, 3, 8, 8)
+    batch_dim = torch.export.Dim("batch", min=1)
+    torch.onnx.export(
+        Tiny().eval(),
+        (dummy,),
+        str(path),
+        input_names=["input"],
+        output_names=["logits"],
+        opset_version=18,
+        dynamo=True,
+        dynamic_shapes=({0: batch_dim},),
+    )
+    return path
+
+
+def test_onnx_batch_sweep_records_one_entry_per_size(tmp_path: Path):
+    onnx_path = _write_tiny_dynamic_onnx(tmp_path / "model.onnx")
+    metrics = sweep_onnx_file_metrics(
+        onnx_path,
+        image_size=8,
+        batch_sizes=[1, 8],
+        warmup=0,
+        runs=2,
+        intra_op_threads=1,
+    )
+    assert metrics["batch_size"] == 1
+    assert metrics["latency_ms_cpu"] == metrics["latency_cpu"]["p50"]
+    assert set(metrics["batches"]) == {"1", "8"}
+    assert metrics["batches"]["1"]["latency_cpu"]["p50"] == metrics["latency_ms_cpu"]
+    assert metrics["batches"]["8"]["batch_size"] == 8
+    assert metrics["batches"]["8"]["latency_cpu"]["throughput_ips"] > 0
 
 
 def test_engine_file_metrics_passes_image_size_for_fallback(tmp_path: Path):

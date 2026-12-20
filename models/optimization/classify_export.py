@@ -8,7 +8,12 @@ import torch
 
 from models.architectures.efficientnet import EfficientNetModel
 from models.architectures.resnet import ResNetModel
-from models.optimization.benchmark import engine_file_metrics, onnx_file_metrics
+from models.optimization.benchmark import (
+    engine_file_metrics,
+    onnx_file_metrics,
+    sweep_onnx_file_metrics,
+    sweep_pytorch_file_metrics,
+)
 from models.optimization.config import ClassifyOptimizeConfig
 from models.optimization.formats import (
     ENGINE_FORMATS,
@@ -103,6 +108,19 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
     artifacts: dict[str, str | None] = {}
     skipped: dict[str, str] = {}
     metrics: dict = {"files": {}}
+    batch_sizes = list(config.benchmark.batch_sizes)
+    metrics["files"]["pytorch"] = sweep_pytorch_file_metrics(
+        model,
+        weights_path=config.model.weights_path,
+        image_size=config.export.image_size,
+        batch_sizes=batch_sizes,
+        warmup=config.benchmark.warmup,
+        runs=config.benchmark.runs,
+        intra_op_threads=config.benchmark.intra_op_threads,
+    )
+    backbone = model.backbone if hasattr(model, "backbone") else model
+    backbone.to(device)
+    model.eval()
 
     onnx_path = export_dir / "model.onnx"
     int8_path = export_dir / "model_int8.onnx"
@@ -130,13 +148,14 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
             device=device,
         )
         artifacts[ONNX_FP32] = str(onnx_path)
-        metrics["files"]["model.onnx"] = onnx_file_metrics(
+        metrics["files"]["model.onnx"] = sweep_onnx_file_metrics(
             onnx_path,
             image_size=config.export.image_size,
-            batch_size=config.export.batch_size,
+            batch_sizes=batch_sizes,
             warmup=config.benchmark.warmup,
             runs=config.benchmark.runs,
             intra_op_threads=config.benchmark.intra_op_threads,
+            measure=onnx_file_metrics,
         )
 
     if need_ort_int8:
@@ -150,25 +169,27 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
         )
         if ONNX_INT8 in formats:
             artifacts[ONNX_INT8] = str(int8_path)
-            metrics["files"]["model_int8.onnx"] = onnx_file_metrics(
+            metrics["files"]["model_int8.onnx"] = sweep_onnx_file_metrics(
                 int8_path,
                 image_size=config.export.image_size,
-                batch_size=config.export.batch_size,
+                batch_sizes=batch_sizes,
                 warmup=config.benchmark.warmup,
                 runs=config.benchmark.runs,
                 intra_op_threads=config.benchmark.intra_op_threads,
+                measure=onnx_file_metrics,
             )
 
     if ONNX_INT8_DYNAMIC in formats:
         quantize_onnx_dynamic(onnx_path, int8_dynamic_path)
         artifacts[ONNX_INT8_DYNAMIC] = str(int8_dynamic_path)
-        metrics["files"]["model_int8_dynamic.onnx"] = onnx_file_metrics(
+        metrics["files"]["model_int8_dynamic.onnx"] = sweep_onnx_file_metrics(
             int8_dynamic_path,
             image_size=config.export.image_size,
-            batch_size=config.export.batch_size,
+            batch_sizes=batch_sizes,
             warmup=config.benchmark.warmup,
             runs=config.benchmark.runs,
             intra_op_threads=config.benchmark.intra_op_threads,
+            measure=onnx_file_metrics,
         )
 
     def build_fp16() -> Path:
