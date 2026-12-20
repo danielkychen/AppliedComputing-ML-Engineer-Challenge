@@ -1,0 +1,542 @@
+"""Sweep ORT static INT8 settings for one optimize config.
+
+For each ``format × activation_type × per_channel × calibrate_method`` variant
+the script records CPU p50 latency and accuracy on up to 1,000 eval images,
+then writes ``benchmarks/quant_sweep_<model>.md``.
+
+Example::
+
+    uv run python scripts/quant_sweep.py \\
+        --config configs/optimize/efficientnet_b0_tiny_imagenet.yml
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass, replace
+from itertools import product
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader, Subset
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from models.job_lineage import inspect_job_git  # noqa: E402
+from models.mlflow_tracking.resolve import resolve_optimize_checkpoint  # noqa: E402
+from models.optimization.benchmark import (  # noqa: E402
+    benchmark_onnx_cpu,
+    collect_benchmark_environment,
+)
+from models.optimization.classify_export import load_classifier  # noqa: E402
+from models.optimization.config import (  # noqa: E402
+    ClassifyOptimizeConfig,
+    DetectOptimizeConfig,
+    OptimizeConfig,
+    QuantizationConfig,
+    load_optimize_config,
+)
+from models.optimization.onnx_export import export_classifier_onnx  # noqa: E402
+from models.optimization.ort_quantize import (  # noqa: E402
+    build_calibration_loader,
+    build_yolo_calibration_loader,
+    quantize_onnx_static,
+)
+from models.optimization.yolo_export import export_yolo  # noqa: E402
+from models.validation.classify_eval import (  # noqa: E402
+    build_eval_loader,
+    collect_onnx_logits,
+)
+from models.validation.config import (  # noqa: E402
+    ClassifyValidateConfig,
+    DetectValidateConfig,
+    load_validate_config,
+)
+from models.validation.detect_eval import evaluate_onnx_detector  # noqa: E402
+from models.validation.metrics import (  # noqa: E402
+    MAP50_95,
+    TOP1,
+    compute_classification_metrics,
+)
+
+DEFAULT_EVAL_LIMIT = 1000
+SWEEP_FORMATS = ("qdq", "qoperator")
+SWEEP_ACTIVATION_TYPES = ("quint8", "qint8")
+SWEEP_PER_CHANNEL = (False, True)
+SWEEP_CALIBRATE_METHODS = ("minmax", "entropy", "percentile")
+
+
+@dataclass(frozen=True)
+class SweepRow:
+    """One measured FP32 baseline or INT8 grid variant."""
+
+    name: str
+    format: str
+    activation_type: str
+    per_channel: str
+    calibrate_method: str
+    p50_ms: float | None
+    accuracy: float | None
+    delta_vs_fp32: float | None
+    error: str = ""
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for the quantization sweep."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Sweep ORT static INT8 settings for one optimize config and write "
+            "a markdown table of p50 latency and eval accuracy."
+        )
+    )
+    parser.add_argument(
+        "--config",
+        required=True,
+        help="Path to an optimize config YAML under configs/optimize/.",
+    )
+    parser.add_argument(
+        "--model-uri",
+        default=None,
+        help=(
+            "MLflow model URI (models:/<name>/<version|alias>). "
+            "Overrides model.weights_path / model.mlflow_* in the YAML."
+        ),
+    )
+    parser.add_argument(
+        "--eval-limit",
+        type=int,
+        default=DEFAULT_EVAL_LIMIT,
+        help="Maximum eval images used for accuracy. Default: 1000.",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help=("Markdown report path. Default: benchmarks/quant_sweep_<config-stem>.md"),
+    )
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Allow a dirty git tree.",
+    )
+    return parser.parse_args(argv)
+
+
+def default_output_path(config_path: Path) -> Path:
+    """Return ``benchmarks/quant_sweep_<stem>.md`` for ``config_path``."""
+    return _REPO_ROOT / "benchmarks" / f"quant_sweep_{config_path.stem}.md"
+
+
+def sibling_validate_config_path(config_path: Path) -> Path:
+    """Return the validate YAML that shares ``config_path``'s stem."""
+    return _REPO_ROOT / "configs" / "validate" / f"{config_path.stem}.yml"
+
+
+def iter_sweep_variants(base: QuantizationConfig) -> list[QuantizationConfig]:
+    """Return the B4 grid, keeping weight type and exclude lists from ``base``."""
+    variants: list[QuantizationConfig] = []
+    for fmt, activation, per_channel, method in product(
+        SWEEP_FORMATS,
+        SWEEP_ACTIVATION_TYPES,
+        SWEEP_PER_CHANNEL,
+        SWEEP_CALIBRATE_METHODS,
+    ):
+        variants.append(
+            replace(
+                base,
+                format=fmt,
+                activation_type=activation,
+                per_channel=per_channel,
+                calibrate_method=method,
+            )
+        )
+    return variants
+
+
+def variant_name(settings: QuantizationConfig) -> str:
+    """Return a stable filename stem for one grid variant."""
+    per_channel = "pc1" if settings.per_channel else "pc0"
+    return (
+        f"{settings.format}_{settings.activation_type}_"
+        f"{per_channel}_{settings.calibrate_method}"
+    )
+
+
+def cap_eval_loader(loader: DataLoader, eval_limit: int) -> DataLoader:
+    """Return a loader over at most ``eval_limit`` samples."""
+    dataset = loader.dataset
+    limit = min(int(eval_limit), len(dataset))
+    if limit <= 0:
+        raise ValueError("eval_limit must be > 0")
+    if limit == len(dataset):
+        return loader
+    return DataLoader(
+        Subset(dataset, list(range(limit))),
+        batch_size=loader.batch_size or 1,
+        shuffle=False,
+        num_workers=0,
+    )
+
+
+def _resolve_weights(
+    config: OptimizeConfig,
+    *,
+    download_dir: Path,
+) -> OptimizeConfig:
+    weights_path = config.model.weights_path
+    if weights_path and Path(weights_path).is_file():
+        return config
+    resolved = resolve_optimize_checkpoint(
+        weights_path=config.model.weights_path,
+        download_dir=download_dir,
+        model_id=config.model.model_id,
+        mlflow_model_uri=config.model.mlflow_model_uri,
+        mlflow_model_name=config.model.mlflow_model_name,
+        mlflow_model_version=config.model.mlflow_model_version,
+        mlflow_model_alias=config.model.mlflow_model_alias,
+    )
+    return replace(
+        config,
+        model=replace(config.model, weights_path=resolved.weights_path),
+    )
+
+
+def export_fp32_onnx(config: OptimizeConfig, work_dir: Path) -> Path:
+    """Export the FP32 ONNX graph used as the sweep source."""
+    if isinstance(config, ClassifyOptimizeConfig):
+        device = torch.device("cpu")
+        model = load_classifier(config, device)
+        onnx_path = work_dir / "model.onnx"
+        export_classifier_onnx(
+            model,
+            onnx_path,
+            image_size=config.export.image_size,
+            batch_size=config.export.batch_size,
+            opset=config.export.opset,
+            device=device,
+        )
+        return onnx_path
+
+    yolo_cfg = replace(
+        config,
+        experiment=replace(config.experiment, output_dir=str(work_dir)),
+        export=replace(config.export, formats=["onnx"]),
+    )
+    result = export_yolo(yolo_cfg)
+    fp32 = result.artifacts.get("onnx_fp32")
+    if not fp32:
+        raise RuntimeError("YOLO FP32 ONNX export did not produce model.onnx")
+    return Path(fp32)
+
+
+def _build_calib_loader(
+    config: OptimizeConfig,
+    *,
+    onnx_path: Path,
+    calib_loader: DataLoader | None,
+) -> DataLoader:
+    if calib_loader is not None:
+        return calib_loader
+    if isinstance(config, ClassifyOptimizeConfig):
+        return build_calibration_loader(config, onnx_path=onnx_path)
+    return build_yolo_calibration_loader(config, onnx_path=onnx_path)
+
+
+def _load_eval_assets(
+    config: OptimizeConfig,
+    *,
+    config_path: Path,
+    eval_limit: int,
+    eval_loader: DataLoader | None,
+    validate_config_path: Path | None,
+) -> tuple[DataLoader | None, ClassifyValidateConfig | DetectValidateConfig | None]:
+    if eval_loader is not None:
+        return cap_eval_loader(eval_loader, eval_limit), None
+
+    validate_path = validate_config_path or sibling_validate_config_path(config_path)
+    if not validate_path.is_file():
+        raise FileNotFoundError(
+            f"Sweep eval requires sibling validate config: {validate_path}"
+        )
+    validate_cfg = load_validate_config(validate_path)
+    if isinstance(config, ClassifyOptimizeConfig):
+        if not isinstance(validate_cfg, ClassifyValidateConfig):
+            raise ValueError(f"{validate_path} is not a classifier validate config")
+        loader = cap_eval_loader(build_eval_loader(validate_cfg.eval), eval_limit)
+        return loader, validate_cfg
+
+    if not isinstance(validate_cfg, DetectValidateConfig):
+        raise ValueError(f"{validate_path} is not a detection validate config")
+    batch_size = max(1, int(validate_cfg.eval.batch_size))
+    max_batches = max(1, (int(eval_limit) + batch_size - 1) // batch_size)
+    capped = replace(
+        validate_cfg,
+        eval=replace(validate_cfg.eval, max_batches=max_batches),
+    )
+    return None, capped
+
+
+def score_onnx_accuracy(
+    config: OptimizeConfig,
+    onnx_path: Path,
+    *,
+    eval_loader: DataLoader | None,
+    validate_cfg: ClassifyValidateConfig | DetectValidateConfig | None,
+) -> float:
+    """Score one ONNX graph on the locked eval subset."""
+    if isinstance(config, ClassifyOptimizeConfig):
+        if eval_loader is None:
+            raise ValueError("classifier sweep requires an eval loader")
+        y_true, logits = collect_onnx_logits(onnx_path, eval_loader)
+        metrics = compute_classification_metrics(y_true, logits)
+        return float(metrics[TOP1])
+    if not isinstance(validate_cfg, DetectValidateConfig):
+        raise ValueError("YOLO sweep requires a detection validate config")
+    metrics = evaluate_onnx_detector(validate_cfg, onnx_path)
+    return float(metrics[MAP50_95])
+
+
+def _benchmark_p50(config: OptimizeConfig, onnx_path: Path) -> float:
+    stats = benchmark_onnx_cpu(
+        onnx_path,
+        image_size=config.export.image_size,
+        batch_size=config.export.batch_size,
+        warmup=config.benchmark.warmup,
+        runs=config.benchmark.runs,
+        intra_op_threads=config.benchmark.intra_op_threads,
+    )
+    return float(stats["p50"])
+
+
+def _measure_row(
+    config: OptimizeConfig,
+    onnx_path: Path,
+    *,
+    name: str,
+    settings: QuantizationConfig | None,
+    fp32_accuracy: float | None,
+    eval_loader: DataLoader | None,
+    validate_cfg: ClassifyValidateConfig | DetectValidateConfig | None,
+) -> SweepRow:
+    try:
+        p50_ms = _benchmark_p50(config, onnx_path)
+        accuracy = score_onnx_accuracy(
+            config,
+            onnx_path,
+            eval_loader=eval_loader,
+            validate_cfg=validate_cfg,
+        )
+        delta = (
+            None if fp32_accuracy is None else float(fp32_accuracy) - float(accuracy)
+        )
+        return SweepRow(
+            name=name,
+            format="" if settings is None else settings.format,
+            activation_type="" if settings is None else settings.activation_type,
+            per_channel="" if settings is None else str(settings.per_channel).lower(),
+            calibrate_method="" if settings is None else settings.calibrate_method,
+            p50_ms=p50_ms,
+            accuracy=accuracy,
+            delta_vs_fp32=0.0 if settings is None else delta,
+        )
+    except Exception as exc:  # noqa: BLE001 — keep the rest of the grid
+        return SweepRow(
+            name=name,
+            format="" if settings is None else settings.format,
+            activation_type="" if settings is None else settings.activation_type,
+            per_channel="" if settings is None else str(settings.per_channel).lower(),
+            calibrate_method="" if settings is None else settings.calibrate_method,
+            p50_ms=None,
+            accuracy=None,
+            delta_vs_fp32=None,
+            error=str(exc),
+        )
+
+
+def accuracy_metric_name(config: OptimizeConfig) -> str:
+    """Return the accuracy column name for ``config``."""
+    if isinstance(config, DetectOptimizeConfig):
+        return MAP50_95
+    return TOP1
+
+
+def write_sweep_markdown(
+    path: Path,
+    *,
+    config_path: Path,
+    config: OptimizeConfig,
+    rows: list[SweepRow],
+    eval_limit: int,
+    environment: dict,
+) -> Path:
+    """Write the sweep table and CPU environment header."""
+    metric = accuracy_metric_name(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"# Quantization sweep: {config_path.stem}",
+        "",
+        f"- config: `{config_path}`",
+        f"- architecture: `{config.model.architecture}` `{config.model.variant}`",
+        f"- eval images: {int(eval_limit)}",
+        f"- accuracy metric: `{metric}`",
+        f"- calibration samples: {int(config.calibration.num_samples)}",
+        f"- CPU: {environment.get('cpu_model') or 'unknown'}",
+        (
+            f"- AVX2: {bool(environment.get('avx2'))}; "
+            f"AVX-512: {bool(environment.get('avx512'))}; "
+            f"VNNI: {bool(environment.get('vnni'))}"
+        ),
+        f"- ORT: {environment.get('ort_version') or 'unknown'}",
+        "",
+        (
+            f"| variant | format | activation_type | per_channel | "
+            f"calibrate_method | p50_ms | {metric} | delta_vs_fp32 | error |"
+        ),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for row in rows:
+        p50 = "" if row.p50_ms is None else f"{row.p50_ms:.3f}"
+        accuracy = "" if row.accuracy is None else f"{row.accuracy:.4f}"
+        delta = "" if row.delta_vs_fp32 is None else f"{row.delta_vs_fp32:.4f}"
+        error = row.error.replace("|", "\\|")
+        lines.append(
+            f"| {row.name} | {row.format} | {row.activation_type} | "
+            f"{row.per_channel} | {row.calibrate_method} | {p50} | "
+            f"{accuracy} | {delta} | {error} |"
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def run_quant_sweep(
+    config: OptimizeConfig,
+    *,
+    config_path: Path,
+    output: Path,
+    eval_limit: int = DEFAULT_EVAL_LIMIT,
+    calib_loader: DataLoader | None = None,
+    eval_loader: DataLoader | None = None,
+    validate_config_path: Path | None = None,
+) -> Path:
+    """Run the INT8 grid for ``config`` and write the markdown report.
+
+    Args:
+        config: Loaded classify or detect optimize config.
+        config_path: Path used for report naming and sibling validate lookup.
+        output: Markdown report path.
+        eval_limit: Maximum eval images for accuracy.
+        calib_loader: Optional calibration loader (tests).
+        eval_loader: Optional classifier eval loader (tests).
+        validate_config_path: Optional validate YAML override.
+
+    Returns:
+        ``output`` after the report is written.
+    """
+    if eval_limit <= 0:
+        raise ValueError("eval_limit must be > 0")
+
+    work_dir = Path(config.experiment.output_dir) / "quant_sweep"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    config = _resolve_weights(config, download_dir=work_dir / "mlflow_ckpt")
+    fp32_onnx = export_fp32_onnx(config, work_dir)
+    loader = _build_calib_loader(config, onnx_path=fp32_onnx, calib_loader=calib_loader)
+    scored_loader, validate_cfg = _load_eval_assets(
+        config,
+        config_path=config_path,
+        eval_limit=eval_limit,
+        eval_loader=eval_loader,
+        validate_config_path=validate_config_path,
+    )
+
+    rows = [
+        _measure_row(
+            config,
+            fp32_onnx,
+            name="fp32",
+            settings=None,
+            fp32_accuracy=None,
+            eval_loader=scored_loader,
+            validate_cfg=validate_cfg,
+        )
+    ]
+    fp32_accuracy = rows[0].accuracy
+    num_samples = int(config.calibration.num_samples)
+    if calib_loader is not None:
+        num_samples = min(num_samples, max(1, len(calib_loader.dataset)))
+
+    for settings in iter_sweep_variants(config.quantization):
+        name = variant_name(settings)
+        int8_path = work_dir / f"{name}.onnx"
+        try:
+            quantize_onnx_static(
+                fp32_onnx,
+                int8_path,
+                loader,
+                num_samples=num_samples,
+                quantization=settings,
+            )
+        except Exception as exc:  # noqa: BLE001 — keep the rest of the grid
+            rows.append(
+                SweepRow(
+                    name=name,
+                    format=settings.format,
+                    activation_type=settings.activation_type,
+                    per_channel=str(settings.per_channel).lower(),
+                    calibrate_method=settings.calibrate_method,
+                    p50_ms=None,
+                    accuracy=None,
+                    delta_vs_fp32=None,
+                    error=str(exc),
+                )
+            )
+            continue
+        rows.append(
+            _measure_row(
+                config,
+                int8_path,
+                name=name,
+                settings=settings,
+                fp32_accuracy=fp32_accuracy,
+                eval_loader=scored_loader,
+                validate_cfg=validate_cfg,
+            )
+        )
+
+    environment = collect_benchmark_environment()
+    return write_sweep_markdown(
+        output,
+        config_path=config_path,
+        config=config,
+        rows=rows,
+        eval_limit=eval_limit,
+        environment=environment,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Load an optimize config, run the sweep, and write the report."""
+    args = parse_args(argv)
+    inspected = inspect_job_git(allow_dirty=args.allow_dirty)
+    if inspected is None:
+        print(
+            "Refusing to run on a dirty git tree. Commit changes or pass --allow-dirty."
+        )
+        return 1
+
+    config_path = Path(args.config)
+    config = load_optimize_config(config_path, model_uri=args.model_uri)
+    output = Path(args.output) if args.output else default_output_path(config_path)
+    written = run_quant_sweep(
+        config,
+        config_path=config_path,
+        output=output,
+        eval_limit=int(args.eval_limit),
+    )
+    print(f"Wrote {written}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

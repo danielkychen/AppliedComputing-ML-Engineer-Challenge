@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo
+.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -56,6 +56,10 @@ reproduce: ## Reproduce a training_run (RUN_ID=<uuid>; ALLOW_MISMATCH=1 / ALLOW_
 optimize: ## Export/quantize from a YAML config (CONFIG=configs/optimize/....yml; ALLOW_DIRTY=1 to permit a dirty tree)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make optimize CONFIG=configs/optimize/efficientnet_b0_tiny_imagenet.yml"; exit 1; fi
 	uv run python -m models.optimize --config $(CONFIG) $(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,)
+
+quant-sweep: ## INT8 grid sweep (CONFIG=configs/optimize/....yml; ALLOW_DIRTY=1)
+	@if [ -z "$(CONFIG)" ]; then echo "Usage: make quant-sweep CONFIG=configs/optimize/efficientnet_b0_tiny_imagenet.yml"; exit 1; fi
+	uv run python scripts/quant_sweep.py --config $(CONFIG) $(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,)
 
 benchmarks: ## Aggregate MLflow optimize metrics into benchmarks/ comparison report
 	uv run python -m models.benchmarks_report --output-dir benchmarks
