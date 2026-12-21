@@ -1,30 +1,39 @@
-"""Validate multipart image uploads for inference routes."""
+"""Read multipart image uploads for inference routes.
+
+Validation of format, dimensions and decompression limits lives in
+:mod:`api.utils.validators` so routers keep a single call site here.
+"""
 
 from __future__ import annotations
 
-import io
-from typing import Final
+from dataclasses import replace
 
-from fastapi import HTTPException, UploadFile, status
-from PIL import Image, UnidentifiedImageError
+from fastapi import UploadFile
+from PIL import Image
 
-# Keep uploads small for the thin CPU inference path.
-MAX_IMAGE_BYTES: Final[int] = 5 * 1024 * 1024
-ALLOWED_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "image/jpeg",
-        "image/jpg",
-        "image/png",
-        "image/webp",
-        "image/bmp",
-    }
+from api.utils.validators import (
+    ALLOWED_CONTENT_TYPES,
+    decode_and_validate_image,
+    load_upload_limits,
+    normalize_content_type,
+    validate_content_type,
+    validate_image_byte_size,
 )
+
+# Keep the historical name for callers; value follows settings at import time.
+MAX_IMAGE_BYTES = load_upload_limits().max_image_bytes
+
+__all__ = [
+    "ALLOWED_CONTENT_TYPES",
+    "MAX_IMAGE_BYTES",
+    "read_image_upload",
+]
 
 
 def read_image_upload(
     upload: UploadFile,
     *,
-    max_bytes: int = MAX_IMAGE_BYTES,
+    max_bytes: int | None = None,
 ) -> tuple[Image.Image, bytes, str]:
     """Read and validate an uploaded image.
 
@@ -33,23 +42,21 @@ def read_image_upload(
 
     Args:
         upload: Multipart file part.
-        max_bytes: Hard size cap (413 when exceeded).
+        max_bytes: Optional override for the single-image byte ceiling
+            (defaults to ``API_MAX_IMAGE_BYTES`` / settings).
 
     Returns:
         ``(RGB PIL image, raw bytes, content_type)``.
 
     Raises:
-        HTTPException: 400/413/415 for empty, oversized, or invalid uploads.
+        HTTPException: 400/413/415 for empty, oversized, mislabelled, or
+            invalid uploads.
     """
-    content_type = (upload.content_type or "").split(";")[0].strip().lower()
-    if content_type not in ALLOWED_CONTENT_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=(
-                f"Unsupported content type {content_type!r}. "
-                f"Expected one of: {sorted(ALLOWED_CONTENT_TYPES)}"
-            ),
-        )
+    limits = load_upload_limits()
+    if max_bytes is not None:
+        limits = replace(limits, max_image_bytes=max_bytes)
+
+    content_type = validate_content_type(normalize_content_type(upload.content_type))
 
     chunks: list[bytes] = []
     total = 0
@@ -58,38 +65,11 @@ def read_image_upload(
         if not chunk:
             break
         total += len(chunk)
-        if total > max_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=f"Image exceeds max size of {max_bytes} bytes",
-            )
+        validate_image_byte_size(total, limits=limits)
         chunks.append(chunk)
     raw = b"".join(chunks)
-    if not raw:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty image upload",
-        )
 
-    try:
-        image = Image.open(io.BytesIO(raw))
-        image.load()
-    except UnidentifiedImageError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Upload is not a valid image",
-        ) from exc
-    except Image.DecompressionBombError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Image dimensions exceed safe decode limits",
-        ) from exc
-    except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to decode image: {exc}",
-        ) from exc
-
+    image = decode_and_validate_image(raw, content_type=content_type, limits=limits)
     if image.mode != "RGB":
         image = image.convert("RGB")
     return image, raw, content_type
