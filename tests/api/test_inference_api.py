@@ -1,4 +1,4 @@
-"""Thin POST /classify and /detect inference API."""
+"""Thin POST /api/v1/classify and /api/v1/detect inference API."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import torch
 from fastapi.testclient import TestClient
 from PIL import Image
 
-import api.inference_service as inference_service
+import api.services.inference_service as inference_service
 from models.architectures.resnet import ResNetModel
 from models.db.catalog_models import register_trained_model
 from models.db.repositories.files import store_file
@@ -148,7 +148,7 @@ def test_classify_returns_prediction_and_logs_row(
 ) -> None:
     model_id = _register_classifier(tmp_path, monkeypatch)
     response = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data={"idempotency_key": "classify-1", "request_id": "req-classify-1"},
     )
@@ -180,7 +180,7 @@ def test_classify_by_model_id_override(
         tmp_path, monkeypatch, name="override_cls", alias=None
     )
     response = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data={"model_id": model_id},
     )
@@ -194,7 +194,7 @@ def test_classify_unknown_model_returns_404(
 ) -> None:
     missing = str(uuid4())
     response = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data={"model_id": missing},
     )
@@ -209,19 +209,19 @@ def test_classify_rejects_bad_upload(
 ) -> None:
     _register_classifier(tmp_path, monkeypatch)
     bad_type = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("notes.txt", b"not-an-image", "text/plain")},
     )
     assert bad_type.status_code == 415
 
     invalid = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("fake.jpg", b"not-really-jpeg", "image/jpeg")},
     )
     assert invalid.status_code == 400
 
     huge = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={
             "file": (
                 "big.jpg",
@@ -242,13 +242,13 @@ def test_classify_requires_unique_production_ready(
     _register_classifier(tmp_path, monkeypatch, name="cls_a")
     _register_classifier(tmp_path, monkeypatch, name="cls_b")
     ambiguous = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
     )
     assert ambiguous.status_code == 422
 
     named = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data={"name": "cls_a"},
     )
@@ -333,12 +333,12 @@ def test_detect_returns_prediction_and_logs_row(
         image_size=None,
     )
     monkeypatch.setattr(
-        "api.inference_service.load_model",
+        "api.services.inference_service.load_model",
         lambda *args, **kwargs: fake_loaded,
     )
 
     response = api_client.post(
-        "/detect",
+        "/api/v1/detect",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data={"idempotency_key": "detect-1"},
     )
@@ -364,7 +364,7 @@ def test_detect_rejects_classifier(
 ) -> None:
     model_id = _register_classifier(tmp_path, monkeypatch)
     response = api_client.post(
-        "/detect",
+        "/api/v1/detect",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data={"model_id": model_id},
     )
@@ -435,12 +435,12 @@ def test_classify_rejects_detector(
         image_size=None,
     )
     monkeypatch.setattr(
-        "api.inference_service.load_model",
+        "api.services.inference_service.load_model",
         lambda *args, **kwargs: fake_loaded,
     )
 
     response = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data={"model_id": model_id},
     )
@@ -459,7 +459,7 @@ def test_classify_idempotency_replay_returns_stored_row(
         "request_id": "req-replay-1",
     }
     first = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         data=payload,
     )
@@ -473,10 +473,10 @@ def test_classify_idempotency_replay_returns_stored_row(
         call_count["n"] += 1
         return real_run(*args, **kwargs)
 
-    monkeypatch.setattr("api.routes.inference.run_classify", counted_run)
+    monkeypatch.setattr("api.routers.classification.run_classify", counted_run)
 
     second = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("other.jpg", _jpeg_bytes(size=(32, 32)), "image/jpeg")},
         data=payload,
     )
@@ -510,7 +510,7 @@ def test_classify_requires_api_key(
     init_db(load_database_settings())
     with TestClient(app) as client:
         response = client.post(
-            "/classify",
+            "/api/v1/classify",
             files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
         )
     reset_engine()
@@ -536,7 +536,7 @@ def test_classify_rejects_decompression_bomb(
     huge.save(buf, format="PNG")
 
     response = api_client.post(
-        "/classify",
+        "/api/v1/classify",
         files={"file": ("bomb.png", buf.getvalue(), "image/png")},
     )
     assert response.status_code == 400

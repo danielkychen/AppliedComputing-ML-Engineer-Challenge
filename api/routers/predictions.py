@@ -8,8 +8,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlmodel import Session
 
-from api.auth import require_api_key
 from api.deps import get_db_session
+from api.middleware.auth import require_api_key
+from api.models.schemas import PredictionBatchCreate, PredictionCreate
 from models.db.repositories.datasets import DatasetNotFoundError
 from models.db.repositories.models import ModelNotFoundError
 from models.db.repositories.predictions import (
@@ -19,11 +20,7 @@ from models.db.repositories.predictions import (
     insert_predictions,
     list_predictions,
 )
-from models.db.tables.predictions import (
-    PredictionBatchCreate,
-    PredictionCreate,
-    PredictionRead,
-)
+from models.db.tables.predictions import PredictionRead
 
 router = APIRouter(prefix="/predictions", tags=["predictions"])
 DbSession = Annotated[Session, Depends(get_db_session)]
