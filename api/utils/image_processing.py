@@ -13,6 +13,7 @@ from PIL import Image
 
 from api.utils.validators import (
     ALLOWED_CONTENT_TYPES,
+    UploadLimits,
     decode_and_validate_image,
     load_upload_limits,
     normalize_content_type,
@@ -20,7 +21,7 @@ from api.utils.validators import (
     validate_image_byte_size,
 )
 
-# Keep the historical name for callers; each upload still reloads settings.
+# Keep the historical name for callers; request handlers pass startup limits.
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 __all__ = [
@@ -34,6 +35,7 @@ def read_image_upload(
     upload: UploadFile,
     *,
     max_bytes: int | None = None,
+    limits: UploadLimits | None = None,
 ) -> tuple[Image.Image, bytes, str]:
     """Read and validate an uploaded image.
 
@@ -44,6 +46,8 @@ def read_image_upload(
         upload: Multipart file part.
         max_bytes: Optional override for the single-image byte ceiling
             (defaults to ``API_MAX_IMAGE_BYTES`` / settings).
+        limits: Upload ceilings from startup settings. When omitted, limits
+            are loaded through :func:`load_upload_limits`.
 
     Returns:
         ``(RGB PIL image, raw bytes, content_type)``.
@@ -52,9 +56,10 @@ def read_image_upload(
         HTTPException: 400/413/415 for empty, oversized, mislabelled, or
             invalid uploads.
     """
-    limits = load_upload_limits()
+    resolved = limits if limits is not None else load_upload_limits()
     if max_bytes is not None:
-        limits = replace(limits, max_image_bytes=max_bytes)
+        resolved = replace(resolved, max_image_bytes=max_bytes)
+    limits = resolved
 
     content_type = validate_content_type(normalize_content_type(upload.content_type))
 

@@ -1,7 +1,7 @@
 """Upload and batch input limits for the inference API.
 
-Limits are read from environment variables (see ``.env.example``). Routers keep
-calling :func:`api.utils.image_processing.read_image_upload`; that helper
+Limits come from :mod:`api.settings`, loaded once at process start. Routers
+keep calling :func:`api.utils.image_processing.read_image_upload`; that helper
 delegates format, dimension and decompression checks here so parallel router
 work (G3) does not need to change.
 """
@@ -9,15 +9,12 @@ work (G3) does not need to change.
 from __future__ import annotations
 
 import io
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
 from fastapi import HTTPException, status
 from PIL import Image, UnidentifiedImageError
-
-from models.db.settings import load_database_settings
 
 # Defaults match the thin CPU inference path and Pillow's stock bomb ceiling.
 _DEFAULT_MAX_IMAGE_BYTES: Final[int] = 5 * 1024 * 1024
@@ -73,23 +70,6 @@ class UploadLimits:
     max_batch_bytes: int = _DEFAULT_MAX_BATCH_BYTES
 
 
-def _parse_positive_int(name: str, raw: str | None, default: int) -> int:
-    """Parse a strictly positive integer env override."""
-    if raw is None or not raw.strip():
-        return default
-    # The repo .env loader keeps trailing `` # comment`` text on the value.
-    text = raw.split("#", 1)[0].strip()
-    if not text:
-        return default
-    try:
-        value = int(text, 10)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
-    if value < 1:
-        raise ValueError(f"{name} must be >= 1, got {value}")
-    return value
-
-
 def canonical_image_format(raw_format: str | None) -> str:
     """Normalise a Pillow codec name to one of the allowed image formats."""
     actual = (raw_format or "").upper()
@@ -97,46 +77,14 @@ def canonical_image_format(raw_format: str | None) -> str:
 
 
 def load_upload_limits() -> UploadLimits:
-    """Load upload limits from the process environment.
+    """Return upload limits from the shared API settings loader.
 
     Missing or blank variables keep the documented defaults. Invalid values
-    raise ``ValueError`` at call time so misconfiguration fails loudly.
-    Applies repo-root ``.env`` first (when dotenv loading is enabled) so
-    limits do not depend on database settings having been read already.
+    raise ``ValueError`` so misconfiguration fails at startup.
     """
-    load_database_settings()
-    return UploadLimits(
-        max_image_bytes=_parse_positive_int(
-            ENV_MAX_IMAGE_BYTES,
-            os.environ.get(ENV_MAX_IMAGE_BYTES),
-            _DEFAULT_MAX_IMAGE_BYTES,
-        ),
-        min_image_side=_parse_positive_int(
-            ENV_MIN_IMAGE_SIDE,
-            os.environ.get(ENV_MIN_IMAGE_SIDE),
-            _DEFAULT_MIN_IMAGE_SIDE,
-        ),
-        max_image_side=_parse_positive_int(
-            ENV_MAX_IMAGE_SIDE,
-            os.environ.get(ENV_MAX_IMAGE_SIDE),
-            _DEFAULT_MAX_IMAGE_SIDE,
-        ),
-        max_image_pixels=_parse_positive_int(
-            ENV_MAX_IMAGE_PIXELS,
-            os.environ.get(ENV_MAX_IMAGE_PIXELS),
-            _DEFAULT_MAX_IMAGE_PIXELS,
-        ),
-        max_batch_images=_parse_positive_int(
-            ENV_MAX_BATCH_IMAGES,
-            os.environ.get(ENV_MAX_BATCH_IMAGES),
-            _DEFAULT_MAX_BATCH_IMAGES,
-        ),
-        max_batch_bytes=_parse_positive_int(
-            ENV_MAX_BATCH_BYTES,
-            os.environ.get(ENV_MAX_BATCH_BYTES),
-            _DEFAULT_MAX_BATCH_BYTES,
-        ),
-    )
+    from api.settings import load_api_settings
+
+    return load_api_settings().upload_limits
 
 
 def configure_pillow_limits(limits: UploadLimits | None = None) -> None:
@@ -147,6 +95,7 @@ def configure_pillow_limits(limits: UploadLimits | None = None) -> None:
 
     Args:
         limits: Optional pre-loaded limits; defaults to :func:`load_upload_limits`.
+            Startup passes the limits stored on the loaded API settings.
     """
     resolved = limits if limits is not None else load_upload_limits()
     Image.MAX_IMAGE_PIXELS = resolved.max_image_pixels

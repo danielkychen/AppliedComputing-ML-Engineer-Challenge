@@ -8,7 +8,6 @@ exempt so probes and scrapers stay open.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 import uuid
@@ -23,26 +22,28 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
+from api.deps import resolve_api_settings
 from api.exceptions import error_body, resolve_request_id
 from api.middleware.auth import (
     API_KEY_HEADER,
-    DEFAULT_TIER,
-    KNOWN_TIERS,
-    clear_api_key_store_cache,
     resolve_api_key,
 )
+from api.settings import (
+    DEFAULT_TIER,
+    ENV_RATE_LIMIT_TIERS,
+    ENV_RATE_LIMIT_WINDOW_SECONDS,
+    ENV_REDIS_URL,
+    RateLimitSettings,
+    load_api_settings,
+)
 
-ENV_REDIS_URL = "REDIS_URL"
-ENV_RATE_LIMIT_WINDOW_SECONDS = "RATE_LIMIT_WINDOW_SECONDS"
-ENV_RATE_LIMIT_TIERS = "RATE_LIMIT_TIERS"
-
-DEFAULT_REDIS_URL = "redis://localhost:6379/0"
-DEFAULT_WINDOW_SECONDS = 60
-DEFAULT_TIER_LIMITS: dict[str, int] = {
-    "free": 60,
-    "pro": 600,
-    "internal": 6000,
-}
+__all__ = [
+    "DEFAULT_TIER",
+    "ENV_RATE_LIMIT_TIERS",
+    "ENV_RATE_LIMIT_WINDOW_SECONDS",
+    "ENV_REDIS_URL",
+    "RateLimitSettings",
+]
 
 EXEMPT_PATHS = frozenset(
     {
@@ -65,23 +66,6 @@ _redis_client_cache: Any | None = None
 _redis_retry_at: float | None = None
 _memory_buckets: dict[str, deque[float]] = defaultdict(deque)
 _memory_lock = threading.Lock()
-_settings_cache: RateLimitSettings | None = None
-_settings_fingerprint: str | None = None
-
-
-@dataclass(frozen=True)
-class RateLimitSettings:
-    """Resolved rate-limit configuration from the environment.
-
-    Attributes:
-        window_seconds: Sliding window length in seconds.
-        tier_limits: Max requests per window keyed by tier name.
-        redis_url: Redis connection URL used when no client override is set.
-    """
-
-    window_seconds: int
-    tier_limits: dict[str, int]
-    redis_url: str
 
 
 @dataclass(frozen=True)
@@ -107,17 +91,13 @@ class RateLimitDecision:
 
 
 def clear_rate_limit_state() -> None:
-    """Reset cached settings, Redis override, and in-memory buckets."""
+    """Reset the Redis override and in-memory buckets."""
     global _redis_override, _redis_client_cache, _redis_retry_at
-    global _settings_cache, _settings_fingerprint
     _redis_override = None
     _redis_client_cache = None
     _redis_retry_at = None
-    _settings_cache = None
-    _settings_fingerprint = None
     with _memory_lock:
         _memory_buckets.clear()
-    clear_api_key_store_cache()
 
 
 def set_redis_client(client: Any | None) -> None:
@@ -139,11 +119,14 @@ def mark_redis_unavailable() -> None:
     _redis_retry_at = time.monotonic() + _REDIS_RETRY_SECONDS
 
 
-def get_redis_client() -> Any | None:
+def get_redis_client(settings: RateLimitSettings | None = None) -> Any | None:
     """Return the overridden Redis client, or one built from ``REDIS_URL``.
 
     A failed connect is remembered only for ``_REDIS_RETRY_SECONDS`` so a Redis
     restart or a slow first ping does not pin the process to the memory window.
+
+    Args:
+        settings: Optional preloaded rate-limit settings.
 
     Returns:
         Connected client, or ``None`` when Redis cannot be reached.
@@ -160,10 +143,10 @@ def get_redis_client() -> Any | None:
     except ImportError:
         mark_redis_unavailable()
         return None
-    settings = load_rate_limit_settings()
+    resolved = settings or load_rate_limit_settings()
     try:
         client = redis.Redis.from_url(
-            settings.redis_url,
+            resolved.redis_url,
             decode_responses=True,
             socket_connect_timeout=0.25,
             socket_timeout=0.25,
@@ -177,18 +160,8 @@ def get_redis_client() -> Any | None:
     return client
 
 
-def _settings_env_fingerprint() -> str:
-    return "|".join(
-        [
-            (os.environ.get(ENV_RATE_LIMIT_WINDOW_SECONDS) or "").strip(),
-            (os.environ.get(ENV_RATE_LIMIT_TIERS) or "").strip(),
-            (os.environ.get(ENV_REDIS_URL) or "").strip(),
-        ]
-    )
-
-
 def load_rate_limit_settings() -> RateLimitSettings:
-    """Load window length, per-tier limits, and Redis URL from the environment.
+    """Return rate-limit settings from the shared API settings loader.
 
     Returns:
         Resolved ``RateLimitSettings``.
@@ -196,53 +169,7 @@ def load_rate_limit_settings() -> RateLimitSettings:
     Raises:
         ValueError: When a configured value is invalid.
     """
-    global _settings_cache, _settings_fingerprint
-    fingerprint = _settings_env_fingerprint()
-    if _settings_cache is not None and _settings_fingerprint == fingerprint:
-        return _settings_cache
-
-    window_raw = os.environ.get(ENV_RATE_LIMIT_WINDOW_SECONDS)
-    window_seconds = (
-        DEFAULT_WINDOW_SECONDS
-        if window_raw is None or not str(window_raw).strip()
-        else int(str(window_raw).strip())
-    )
-    if window_seconds <= 0:
-        raise ValueError(f"{ENV_RATE_LIMIT_WINDOW_SECONDS} must be positive")
-
-    tier_limits = dict(DEFAULT_TIER_LIMITS)
-    tiers_blob = os.environ.get(ENV_RATE_LIMIT_TIERS)
-    if tiers_blob and tiers_blob.strip():
-        for part in tiers_blob.replace("\n", ",").split(","):
-            item = part.strip()
-            if not item:
-                continue
-            if ":" not in item:
-                raise ValueError(
-                    f"Invalid {ENV_RATE_LIMIT_TIERS} entry {item!r}; "
-                    "expected tier:limit"
-                )
-            tier, _, limit_text = item.partition(":")
-            tier = tier.strip().lower()
-            if tier not in KNOWN_TIERS:
-                raise ValueError(
-                    f"Unknown rate-limit tier {tier!r}; "
-                    f"expected one of {sorted(KNOWN_TIERS)}"
-                )
-            limit = int(limit_text.strip())
-            if limit <= 0:
-                raise ValueError(f"Rate-limit for tier {tier!r} must be positive")
-            tier_limits[tier] = limit
-
-    redis_url = (os.environ.get(ENV_REDIS_URL) or DEFAULT_REDIS_URL).strip()
-    settings = RateLimitSettings(
-        window_seconds=window_seconds,
-        tier_limits=tier_limits,
-        redis_url=redis_url,
-    )
-    _settings_cache = settings
-    _settings_fingerprint = fingerprint
-    return settings
+    return load_api_settings().rate_limit
 
 
 def limit_for_tier(tier: str, settings: RateLimitSettings | None = None) -> int:
@@ -388,6 +315,7 @@ def check_rate_limit(
     *,
     now: float | None = None,
     redis_client: Any | None = None,
+    settings: RateLimitSettings | None = None,
 ) -> RateLimitDecision:
     """Check and record one request against the key's tier limit.
 
@@ -399,21 +327,22 @@ def check_rate_limit(
         tier: Tier name used to select the limit.
         now: Optional unix timestamp override for tests.
         redis_client: Optional explicit Redis client (overrides the global one).
+        settings: Optional preloaded rate-limit settings.
 
     Returns:
         ``RateLimitDecision`` describing allow/deny and response headers.
     """
-    settings = load_rate_limit_settings()
-    limit = limit_for_tier(tier, settings)
+    resolved = settings or load_rate_limit_settings()
+    limit = limit_for_tier(tier, resolved)
     current = time.time() if now is None else now
-    client = redis_client if redis_client is not None else get_redis_client()
+    client = redis_client if redis_client is not None else get_redis_client(resolved)
     if client is not None:
         try:
             return _redis_check(
                 client,
                 key_hash,
                 limit=limit,
-                window_seconds=settings.window_seconds,
+                window_seconds=resolved.window_seconds,
                 now=current,
             )
         except Exception:  # noqa: BLE001 — fall back when Redis errors mid-check
@@ -422,7 +351,7 @@ def check_rate_limit(
     return _memory_check(
         key_hash,
         limit=limit,
-        window_seconds=settings.window_seconds,
+        window_seconds=resolved.window_seconds,
         now=current,
     )
 
@@ -496,10 +425,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         raw_key = request.headers.get(API_KEY_HEADER)
-        try:
-            identity = resolve_api_key(raw_key)
-        except (ValueError, FileNotFoundError):
-            identity = None
+        api_settings = resolve_api_settings(request.app)
+        identity = resolve_api_key(raw_key, api_settings.api_key_store)
         if identity is None:
             return await call_next(request)
 
@@ -509,6 +436,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             identity.tier,
             now=self._clock(),
             redis_client=self._redis_client,
+            settings=api_settings.rate_limit,
         )
         if not decision.allowed:
             return _denied_response(

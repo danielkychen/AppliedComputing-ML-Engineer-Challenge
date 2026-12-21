@@ -1,20 +1,74 @@
-"""FastAPI dependencies for database sessions and the model registry."""
+"""FastAPI dependencies for settings, database sessions and the model registry."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 from fastapi import HTTPException, Request, status
 from sqlmodel import Session
 
 from api.services.model_service import ModelService
+from api.settings import ApiSettings, load_api_settings
 from models.db.session import get_engine
-from models.db.settings import load_database_settings
+from models.db.settings import DatabaseSettings, load_database_settings
 
 
-def get_db_session() -> Iterator[Session]:
-    """Yield a request-scoped SQLModel session when the catalog DB is enabled."""
-    settings = load_database_settings()
+def resolve_api_settings(app: Any) -> ApiSettings:
+    """Return API settings for ``app``, honouring dependency overrides.
+
+    Args:
+        app: FastAPI application.
+
+    Returns:
+        Settings stored on ``app.state``, a test override, or a freshly
+        loaded copy when startup has not attached settings yet.
+    """
+    override = getattr(app, "dependency_overrides", {}).get(get_settings)
+    if callable(override):
+        return override()
+    settings = getattr(app.state, "settings", None)
+    if settings is None:
+        settings = load_api_settings()
+        app.state.settings = settings
+    return settings
+
+
+def get_settings(request: Request) -> ApiSettings:
+    """Return API settings loaded at startup.
+
+    Args:
+        request: Current request; settings live on ``app.state``.
+
+    Returns:
+        The process ``ApiSettings`` instance.
+    """
+    return resolve_api_settings(request.app)
+
+
+def get_database_settings(request: Request) -> DatabaseSettings:
+    """Return catalog database settings loaded at startup.
+
+    Args:
+        request: Current request; database settings live on ``app.state``.
+
+    Returns:
+        Resolved ``DatabaseSettings``.
+    """
+    settings = getattr(request.app.state, "database_settings", None)
+    if settings is None:
+        settings = load_database_settings()
+        request.app.state.database_settings = settings
+    return settings
+
+
+def get_db_session(request: Request) -> Iterator[Session]:
+    """Yield a request-scoped SQLModel session when the catalog DB is enabled.
+
+    Args:
+        request: Current request used to read startup database settings.
+    """
+    settings = get_database_settings(request)
     if not settings.enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
