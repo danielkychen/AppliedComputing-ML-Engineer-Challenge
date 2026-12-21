@@ -787,25 +787,29 @@ def _find_export_file(
     filename: str,
     search_dirs: list[Path],
 ) -> Path | None:
-    """Locate ``filename`` from cataloged artifact URIs or search directories."""
-    cataloged = False
+    """Locate ``filename`` from cataloged artifact URIs or search directories.
+
+    Prefer a cataloged URI that still matches its recorded SHA-256. When that
+    path is missing or stale, still accept a copy under the run output
+    directory when the cataloged hash matches. A cataloged hash keeps
+    overwritten shared exports fail-closed.
+    """
+    expected = _cataloged_export_hash(optimize_run, filename)
     for record in optimize_run.artifact_hashes or []:
         uri = record.get("uri")
         if not uri or Path(uri).name != filename:
             continue
-        cataloged = True
         path = Path(uri)
-        expected = str(record.get("sha256") or "")
-        if path.is_file() and _hash_matches(path, expected or None):
+        record_hash = str(record.get("sha256") or "") or None
+        if path.is_file() and _hash_matches(path, record_hash):
             return path
-    # A cataloged path that was overwritten by a later optimize run must not
-    # be replaced by whatever currently sits in the shared export directory.
-    if cataloged:
-        return None
     for directory in search_dirs:
         candidate = directory / filename
-        if candidate.is_file():
-            return candidate
+        if not candidate.is_file():
+            continue
+        if expected is not None and not _hash_matches(candidate, expected):
+            continue
+        return candidate
     return None
 
 

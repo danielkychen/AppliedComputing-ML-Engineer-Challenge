@@ -914,6 +914,34 @@ def test_nested_evaluation_metrics_are_unwrapped(
     assert payload["validate_metrics"] == {"onnx": {"top1": 0.88}}
 
 
+def test_hash_matching_local_export_used_when_cataloged_uri_missing(
+    tmp_path: Path,
+):
+    from types import SimpleNamespace
+
+    from models.db.hashing import hash_local_file
+    from models.serving_bundle import _find_export_file, _resolve_export_file
+
+    export_dir = tmp_path / "optimize" / "export"
+    local = _export_tiny_onnx(export_dir / "model.onnx", image_size=16, outputs=2)
+    digest = hash_local_file(local)
+    run = SimpleNamespace(
+        id="opt",
+        resolved_config={"experiment": {"output_dir": str(tmp_path / "optimize")}},
+        artifact_hashes=[
+            {
+                "kind": "export",
+                "uri": str(tmp_path / "catalog" / "model.onnx"),
+                "sha256": digest.sha256,
+            }
+        ],
+        mlflow_run_id=None,
+    )
+    search_dirs = [export_dir, tmp_path / "optimize"]
+    assert _find_export_file(run, "model.onnx", search_dirs) == local
+    assert _resolve_export_file(run, "model.onnx", search_dirs) == local
+
+
 def test_overwritten_export_hash_mismatch_fails(
     tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
 ):
