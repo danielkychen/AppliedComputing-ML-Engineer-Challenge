@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 from models.data.transforms import resolve_recipe_version
+from models.db.hashing import hash_local_file
 from models.db.repositories.datasets import DatasetNotFoundError, get_dataset_by_id
 from models.db.repositories.evaluations import get_latest_evaluation
 from models.db.repositories.files import CatalogFileNotFoundError, get_file
@@ -166,10 +167,6 @@ def export_serving_bundle(
 
         bundle_version = _bundle_version(model, version)
         bundle_dir = Path(output_dir) / model.name / bundle_version
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        _copy_onnx_bundle_file(fp32_src, bundle_dir / BUNDLE_FP32_NAME)
-        _copy_onnx_bundle_file(int8_src, bundle_dir / BUNDLE_INT8_NAME)
-
         metadata = {
             "name": model.name,
             "version": bundle_version,
@@ -186,7 +183,7 @@ def export_serving_bundle(
             "validate_metrics": validate_metrics,
         }
         validate_metadata(metadata)
-        write_json(bundle_dir / METADATA_NAME, metadata)
+        _write_bundle_atomically(bundle_dir, fp32_src, int8_src, metadata)
     return bundle_dir.resolve()
 
 
@@ -339,14 +336,23 @@ def _job_matches_model(run: JobRun, model: ModelRecord) -> bool:
         str(model_cfg.get("mlflow_model_uri") or ""),
         weight_uri,
     }
+    concrete_uri = ""
+    if model.name and model.registry_version:
+        concrete_uri = f"models:/{model.name}/{model.registry_version}"
     if model.mlflow_model_uri and model.mlflow_model_uri in uri_candidates:
+        return True
+    if concrete_uri and concrete_uri in uri_candidates:
         return True
     cfg_name = str(model_cfg.get("mlflow_model_name") or "")
     cfg_version = str(model_cfg.get("mlflow_model_version") or "")
     if cfg_name and cfg_name == model.name:
-        if not cfg_version or not model.registry_version:
+        # Name-only optimize configs are common. Do not treat them as a match
+        # for a versioned catalog row, or a newer run can overwrite this bundle.
+        if cfg_version and model.registry_version:
+            return cfg_version == str(model.registry_version)
+        if not model.registry_version and not cfg_version:
             return True
-        return cfg_version == str(model.registry_version)
+        return False
     return False
 
 
@@ -358,15 +364,20 @@ def _validate_metrics(
     """Collect validate metrics from the evaluation catalog or job run."""
     evaluation = get_latest_evaluation(session, model.id)
     if evaluation is not None and evaluation.metrics_json:
-        return dict(evaluation.metrics_json)
+        return _unwrap_validate_metrics(evaluation.metrics_json)
     if validate_run is not None and validate_run.metrics_json:
-        metrics = validate_run.metrics_json.get("metrics")
-        if isinstance(metrics, dict):
-            return dict(metrics)
-        return dict(validate_run.metrics_json)
+        return _unwrap_validate_metrics(validate_run.metrics_json)
     if model.metrics_json:
         return dict(model.metrics_json)
     return {}
+
+
+def _unwrap_validate_metrics(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the nested validate ``metrics`` object when the catalog stored one."""
+    nested = payload.get("metrics")
+    if isinstance(nested, dict):
+        return dict(nested)
+    return dict(payload)
 
 
 def _class_labels(
@@ -682,21 +693,40 @@ def _recipe_int(value: Any, image_size: int) -> int:
 def _locate_optimize_exports(optimize_run: JobRun) -> tuple[Path, Path]:
     """Find FP32 and INT8 ONNX graphs for an optimize job run."""
     search_dirs = _optimize_search_dirs(optimize_run)
-    fp32 = _find_export_file(optimize_run, FP32_EXPORT_NAME, search_dirs)
-    int8 = _find_export_file(optimize_run, INT8_EXPORT_NAME, search_dirs)
-    if fp32 is None:
-        fp32 = _download_export_if_possible(optimize_run, FP32_EXPORT_NAME)
-    if int8 is None:
-        int8 = _download_export_if_possible(optimize_run, INT8_EXPORT_NAME)
-    if fp32 is None or not fp32.is_file():
-        raise ServingBundleError(
-            f"Optimize run {optimize_run.id} is missing {FP32_EXPORT_NAME}"
-        )
-    if int8 is None or not int8.is_file():
-        raise ServingBundleError(
-            f"Optimize run {optimize_run.id} is missing {INT8_EXPORT_NAME}"
-        )
+    fp32 = _resolve_export_file(optimize_run, FP32_EXPORT_NAME, search_dirs)
+    int8 = _resolve_export_file(optimize_run, INT8_EXPORT_NAME, search_dirs)
     return fp32, int8
+
+
+def _resolve_export_file(
+    optimize_run: JobRun,
+    filename: str,
+    search_dirs: list[Path],
+) -> Path:
+    """Return a hash-checked export path, downloading from MLflow if needed."""
+    local = _find_export_file(optimize_run, filename, search_dirs)
+    expected = _cataloged_export_hash(optimize_run, filename)
+    if local is not None and _hash_matches(local, expected):
+        return local
+    downloaded = _download_export_if_possible(optimize_run, filename)
+    if (
+        downloaded is not None
+        and downloaded.is_file()
+        and _hash_matches(downloaded, expected)
+    ):
+        return downloaded
+    cataloged_path = _cataloged_export_path(optimize_run, filename)
+    if (
+        expected
+        and cataloged_path is not None
+        and cataloged_path.is_file()
+        and not _hash_matches(cataloged_path, expected)
+    ):
+        raise ServingBundleError(
+            f"Optimize export {filename} at {cataloged_path} does not match "
+            f"cataloged sha256 {expected} for run {optimize_run.id}"
+        )
+    raise ServingBundleError(f"Optimize run {optimize_run.id} is missing {filename}")
 
 
 def _optimize_search_dirs(optimize_run: JobRun) -> list[Path]:
@@ -736,15 +766,52 @@ def _find_export_file(
     search_dirs: list[Path],
 ) -> Path | None:
     """Locate ``filename`` from cataloged artifact URIs or search directories."""
+    cataloged = False
     for record in optimize_run.artifact_hashes or []:
         uri = record.get("uri")
-        if uri and Path(uri).name == filename and Path(uri).is_file():
-            return Path(uri)
+        if not uri or Path(uri).name != filename:
+            continue
+        cataloged = True
+        path = Path(uri)
+        expected = str(record.get("sha256") or "")
+        if path.is_file() and _hash_matches(path, expected or None):
+            return path
+    # A cataloged path that was overwritten by a later optimize run must not
+    # be replaced by whatever currently sits in the shared export directory.
+    if cataloged:
+        return None
     for directory in search_dirs:
         candidate = directory / filename
         if candidate.is_file():
             return candidate
     return None
+
+
+def _cataloged_export_hash(optimize_run: JobRun, filename: str) -> str | None:
+    """Return the cataloged SHA-256 for ``filename``, if the job recorded one."""
+    for record in optimize_run.artifact_hashes or []:
+        uri = record.get("uri")
+        if uri and Path(uri).name == filename and record.get("sha256"):
+            return str(record["sha256"])
+    return None
+
+
+def _cataloged_export_path(optimize_run: JobRun, filename: str) -> Path | None:
+    """Return the cataloged URI for ``filename``, if the job recorded one."""
+    for record in optimize_run.artifact_hashes or []:
+        uri = record.get("uri")
+        if uri and Path(uri).name == filename:
+            return Path(uri)
+    return None
+
+
+def _hash_matches(path: Path, expected: str | None) -> bool:
+    """Return True when ``path`` exists and matches ``expected`` when set."""
+    if not path.is_file():
+        return False
+    if not expected:
+        return True
+    return hash_local_file(path).sha256 == expected
 
 
 def _download_export_if_possible(optimize_run: JobRun, filename: str) -> Path | None:
@@ -774,6 +841,38 @@ def _copy_onnx_bundle_file(source: Path, destination: Path) -> None:
                 f"ONNX external data file missing for {source}: {sidecar}"
             )
         shutil.copy2(sidecar, destination.parent / sidecar.name)
+
+
+def _write_bundle_atomically(
+    bundle_dir: Path,
+    fp32_src: Path,
+    int8_src: Path,
+    metadata: dict[str, Any],
+) -> None:
+    """Write a complete bundle in a staging directory, then replace the target."""
+    bundle_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = bundle_dir.parent / f".{bundle_dir.name}.staging"
+    backup = bundle_dir.parent / f".{bundle_dir.name}.bak"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    try:
+        _copy_onnx_bundle_file(fp32_src, staging / BUNDLE_FP32_NAME)
+        _copy_onnx_bundle_file(int8_src, staging / BUNDLE_INT8_NAME)
+        write_json(staging / METADATA_NAME, metadata)
+        if backup.exists():
+            shutil.rmtree(backup)
+        if bundle_dir.exists():
+            bundle_dir.rename(backup)
+        staging.rename(bundle_dir)
+    except Exception:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        if backup.exists() and not bundle_dir.exists():
+            backup.rename(bundle_dir)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 if __name__ == "__main__":

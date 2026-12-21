@@ -46,6 +46,32 @@ class _TinyNet(nn.Module):
         return self.fc(x)
 
 
+def _export_external_data_onnx(path: Path) -> Path:
+    import numpy as np
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    weight = numpy_helper.from_array(np.ones((1,), dtype=np.float32), name="w")
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["w"], ["y"])],
+        "ext",
+        [],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+        [weight],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    onnx.save_model(
+        model,
+        str(path),
+        save_as_external_data=True,
+        all_tensors_to_one_file=True,
+        location=f"{path.name}.data",
+        size_threshold=0,
+    )
+    return path
+
+
 def _export_tiny_onnx(path: Path, *, image_size: int, outputs: int) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     model = _TinyNet(outputs=outputs).eval()
@@ -214,13 +240,14 @@ def _seed_classifier_bundle_inputs(
     )
     recipe_path = publish_transform_recipe(tmp_path, monkeypatch, _classifier_recipe())
     export_dir = tmp_path / "optimize" / "export"
-    fp32 = _export_tiny_onnx(export_dir / "model.onnx", image_size=32, outputs=2)
-    int8 = _export_tiny_onnx(export_dir / "model_int8.onnx", image_size=32, outputs=2)
-    artifacts = [fp32, int8]
     if with_external_data:
-        sidecar = export_dir / "model.onnx.data"
-        sidecar.write_bytes(b"external-weights")
-        artifacts.append(sidecar)
+        fp32 = _export_external_data_onnx(export_dir / "model.onnx")
+        artifacts = [fp32, export_dir / "model.onnx.data"]
+    else:
+        fp32 = _export_tiny_onnx(export_dir / "model.onnx", image_size=32, outputs=2)
+        artifacts = [fp32]
+    int8 = _export_tiny_onnx(export_dir / "model_int8.onnx", image_size=32, outputs=2)
+    artifacts.append(int8)
     weights = tmp_path / "best.pt"
     weights.write_bytes(b"weights")
     model_id = _register_model(
@@ -423,30 +450,6 @@ def test_bundle_copies_onnx_external_data(
     tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
 ):
     _seed_classifier_bundle_inputs(tmp_path, monkeypatch, with_external_data=True)
-    # Dummy ONNX graphs do not name the sidecar, so copy by placing a real
-    # external-data tensor on a graph written with onnx.save.
-    import numpy as np
-    import onnx
-    from onnx import TensorProto, helper, numpy_helper
-
-    export_dir = tmp_path / "optimize" / "export"
-    weight = numpy_helper.from_array(np.ones((1,), dtype=np.float32), name="w")
-    graph = helper.make_graph(
-        [helper.make_node("Identity", ["w"], ["y"])],
-        "ext",
-        [],
-        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
-        [weight],
-    )
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
-    onnx.save_model(
-        model,
-        str(export_dir / "model.onnx"),
-        save_as_external_data=True,
-        all_tensors_to_one_file=True,
-        location="model.onnx.data",
-        size_threshold=0,
-    )
     bundle_dir = export_serving_bundle(
         "tiny_classifier", output_dir=tmp_path / "serving" / "models"
     )
@@ -640,6 +643,25 @@ def test_helper_error_paths(tmp_path: Path):
         mlflow_model_uri=None,
     )
     assert not _job_matches_model(run, unmatched)
+    name_only = SimpleNamespace(
+        model_id=None,
+        resolved_config={"model": {"mlflow_model_name": "tiny"}},
+    )
+    versioned = SimpleNamespace(
+        id="v1",
+        name="tiny",
+        registry_version="1",
+        mlflow_model_uri=None,
+    )
+    assert not _job_matches_model(name_only, versioned)
+    resolved_name_only = SimpleNamespace(
+        model_id=None,
+        resolved_config={
+            "model": {"mlflow_model_name": "tiny"},
+            "weights_resolution": {"model_id": "v1"},
+        },
+    )
+    assert _job_matches_model(resolved_name_only, versioned)
 
     class _Session:
         pass
@@ -865,6 +887,64 @@ def test_export_missing_optimize_run(tmp_path: Path, catalog_db: Path):
     )
     with pytest.raises(ServingBundleError, match="optimize job run"):
         export_serving_bundle("no_optimize", output_dir=tmp_path / "out")
+
+
+def test_nested_evaluation_metrics_are_unwrapped(
+    tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ids = _seed_classifier_bundle_inputs(tmp_path, monkeypatch)
+    with get_session() as session:
+        create_evaluation(
+            session,
+            model_id=ids["model_id"],
+            dataset_id=None,
+            passed=True,
+            metrics={
+                "validation_passed": 1,
+                "metrics": {"onnx": {"top1": 0.88}},
+                "drops": {"top1_drop": 0.01},
+            },
+            stage="validate",
+        )
+    payload = _assert_bundle(
+        export_serving_bundle(
+            "tiny_classifier", output_dir=tmp_path / "serving" / "models"
+        )
+    )
+    assert payload["validate_metrics"] == {"onnx": {"top1": 0.88}}
+
+
+def test_overwritten_export_hash_mismatch_fails(
+    tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _seed_classifier_bundle_inputs(tmp_path, monkeypatch)
+    (tmp_path / "optimize" / "export" / "model.onnx").write_bytes(b"newer-run")
+    with pytest.raises(ServingBundleError, match="does not match cataloged"):
+        export_serving_bundle(
+            "tiny_classifier", output_dir=tmp_path / "serving" / "models"
+        )
+
+
+def test_failed_rebuild_keeps_previous_bundle(
+    tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _seed_classifier_bundle_inputs(tmp_path, monkeypatch)
+    bundle_dir = export_serving_bundle(
+        "tiny_classifier", output_dir=tmp_path / "serving" / "models"
+    )
+    previous_meta = (bundle_dir / "metadata.json").read_text()
+    previous_fp32 = (bundle_dir / BUNDLE_FP32_NAME).read_bytes()
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr("models.serving_bundle.write_json", _boom)
+    with pytest.raises(RuntimeError, match="write failed"):
+        export_serving_bundle(
+            "tiny_classifier", output_dir=tmp_path / "serving" / "models"
+        )
+    assert (bundle_dir / "metadata.json").read_text() == previous_meta
+    assert (bundle_dir / BUNDLE_FP32_NAME).read_bytes() == previous_fp32
 
 
 def test_export_unknown_version(tmp_path: Path, catalog_db: Path, monkeypatch):
