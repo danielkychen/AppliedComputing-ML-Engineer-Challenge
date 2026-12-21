@@ -12,7 +12,7 @@ from fastapi import HTTPException, status
 from PIL import Image
 from sqlmodel import Session
 
-from api.utils.logging import resolve_request_id
+from api.utils.logging import get_request_id
 from models.db.repositories.files import FileHashMismatchError
 from models.db.repositories.models import (
     ModelNotFoundError,
@@ -239,7 +239,7 @@ def lookup_idempotent_inference(
     existing = find_idempotent_prediction(
         session,
         model_id=model_id,
-        request_id=resolve_request_id(request_id),
+        request_id=request_id,
         idempotency_key=idempotency_key,
     )
     if existing is None:
@@ -269,7 +269,8 @@ def log_inference_prediction(
         model_id=uuid.UUID(loaded.model_id),
         model_name=loaded.name,
         artifact_uri=str(loaded.weights_path),
-        request_id=resolve_request_id(request_id),
+        request_id=(request_id or "").strip() or None,
+        correlation_id=get_request_id(),
         idempotency_key=(idempotency_key or "").strip() or None,
         prediction=prediction,
         confidence=confidence,

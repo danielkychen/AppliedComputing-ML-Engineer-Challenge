@@ -92,7 +92,7 @@ def test_init_db_stamps_alembic_version(
 def test_upgrade_head_url_helper(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'helper.db'}"
     head = upgrade_head_url(url)
-    assert head == "0002_source_run_id"
+    assert head == "0003_pred_correlation_id"
 
 
 def test_catalog_migrations_rewrite_old_idempotency_index(catalog_db: Path) -> None:

@@ -21,8 +21,8 @@ from api.utils.logging import (
     JsonFormatter,
     RequestIdFilter,
     get_request_id,
+    normalize_incoming_request_id,
     request_id_ctx,
-    resolve_request_id,
     setup_logging,
 )
 
@@ -204,16 +204,12 @@ def test_main_app_returns_request_id_header() -> None:
         uuid.UUID(generated.headers[REQUEST_ID_HEADER])
 
 
-def test_resolve_request_id_prefers_explicit_then_context() -> None:
-    """Prediction writers fall back to the correlation id when form id is empty."""
-    token = request_id_ctx.set("corr-from-header")
-    try:
-        assert resolve_request_id("form-id") == "form-id"
-        assert resolve_request_id("  ") == "corr-from-header"
-        assert resolve_request_id(None) == "corr-from-header"
-    finally:
-        request_id_ctx.reset(token)
-    assert resolve_request_id(None) is None
+def test_normalize_incoming_request_id_rejects_blank_and_overlong() -> None:
+    """Blank or overlong ``X-Request-ID`` values are replaced by a generated id."""
+    assert normalize_incoming_request_id("gw-1") == "gw-1"
+    assert normalize_incoming_request_id("  ") is None
+    assert normalize_incoming_request_id("x" * 129) is None
+    assert normalize_incoming_request_id("x" * 128) == "x" * 128
 
 
 def test_unhandled_error_response_includes_request_id(
@@ -242,7 +238,7 @@ def test_classify_persists_header_request_id_on_prediction_row(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Classify without a form request_id stores the ``X-Request-ID`` on the row."""
+    """Classify without a form request_id stores ``X-Request-ID`` as correlation_id."""
     from api.main import app
     from models.db.repositories.predictions import list_predictions
     from models.db.session import get_session, init_db, reset_engine
@@ -260,13 +256,97 @@ def test_classify_persists_header_request_id_on_prediction_row(
             files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
             headers={REQUEST_ID_HEADER: correlation_id},
         )
+        listed = client.get(
+            "/api/v1/catalog/predictions",
+            params={"correlation_id": correlation_id},
+        )
     reset_engine()
 
     assert response.status_code == 200, response.text
     assert response.headers[REQUEST_ID_HEADER] == correlation_id
-    assert response.json()["request_id"] == correlation_id
+    assert response.json()["request_id"] is None
 
     with get_session() as session:
         rows = list_predictions(session, model_id=model_id)
     assert len(rows) == 1
-    assert rows[0].request_id == correlation_id
+    assert rows[0].correlation_id == correlation_id
+    assert rows[0].request_id is None
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()) == 1
+    assert listed.json()[0]["correlation_id"] == correlation_id
+
+
+def test_reused_correlation_id_does_not_replay_a_new_image(
+    catalog_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reused ``X-Request-ID`` must not short-circuit a different classify."""
+    from api.main import app
+    from models.db.repositories.predictions import list_predictions
+    from models.db.session import get_session, init_db, reset_engine
+    from models.db.settings import load_database_settings
+    from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+
+    assert catalog_db
+    model_id = _register_classifier(tmp_path, monkeypatch)
+    reset_engine()
+    init_db(load_database_settings())
+    headers = {"X-API-Key": "test-api-key", REQUEST_ID_HEADER: "reused-corr"}
+    with TestClient(app) as client:
+        first = client.post(
+            "/api/v1/classify",
+            files={"file": ("a.jpg", _jpeg_bytes(size=(48, 48)), "image/jpeg")},
+            headers=headers,
+        )
+        second = client.post(
+            "/api/v1/classify",
+            files={"file": ("b.jpg", _jpeg_bytes(size=(32, 32)), "image/jpeg")},
+            headers=headers,
+        )
+    reset_engine()
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert first.json()["prediction_id"] != second.json()["prediction_id"]
+
+    with get_session() as session:
+        rows = list_predictions(session, correlation_id="reused-corr")
+    assert len(rows) == 2
+    assert {str(row.model_id) for row in rows} == {model_id}
+
+
+def test_overlong_request_id_is_replaced_and_classify_succeeds(
+    catalog_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Headers longer than 128 characters are replaced before persistence."""
+    from api.main import app
+    from models.db.repositories.predictions import list_predictions
+    from models.db.session import get_session, init_db, reset_engine
+    from models.db.settings import load_database_settings
+    from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+
+    assert catalog_db
+    model_id = _register_classifier(tmp_path, monkeypatch)
+    reset_engine()
+    init_db(load_database_settings())
+    long_id = "L" * 129
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
+        response = client.post(
+            "/api/v1/classify",
+            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            headers={REQUEST_ID_HEADER: long_id},
+        )
+    reset_engine()
+
+    assert response.status_code == 200, response.text
+    generated = response.headers[REQUEST_ID_HEADER]
+    uuid.UUID(generated)
+    assert generated != long_id
+
+    with get_session() as session:
+        rows = list_predictions(session, model_id=model_id)
+    assert len(rows) == 1
+    assert rows[0].correlation_id == generated

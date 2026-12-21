@@ -20,6 +20,7 @@ from api.utils.logging import (
     ACCESS_LOG_FIELD_NAMES,
     ACCESS_LOGGER_NAME,
     REQUEST_ID_HEADER,
+    normalize_incoming_request_id,
     request_id_ctx,
 )
 
@@ -86,7 +87,7 @@ class RequestLoggingMiddleware:
             return
 
         headers = Headers(scope=scope)
-        incoming = (headers.get(REQUEST_ID_HEADER) or "").strip()
+        incoming = normalize_incoming_request_id(headers.get(REQUEST_ID_HEADER))
         request_id = incoming or str(uuid.uuid4())
         token = request_id_ctx.set(request_id)
         started = time.perf_counter()

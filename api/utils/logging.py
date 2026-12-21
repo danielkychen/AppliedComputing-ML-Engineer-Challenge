@@ -19,6 +19,8 @@ from typing import Any, Final
 
 REQUEST_ID_HEADER: Final[str] = "X-Request-ID"
 ACCESS_LOGGER_NAME: Final[str] = "api.access"
+# Matches ``predictions.request_id`` / ``predictions.correlation_id`` VARCHAR(128).
+MAX_REQUEST_ID_LENGTH: Final[int] = 128
 
 # Shared with G11 and prediction writers; default None outside a request.
 request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
@@ -57,23 +59,22 @@ def get_request_id() -> str | None:
     return request_id_ctx.get()
 
 
-def resolve_request_id(explicit: str | None = None) -> str | None:
-    """Return ``explicit`` when set, otherwise the active correlation id.
+def normalize_incoming_request_id(raw: str | None) -> str | None:
+    """Return a usable incoming request id, or ``None`` when it should be replaced.
 
-    Used by prediction logging so classify/detect persist the gateway/API
-    ``X-Request-ID`` when the form field is omitted. An explicit form value
-    still wins for backward compatibility.
+    Empty values and ids longer than :data:`MAX_REQUEST_ID_LENGTH` are treated as
+    missing so the middleware can generate a UUID that fits the catalog columns.
 
     Args:
-        explicit: Optional client-supplied request id (form or caller).
+        raw: Header value from ``X-Request-ID``, if any.
 
     Returns:
-        The id to persist, or ``None`` when neither source has a value.
+        Stripped id when it is non-empty and within the length limit.
     """
-    stripped = (explicit or "").strip() or None
-    if stripped:
-        return stripped
-    return get_request_id()
+    value = (raw or "").strip()
+    if not value or len(value) > MAX_REQUEST_ID_LENGTH:
+        return None
+    return value
 
 
 class RequestIdFilter(logging.Filter):
