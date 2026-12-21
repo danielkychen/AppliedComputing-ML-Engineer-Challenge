@@ -162,6 +162,13 @@ def collect_pytorch_embeddings(
     return emb
 
 
+# Largest batch one ORT ``session.run`` sees on a dynamic-batch graph. INT8
+# graphs with signed activations fall back to float kernels on AVX2-only
+# CPUs; at 64 images an EfficientNet-B0 run peaks near 2.7 GB, at 16 near
+# 0.7 GB. Splitting a loader batch does not change the logits.
+DEFAULT_ONNX_RUN_BATCH = 16
+
+
 def _static_onnx_batch_size(session: Any) -> int | None:
     """Return a fixed batch dim when the ONNX graph is not dynamic, else None."""
     shape = list(session.get_inputs()[0].shape)
@@ -179,11 +186,22 @@ def _run_onnx_batch(
     images: np.ndarray,
     *,
     static_batch: int | None,
+    max_run_batch: int = DEFAULT_ONNX_RUN_BATCH,
 ) -> np.ndarray:
-    """Run one loader batch through ORT, chunking/padding for static graphs."""
+    """Run one loader batch through ORT, chunking/padding for static graphs.
+
+    Dynamic-batch graphs are fed at most ``max_run_batch`` images per run.
+    """
     if static_batch is None:
-        outputs = session.run(None, {input_name: images})
-        return np.asarray(outputs[0], dtype=np.float64)
+        step = max(1, int(max_run_batch))
+        pieces = [
+            np.asarray(
+                session.run(None, {input_name: images[start : start + step]})[0],
+                dtype=np.float64,
+            )
+            for start in range(0, int(images.shape[0]), step)
+        ]
+        return np.concatenate(pieces, axis=0)
 
     n = int(images.shape[0])
     chunks: list[np.ndarray] = []
