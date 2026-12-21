@@ -1,8 +1,10 @@
 """Sweep ORT static INT8 settings for one optimize config.
 
-For each ``format × activation_type × per_channel × calibrate_method`` variant
+For each ``format × integer scheme × per_channel × calibrate_method`` variant
 the script records CPU p50 latency and accuracy on up to 1,000 eval images,
-then writes ``benchmarks/quant_sweep_<model>.md``.
+then writes ``benchmarks/quant_sweep_<model>.md``. An integer scheme sets the
+activation type, weight type and ``reduce_range`` together (see
+``SWEEP_SCHEMES``).
 
 Example::
 
@@ -66,9 +68,22 @@ from models.validation.metrics import (  # noqa: E402
 
 DEFAULT_EVAL_LIMIT = 1000
 SWEEP_FORMATS = ("qdq", "qoperator")
-SWEEP_ACTIVATION_TYPES = ("quint8", "qint8")
+# (activation_type, weight_type, reduce_range). On x86 CPUs without VNNI,
+# ONNX Runtime multiplies unsigned activations by signed weights with the
+# AVX2 instruction vpmaddubsw, whose 16-bit sums can saturate and wreck
+# accuracy. 7-bit weights (reduce_range) or unsigned weights avoid that.
+# Plain u8s8 stays in the grid as the reference that shows the loss.
+SWEEP_SCHEMES = (
+    ("quint8", "qint8", False),
+    ("quint8", "qint8", True),
+    ("quint8", "quint8", False),
+    ("qint8", "qint8", False),
+)
 SWEEP_PER_CHANNEL = (False, True)
-SWEEP_CALIBRATE_METHODS = ("minmax", "entropy", "percentile")
+# Entropy never beat percentile in the first EfficientNet-B0 and ResNet-50
+# sweeps and calibrates as slowly, so the grid keeps MinMax as the cheap
+# reference and percentile, which clips activation outliers.
+SWEEP_CALIBRATE_METHODS = ("minmax", "percentile")
 
 
 @dataclass(frozen=True)
@@ -78,6 +93,8 @@ class SweepRow:
     name: str
     format: str
     activation_type: str
+    weight_type: str
+    reduce_range: str
     per_channel: str
     calibrate_method: str
     p50_ms: float | None
@@ -169,11 +186,11 @@ def sweep_quantization_base(
 
 
 def iter_sweep_variants(base: QuantizationConfig) -> list[QuantizationConfig]:
-    """Return the B4 grid, keeping weight type and exclude lists from ``base``."""
+    """Return the B4 grid, keeping node and op-type lists from ``base``."""
     variants: list[QuantizationConfig] = []
-    for fmt, activation, per_channel, method in product(
+    for fmt, (activation, weight, reduce_range), per_channel, method in product(
         SWEEP_FORMATS,
-        SWEEP_ACTIVATION_TYPES,
+        SWEEP_SCHEMES,
         SWEEP_PER_CHANNEL,
         SWEEP_CALIBRATE_METHODS,
     ):
@@ -182,6 +199,8 @@ def iter_sweep_variants(base: QuantizationConfig) -> list[QuantizationConfig]:
                 base,
                 format=fmt,
                 activation_type=activation,
+                weight_type=weight,
+                reduce_range=reduce_range,
                 per_channel=per_channel,
                 calibrate_method=method,
             )
@@ -189,11 +208,26 @@ def iter_sweep_variants(base: QuantizationConfig) -> list[QuantizationConfig]:
     return variants
 
 
+def scheme_label(settings: QuantizationConfig) -> str:
+    """Return a short integer-scheme label such as ``u8s8`` or ``u8s8rr``.
+
+    The first pair names the activation type and the second the weight type
+    (``u`` unsigned, ``s`` signed). ``rr`` marks 7-bit weights
+    (``reduce_range``).
+    """
+
+    def _letter(dtype: str) -> str:
+        return "u" if dtype == "quint8" else "s"
+
+    label = f"{_letter(settings.activation_type)}8{_letter(settings.weight_type)}8"
+    return label + ("rr" if settings.reduce_range else "")
+
+
 def variant_name(settings: QuantizationConfig) -> str:
     """Return a stable filename stem for one grid variant."""
     per_channel = "pc1" if settings.per_channel else "pc0"
     return (
-        f"{settings.format}_{settings.activation_type}_"
+        f"{settings.format}_{scheme_label(settings)}_"
         f"{per_channel}_{settings.calibrate_method}"
     )
 
@@ -369,6 +403,10 @@ def _measure_row(
             name=name,
             format="" if settings is None else settings.format,
             activation_type="" if settings is None else settings.activation_type,
+            weight_type="" if settings is None else settings.weight_type,
+            reduce_range=(
+                "" if settings is None else str(settings.reduce_range).lower()
+            ),
             per_channel="" if settings is None else str(settings.per_channel).lower(),
             calibrate_method="" if settings is None else settings.calibrate_method,
             p50_ms=p50_ms,
@@ -380,6 +418,10 @@ def _measure_row(
             name=name,
             format="" if settings is None else settings.format,
             activation_type="" if settings is None else settings.activation_type,
+            weight_type="" if settings is None else settings.weight_type,
+            reduce_range=(
+                "" if settings is None else str(settings.reduce_range).lower()
+            ),
             per_channel="" if settings is None else str(settings.per_channel).lower(),
             calibrate_method="" if settings is None else settings.calibrate_method,
             p50_ms=None,
@@ -435,10 +477,11 @@ def write_sweep_markdown(
         f"- ORT: {environment.get('ort_version') or 'unknown'}",
         "",
         (
-            f"| variant | format | activation_type | per_channel | "
-            f"calibrate_method | p50_ms | {metric} | delta_vs_fp32 | error |"
+            f"| variant | format | activation_type | weight_type | reduce_range | "
+            f"per_channel | calibrate_method | p50_ms | {metric} | "
+            f"delta_vs_fp32 | error |"
         ),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in rows:
         p50 = "" if row.p50_ms is None else f"{row.p50_ms:.3f}"
@@ -447,7 +490,8 @@ def write_sweep_markdown(
         error = markdown_table_cell(row.error)
         lines.append(
             f"| {row.name} | {row.format} | {row.activation_type} | "
-            f"{row.per_channel} | {row.calibrate_method} | {p50} | "
+            f"{row.weight_type} | {row.reduce_range} | {row.per_channel} | "
+            f"{row.calibrate_method} | {p50} | "
             f"{accuracy} | {delta} | {error} |"
         )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -530,6 +574,8 @@ def run_quant_sweep(
                     name=name,
                     format=settings.format,
                     activation_type=settings.activation_type,
+                    weight_type=settings.weight_type,
+                    reduce_range=str(settings.reduce_range).lower(),
                     per_channel=str(settings.per_channel).lower(),
                     calibrate_method=settings.calibrate_method,
                     p50_ms=None,

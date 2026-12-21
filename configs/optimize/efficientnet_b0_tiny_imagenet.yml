@@ -24,6 +24,18 @@ export:
   batch_size: 1
   opset: 18
 
+# INT8 settings for x86 CPUs without VNNI, from the B4 sweeps. Unsigned
+# activations times signed 8-bit weights can saturate in ONNX Runtime's AVX2
+# kernel, so weights use 7 bits (reduce_range). Percentile calibration clips
+# the ReLU / SiLU activation outliers that MinMax keeps.
+quantization:
+  format: qdq
+  activation_type: quint8
+  weight_type: qint8
+  per_channel: true
+  reduce_range: true
+  calibrate_method: percentile
+
 benchmark:
   warmup: 10
   runs: 100

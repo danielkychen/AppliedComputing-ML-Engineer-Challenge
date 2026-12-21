@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import torch
+import yaml
 from PIL import Image
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -34,8 +35,10 @@ from scripts.quant_sweep import (
     iter_sweep_variants,
     markdown_table_cell,
     run_quant_sweep,
+    scheme_label,
     sibling_validate_config_path,
     sweep_quantization_base,
+    variant_name,
     write_sweep_markdown,
 )
 
@@ -54,13 +57,43 @@ def _tiny_calib_loader(*, n: int = 16, image_size: int = 32):
 
 def test_iter_sweep_variants_covers_full_grid():
     variants = iter_sweep_variants(QuantizationConfig())
-    assert len(variants) == 24
+    assert len(variants) == 32
     keys = {
-        (item.format, item.activation_type, item.per_channel, item.calibrate_method)
+        (
+            item.format,
+            item.activation_type,
+            item.weight_type,
+            item.reduce_range,
+            item.per_channel,
+            item.calibrate_method,
+        )
         for item in variants
     }
-    assert len(keys) == 24
-    assert all(item.weight_type == "qint8" for item in variants)
+    assert len(keys) == 32
+    assert {item.calibrate_method for item in variants} == {"minmax", "percentile"}
+
+
+def test_sweep_grid_includes_overflow_safe_schemes():
+    variants = iter_sweep_variants(QuantizationConfig())
+    schemes = {scheme_label(item) for item in variants}
+    assert schemes == {"u8s8", "u8s8rr", "u8u8", "s8s8"}
+    names = {variant_name(item) for item in variants}
+    assert len(names) == 32
+    assert "qdq_u8s8rr_pc1_percentile" in names
+    assert "qoperator_u8u8_pc0_minmax" in names
+
+
+def test_shipped_classifier_configs_avoid_avx2_overflow():
+    root = Path(__file__).resolve().parents[2] / "configs" / "optimize"
+    for stem in ("efficientnet_b0_tiny_imagenet", "resnet50_cifar100"):
+        raw = yaml.safe_load((root / f"{stem}.yml").read_text(encoding="utf-8"))
+        quant = QuantizationConfig(**raw["quantization"])
+        unsigned_by_signed = (
+            quant.activation_type == "quint8" and quant.weight_type == "qint8"
+        )
+        assert not unsigned_by_signed or quant.reduce_range, stem
+        assert quant.per_channel, stem
+        assert quant.calibrate_method == "percentile", stem
 
 
 def _write_tiny_yolo_fp32_onnx(path: Path) -> Path:
@@ -255,11 +288,13 @@ def test_write_sweep_markdown_keeps_multiline_errors_on_one_row(tmp_path: Path):
         config_path=Path("configs/optimize/efficientnet_b0_tiny_imagenet.yml"),
         config=config,
         rows=[
-            SweepRow("fp32", "", "", "", "", 1.0, 0.5, 0.0),
+            SweepRow("fp32", "", "", "", "", "", "", 1.0, 0.5, 0.0),
             SweepRow(
-                "qdq_qint8_pc0_minmax",
+                "qdq_s8s8_pc0_minmax",
                 "qdq",
                 "qint8",
+                "qint8",
+                "false",
                 "false",
                 "minmax",
                 None,
@@ -268,11 +303,13 @@ def test_write_sweep_markdown_keeps_multiline_errors_on_one_row(tmp_path: Path):
                 error="ORT failed\nline2 | extra\nline3",
             ),
             SweepRow(
-                "qdq_qint8_pc0_entropy",
+                "qdq_u8s8rr_pc0_percentile",
                 "qdq",
+                "quint8",
                 "qint8",
+                "true",
                 "false",
-                "entropy",
+                "percentile",
                 2.0,
                 0.4,
                 0.1,
@@ -290,19 +327,23 @@ def test_write_sweep_markdown_keeps_multiline_errors_on_one_row(tmp_path: Path):
         and "---" not in line
     ]
     assert len(rows) == 3
-    assert rows[1].startswith("| qdq_qint8_pc0_minmax |")
+    assert rows[1].startswith("| qdq_s8s8_pc0_minmax |")
     assert "ORT failed line2 \\| extra line3" in rows[1]
     assert "\\\\|" not in rows[1]
-    assert rows[2].startswith("| qdq_qint8_pc0_entropy |")
+    assert rows[2].startswith(
+        "| qdq_u8s8rr_pc0_percentile | qdq | quint8 | qint8 | true | false |"
+    )
     assert "\nline2" not in text
 
 
 def test_failed_sweep_error_is_escaped_once_when_written(tmp_path: Path):
     raw = "ORT failed: expected |a| got |b|"
     row = SweepRow(
-        "qdq_qint8_pc0_minmax",
+        "qdq_s8s8_pc0_minmax",
         "qdq",
         "qint8",
+        "qint8",
+        "false",
         "false",
         "minmax",
         None,
@@ -336,9 +377,7 @@ def test_failed_sweep_error_is_escaped_once_when_written(tmp_path: Path):
     )
     text = output.read_text(encoding="utf-8")
     failed = next(
-        line
-        for line in text.splitlines()
-        if line.startswith("| qdq_qint8_pc0_minmax |")
+        line for line in text.splitlines() if line.startswith("| qdq_s8s8_pc0_minmax |")
     )
     assert failed.endswith("| ORT failed: expected \\|a\\| got \\|b\\| |")
     assert "\\\\|" not in failed
@@ -496,12 +535,12 @@ def test_quant_sweep_tiny_efficientnet_under_30s(tmp_path: Path, monkeypatch):
         and not line.startswith("| variant")
         and "---" not in line
     ]
-    assert len(rows) == 25
+    assert len(rows) == 33
     for line in rows:
         cells = [cell.strip() for cell in line.strip("|").split("|")]
         assert cells[-1] == ""
-        assert cells[5] != ""
-        assert cells[6] != ""
+        assert cells[7] != ""
+        assert cells[8] != ""
     assert elapsed < 30.0
 
 
