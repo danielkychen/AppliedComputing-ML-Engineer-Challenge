@@ -1,0 +1,317 @@
+"""Prometheus metrics middleware, registry helpers and scrape endpoint.
+
+Defines the HTTP request series plus the inference, fallback, cache,
+rate-limit and batch-queue series later PRs (G3, G5, G9, G10, G11) will
+increment. Helpers below are the stable call sites those PRs should use.
+
+When ``PROMETHEUS_MULTIPROC_DIR`` is set (several Uvicorn workers), the
+scrape handler merges per-process metric files via
+``MultiProcessCollector``. Call :func:`mark_worker_dead` on shutdown so
+dead worker files are dropped from the merge.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from typing import Any
+
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+    multiprocess,
+)
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+# Paths that must stay open for probes/scrapers and should not inflate traffic.
+_SKIP_PATHS = frozenset({"/api/v1/metrics", "/metrics"})
+
+# HTTP traffic (middleware).
+HTTP_REQUESTS_TOTAL = Counter(
+    "http_requests_total",
+    "Total HTTP requests handled by the API.",
+    labelnames=("method", "route", "status"),
+)
+HTTP_REQUEST_DURATION_SECONDS = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request latency in seconds.",
+    labelnames=("method", "route", "status"),
+)
+
+# Inference latency (G3): model / version / export format.
+INFERENCE_DURATION_SECONDS = Histogram(
+    "inference_duration_seconds",
+    "Model inference latency in seconds.",
+    labelnames=("model", "version", "format"),
+    buckets=(
+        0.005,
+        0.01,
+        0.025,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1.0,
+        2.5,
+        5.0,
+        10.0,
+    ),
+)
+
+# Fallback when a preferred format fails (G5).
+FALLBACK_TOTAL = Counter(
+    "model_fallback_total",
+    "Count of inference fallbacks to an alternate format.",
+    labelnames=("model", "version", "from_format", "to_format"),
+)
+
+# Result / metadata cache (G10).
+CACHE_REQUESTS_TOTAL = Counter(
+    "cache_requests_total",
+    "Cache lookups by outcome.",
+    labelnames=("result",),  # hit | miss
+)
+
+# Tiered rate limiting (G9).
+RATE_LIMIT_REJECTIONS_TOTAL = Counter(
+    "rate_limit_rejections_total",
+    "Requests rejected by the tiered rate limiter.",
+    labelnames=("tier",),
+)
+
+# Batch job queue depth (G11). livesum so multi-worker gauges add if needed.
+BATCH_QUEUE_DEPTH = Gauge(
+    "batch_queue_depth",
+    "Depth of the batch job queue.",
+    labelnames=("queue",),
+    multiprocess_mode="livesum",
+)
+
+
+def observe_inference_duration(
+    *,
+    model: str,
+    version: str,
+    format: str,
+    duration_seconds: float,
+) -> None:
+    """Record one inference latency sample (G3).
+
+    Args:
+        model: Serving model family name.
+        version: Bundle / registry version string.
+        format: Export format label (for example ``onnx`` or ``onnx_int8``).
+        duration_seconds: Wall time spent in inference.
+    """
+    INFERENCE_DURATION_SECONDS.labels(
+        model=model,
+        version=version,
+        format=format,
+    ).observe(duration_seconds)
+
+
+def inc_fallback(
+    *,
+    model: str,
+    version: str,
+    from_format: str,
+    to_format: str,
+) -> None:
+    """Increment the fallback counter when a format fails over (G5).
+
+    Args:
+        model: Serving model family name.
+        version: Bundle / registry version string.
+        from_format: Format that failed.
+        to_format: Format used after fallback.
+    """
+    FALLBACK_TOTAL.labels(
+        model=model,
+        version=version,
+        from_format=from_format,
+        to_format=to_format,
+    ).inc()
+
+
+def record_cache_hit() -> None:
+    """Record a cache hit for the result or metadata cache (G10)."""
+    CACHE_REQUESTS_TOTAL.labels(result="hit").inc()
+
+
+def record_cache_miss() -> None:
+    """Record a cache miss for the result or metadata cache (G10)."""
+    CACHE_REQUESTS_TOTAL.labels(result="miss").inc()
+
+
+def inc_rate_limit_rejection(*, tier: str) -> None:
+    """Increment when a request is rejected for exceeding its tier (G9).
+
+    Args:
+        tier: API key tier (for example ``free``, ``pro``, ``internal``).
+    """
+    RATE_LIMIT_REJECTIONS_TOTAL.labels(tier=tier).inc()
+
+
+def set_batch_queue_depth(*, depth: int | float, queue: str = "default") -> None:
+    """Set the observed batch queue depth (G11).
+
+    Args:
+        depth: Current queue length.
+        queue: Queue name when more than one queue is used.
+    """
+    BATCH_QUEUE_DEPTH.labels(queue=queue).set(depth)
+
+
+def mark_worker_dead() -> None:
+    """Drop this process from the multiprocess scrape merge on shutdown."""
+    multiproc_dir = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+    if not multiproc_dir:
+        return
+    multiprocess.mark_process_dead(os.getpid(), path=multiproc_dir)
+
+
+def render_metrics() -> tuple[bytes, str]:
+    """Render the current registry as Prometheus text.
+
+    Returns:
+        ``(body, content_type)`` suitable for an HTTP response. Uses
+        multiprocess aggregation when ``PROMETHEUS_MULTIPROC_DIR`` is set.
+    """
+    multiproc_dir = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+    if multiproc_dir:
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry, path=multiproc_dir)
+        return generate_latest(registry), CONTENT_TYPE_LATEST
+    return generate_latest(), CONTENT_TYPE_LATEST
+
+
+async def metrics_endpoint(_request: Request) -> Response:
+    """Serve Prometheus scrape output at ``GET /api/v1/metrics``."""
+    body, content_type = render_metrics()
+    return Response(content=body, media_type=content_type)
+
+
+def _route_label(scope: Scope) -> str:
+    """Return a low-cardinality route template for the matched request.
+
+    FastAPI ``include_router`` keeps ``route.path`` without the mount prefix
+    (for example ``/classify`` instead of ``/api/v1/classify``). Build the
+    label from the full URL path and substitute ``path_params`` so catalog
+    IDs do not explode cardinality.
+    """
+    if scope.get("route") is None:
+        return "unmatched"
+    path = scope.get("path")
+    if not isinstance(path, str) or not path:
+        return "unmatched"
+    path_params = scope.get("path_params") or {}
+    if not path_params:
+        return path
+    label = path
+    for name, value in sorted(
+        path_params.items(),
+        key=lambda item: len(str(item[1])),
+        reverse=True,
+    ):
+        label = label.replace(str(value), "{" + name + "}", 1)
+    return label
+
+
+class PrometheusMiddleware:
+    """ASGI middleware that records HTTP request count and latency."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap ``app`` with request metrics collection.
+
+        Args:
+            app: Next ASGI application in the stack.
+        """
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Measure one HTTP request and forward all other ASGI message types."""
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if path in _SKIP_PATHS:
+            await self.app(scope, receive, send)
+            return
+
+        method = scope.get("method", "GET")
+        status_code = 500
+        started = time.perf_counter()
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            elapsed = time.perf_counter() - started
+            route = _route_label(scope)
+            status = str(status_code)
+            HTTP_REQUESTS_TOTAL.labels(
+                method=method,
+                route=route,
+                status=status,
+            ).inc()
+            HTTP_REQUEST_DURATION_SECONDS.labels(
+                method=method,
+                route=route,
+                status=status,
+            ).observe(elapsed)
+
+
+def attach_metrics(app: Any, *, path: str = "/api/v1/metrics") -> None:
+    """Register middleware and the scrape route on ``app``.
+
+    Keeps ``api.main`` to a one-liner so parallel G-series PRs only touch a
+    small registration block.
+
+    Args:
+        app: FastAPI application instance.
+        path: Scrape path (default ``/api/v1/metrics``).
+    """
+    app.add_middleware(PrometheusMiddleware)
+    app.add_api_route(
+        path,
+        metrics_endpoint,
+        methods=["GET"],
+        include_in_schema=True,
+        tags=["monitoring"],
+        name="metrics",
+    )
+
+
+# Explicit re-export list for ``from api.middleware.monitoring import *`` users.
+__all__ = [
+    "BATCH_QUEUE_DEPTH",
+    "CACHE_REQUESTS_TOTAL",
+    "FALLBACK_TOTAL",
+    "HTTP_REQUEST_DURATION_SECONDS",
+    "HTTP_REQUESTS_TOTAL",
+    "INFERENCE_DURATION_SECONDS",
+    "PrometheusMiddleware",
+    "RATE_LIMIT_REJECTIONS_TOTAL",
+    "attach_metrics",
+    "inc_fallback",
+    "inc_rate_limit_rejection",
+    "mark_worker_dead",
+    "metrics_endpoint",
+    "observe_inference_duration",
+    "record_cache_hit",
+    "record_cache_miss",
+    "render_metrics",
+    "set_batch_queue_depth",
+]

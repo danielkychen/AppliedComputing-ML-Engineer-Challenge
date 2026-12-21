@@ -1,0 +1,130 @@
+"""Prometheus scrape endpoint and metric helper labels (G8)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from api.middleware import monitoring as monitoring_mod
+from api.middleware.monitoring import (
+    inc_fallback,
+    inc_rate_limit_rejection,
+    observe_inference_duration,
+    record_cache_hit,
+    record_cache_miss,
+    render_metrics,
+    set_batch_queue_depth,
+)
+from models.db.session import init_db, reset_engine
+from models.db.settings import load_database_settings
+from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+
+
+@pytest.fixture
+def api_client(catalog_db: Path) -> TestClient:
+    from api.main import app
+
+    reset_engine()
+    init_db(load_database_settings())
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
+        yield client
+    reset_engine()
+
+
+def _metrics_text(client: TestClient) -> str:
+    response = client.get("/api/v1/metrics")
+    assert response.status_code == 200, response.text
+    assert "text/plain" in response.headers.get("content-type", "")
+    return response.text
+
+
+def test_metrics_endpoint_is_open_without_api_key(catalog_db: Path) -> None:
+    from api.main import app
+
+    reset_engine()
+    init_db(load_database_settings())
+    with TestClient(app) as client:
+        response = client.get("/api/v1/metrics")
+    reset_engine()
+    assert response.status_code == 200
+    assert "# HELP" in response.text or "http_requests_total" in response.text
+
+
+def test_metrics_after_classify_include_request_and_inference_series(
+    api_client: TestClient,
+    tmp_path: Path,
+    catalog_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Classify traffic is counted; inference helper labels match the plan."""
+    _register_classifier(tmp_path, monkeypatch)
+    response = api_client.post(
+        "/api/v1/classify",
+        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        data={"idempotency_key": "metrics-classify-1"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    # G3 will call this from the ONNX path; exercise the helper with the
+    # labels that scrape/Grafana expect after a classify.
+    observe_inference_duration(
+        model=body["model_name"],
+        version="1",
+        format="onnx",
+        duration_seconds=max(float(body["latency_ms"]) / 1000.0, 0.001),
+    )
+
+    text = _metrics_text(api_client)
+    assert "http_requests_total" in text
+    assert 'route="/api/v1/classify"' in text
+    assert 'method="POST"' in text
+    assert 'status="200"' in text
+    assert "http_request_duration_seconds" in text
+
+    assert "inference_duration_seconds" in text
+    assert f'model="{body["model_name"]}"' in text
+    assert 'version="1"' in text
+    assert 'format="onnx"' in text
+
+
+def test_helper_metrics_export_expected_labels(api_client: TestClient) -> None:
+    """Fallback, cache, rate-limit and queue helpers emit their label sets."""
+    inc_fallback(
+        model="demo",
+        version="1",
+        from_format="onnx_int8",
+        to_format="onnx",
+    )
+    record_cache_hit()
+    record_cache_miss()
+    inc_rate_limit_rejection(tier="free")
+    set_batch_queue_depth(depth=3, queue="default")
+
+    text = _metrics_text(api_client)
+    assert "model_fallback_total" in text
+    assert 'from_format="onnx_int8"' in text
+    assert 'to_format="onnx"' in text
+    assert "cache_requests_total" in text
+    assert 'result="hit"' in text
+    assert 'result="miss"' in text
+    assert "rate_limit_rejections_total" in text
+    assert 'tier="free"' in text
+    assert "batch_queue_depth" in text
+    assert 'queue="default"' in text
+
+
+def test_render_metrics_multiprocess_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scrape uses MultiProcessCollector when PROMETHEUS_MULTIPROC_DIR is set."""
+    multiproc_dir = tmp_path / "prom"
+    multiproc_dir.mkdir()
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(multiproc_dir))
+    body, content_type = render_metrics()
+    assert isinstance(body, bytes)
+    assert "text/plain" in content_type
+    monitoring_mod.mark_worker_dead()
