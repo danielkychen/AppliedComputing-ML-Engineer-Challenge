@@ -17,6 +17,7 @@ from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
+from redis.exceptions import WatchError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -52,6 +53,7 @@ EXEMPT_PATHS = frozenset(
 )
 
 _REDIS_KEY_PREFIX = "ratelimit:"
+_REDIS_WATCH_RETRIES = 16
 _HEADER_LIMIT = "X-RateLimit-Limit"
 _HEADER_REMAINING = "X-RateLimit-Remaining"
 _HEADER_RESET = "X-RateLimit-Reset"
@@ -315,42 +317,55 @@ def _redis_check(
     """
     redis_key = f"{_REDIS_KEY_PREFIX}{bucket_key}"
     window_start = now - window_seconds
+    # Check the window under WATCH, then add only when a slot remains.
     # Unique members keep two requests in the same microsecond from collapsing
-    # into one sorted-set entry. MULTI/EXEC makes the add-and-count atomic;
-    # fakeredis supports this without a Lua engine.
-    member = uuid.uuid4().hex
-    pipe = client.pipeline(transaction=True)
-    pipe.zremrangebyscore(redis_key, 0, window_start)
-    pipe.zadd(redis_key, {member: now})
-    pipe.expire(redis_key, window_seconds + 1)
-    pipe.zcard(redis_key)
-    pipe.zrange(redis_key, 0, 0, withscores=True)
-    _, _, _, count, oldest_members = pipe.execute()
-    count = int(count)
-    if oldest_members:
-        reset_at = int(float(oldest_members[0][1]) + window_seconds)
-    else:
-        reset_at = int(now + window_seconds)
-    if count > limit:
-        client.zrem(redis_key, member)
-        retry_after = max(1, reset_at - int(now))
-        return RateLimitDecision(
-            allowed=False,
-            limit=limit,
-            remaining=0,
-            reset_at=reset_at,
-            retry_after=retry_after,
-            backend="redis",
-        )
-    remaining = max(0, limit - count)
-    return RateLimitDecision(
-        allowed=True,
-        limit=limit,
-        remaining=remaining,
-        reset_at=reset_at,
-        retry_after=0,
-        backend="redis",
-    )
+    # into one sorted-set entry. fakeredis supports WATCH without a Lua engine.
+    for _ in range(_REDIS_WATCH_RETRIES):
+        pipe = client.pipeline()
+        try:
+            pipe.watch(redis_key)
+            pipe.zremrangebyscore(redis_key, 0, window_start)
+            count = int(pipe.zcard(redis_key))
+            oldest_members = pipe.zrange(redis_key, 0, 0, withscores=True)
+            if oldest_members:
+                reset_at = int(float(oldest_members[0][1]) + window_seconds)
+            else:
+                reset_at = int(now + window_seconds)
+            if count >= limit:
+                pipe.unwatch()
+                retry_after = max(1, reset_at - int(now))
+                return RateLimitDecision(
+                    allowed=False,
+                    limit=limit,
+                    remaining=0,
+                    reset_at=reset_at,
+                    retry_after=retry_after,
+                    backend="redis",
+                )
+            member = uuid.uuid4().hex
+            pipe.multi()
+            pipe.zadd(redis_key, {member: now})
+            pipe.expire(redis_key, window_seconds + 1)
+            pipe.zcard(redis_key)
+            pipe.zrange(redis_key, 0, 0, withscores=True)
+            try:
+                _, _, new_count, oldest_members = pipe.execute()
+            except WatchError:
+                continue
+            remaining = max(0, limit - int(new_count))
+            if oldest_members:
+                reset_at = int(float(oldest_members[0][1]) + window_seconds)
+            return RateLimitDecision(
+                allowed=True,
+                limit=limit,
+                remaining=remaining,
+                reset_at=reset_at,
+                retry_after=0,
+                backend="redis",
+            )
+        finally:
+            pipe.reset()
+    raise RuntimeError("rate limit Redis watch retries exhausted")
 
 
 def check_rate_limit(
