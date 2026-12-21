@@ -41,6 +41,7 @@ from models.optimization.config import (  # noqa: E402
 )
 from models.optimization.onnx_export import export_classifier_onnx  # noqa: E402
 from models.optimization.ort_quantize import (  # noqa: E402
+    DEFAULT_CALIBRATION_MEMORY_MB,
     build_calibration_loader,
     build_yolo_calibration_loader,
     quantize_onnx_static,
@@ -116,6 +117,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--output",
         default=None,
         help=("Markdown report path. Default: benchmarks/quant_sweep_<config-stem>.md"),
+    )
+    parser.add_argument(
+        "--calib-memory-mb",
+        type=int,
+        default=DEFAULT_CALIBRATION_MEMORY_MB,
+        help=(
+            "Memory one INT8 calibration chunk may use, in MiB. Calibration "
+            "runs in chunks of images that fit. Default: 1024."
+        ),
     )
     parser.add_argument(
         "--allow-dirty",
@@ -453,6 +463,7 @@ def run_quant_sweep(
     calib_loader: DataLoader | None = None,
     eval_loader: DataLoader | None = None,
     validate_config_path: Path | None = None,
+    calib_memory_mb: int = DEFAULT_CALIBRATION_MEMORY_MB,
 ) -> Path:
     """Run the INT8 grid for ``config`` and write the markdown report.
 
@@ -464,6 +475,7 @@ def run_quant_sweep(
         calib_loader: Optional calibration loader (tests).
         eval_loader: Optional classifier eval loader (tests).
         validate_config_path: Optional validate YAML override.
+        calib_memory_mb: Memory one calibration chunk may use, in MiB.
 
     Returns:
         ``output`` after the report is written.
@@ -510,6 +522,7 @@ def run_quant_sweep(
                 loader,
                 num_samples=num_samples,
                 quantization=settings,
+                memory_mb=calib_memory_mb,
             )
         except Exception as exc:  # noqa: BLE001 — keep the rest of the grid
             rows.append(
@@ -567,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         config_path=config_path,
         output=output,
         eval_limit=int(args.eval_limit),
+        calib_memory_mb=int(args.calib_memory_mb),
     )
     print(f"Wrote {written}")
     return 0
