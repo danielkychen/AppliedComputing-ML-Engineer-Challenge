@@ -223,7 +223,7 @@ On x86 CPUs, ONNX Runtime's fast path is usually unsigned activations with signe
 
 **Change:**
 
-- Add `scripts/quant_sweep.py`, run as `make quant-sweep CONFIG=…`. For one optimize config it runs a small grid of format × activation type × per-channel × calibration method. For each variant it records p50 latency (from A2) and top-1 on 1,000 eval images.
+- Add `scripts/quant_sweep.py`, run as `make quant-sweep CONFIG=…`. For one optimize config it runs a small grid of format × integer scheme (activation type, weight type and `reduce_range`) × per-channel × calibration method. For each variant it records p50 latency (from A2) and top-1 on 1,000 eval images.
 - Write `benchmarks/quant_sweep_<model>.md`.
 - Make the winning settings the defaults in the shipped classifier configs.
 - YOLO: check what Ultralytics' `int8=True` ONNX export actually does. If it is not static INT8:
@@ -676,7 +676,7 @@ D3, E4, E5 and E6 come after step 8, because they use E3's results.
 - [x] **2. C6, measure speed:** run `make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet_timing.yml` and note the train images per second and the `model_uri=` line. Result: 3.97 images per second with bf16, `models:/efficientnet_b0_tiny_imagenet_timing/1`.
 - [ ] **3. C7, confirm the speed:** after C7 merges, repeat step 2. Expect about 20 images per second. If it is much lower, recalculate the epochs (hours × 3,600 × images per second ÷ 90,000) before step 4.
 - [ ] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights.
-- [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults and the sweep tables.
+- [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults and the sweep tables. The first EfficientNet-B0 and ResNet-50 sweeps (Dec 20) lost most of their top-1 to integer overflow on this AVX2-only CPU, so the grid now includes 7-bit and unsigned weights and the classifier configs default to `u8s8` with `reduce_range` and percentile calibration. Rerun both classifier sweeps with the new grid before YOLOv8n.
 - [ ] **6. E3, run the pipeline:** on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
 - [ ] **7. E3, calibrate drift:** run `uv run python scripts/drift_calibration.py --config configs/drift/<model>.yml` for the two classifiers. Commit after each run, because the script refuses a dirty tree.
 - [ ] **8. E3, publish the results:** run `make benchmarks`, then commit `benchmarks/` and the reports. `reports/part1/` is gitignored, so add it with `git add -f reports/part1`.
