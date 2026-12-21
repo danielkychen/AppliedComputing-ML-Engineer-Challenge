@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from api.middleware import monitoring as monitoring_mod
 from api.middleware.monitoring import (
@@ -19,13 +22,47 @@ from api.middleware.monitoring import (
 )
 from models.db.session import init_db, reset_engine
 from models.db.settings import load_database_settings
-from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
+
+
+def _jpeg_bytes(*, size: tuple[int, int] = (48, 48)) -> bytes:
+    image = Image.fromarray(
+        np.zeros((*size, 3), dtype=np.uint8),
+        mode="RGB",
+    )
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG")
+    return buf.getvalue()
 
 
 @pytest.fixture
-def api_client(catalog_db: Path) -> TestClient:
+def serving_bundles(tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch):
+    """Tiny classifier bundle so classify metrics tests can hit ONNX inference."""
+    models_dir = tmp_path / "serving" / "models"
+    clf_id = register_catalog_for_bundle(
+        name="tiny_classifier",
+        model_type="classification",
+        weights=tmp_path / "clf.pt",
+    )
+    write_bundle(
+        models_dir,
+        name="tiny_classifier",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=clf_id,
+    )
+    monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
+    return {"models_dir": models_dir, "classifier_id": clf_id}
+
+
+@pytest.fixture
+def api_client(catalog_db: Path, serving_bundles: dict) -> TestClient:
     from api.main import app
 
+    assert serving_bundles
     reset_engine()
     init_db(load_database_settings())
     with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
@@ -40,9 +77,13 @@ def _metrics_text(client: TestClient) -> str:
     return response.text
 
 
-def test_metrics_endpoint_is_open_without_api_key(catalog_db: Path) -> None:
+def test_metrics_endpoint_is_open_without_api_key(
+    catalog_db: Path,
+    serving_bundles: dict,
+) -> None:
     from api.main import app
 
+    assert serving_bundles
     reset_engine()
     init_db(load_database_settings())
     with TestClient(app) as client:
@@ -54,16 +95,12 @@ def test_metrics_endpoint_is_open_without_api_key(catalog_db: Path) -> None:
 
 def test_metrics_after_classify_include_request_and_inference_series(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Classify traffic is counted; inference helper labels match the plan."""
-    _register_classifier(tmp_path, monkeypatch)
     response = api_client.post(
         "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-        data={"idempotency_key": "metrics-classify-1"},
+        data={"name": "tiny_classifier", "idempotency_key": "metrics-classify-1"},
     )
     assert response.status_code == 200, response.text
     body = response.json()

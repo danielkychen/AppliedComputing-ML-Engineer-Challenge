@@ -22,3 +22,9 @@ canvas filled with 114, then divides pixels by 255.
 
 Generated bundles are gitignored. Rebuild them from the catalog after Part 1
 optimize and validate have produced the three models.
+
+The API loads bundles from `SERVING_MODELS_DIR` (default `serving/models`) at
+startup. G2 always writes `default_format: fp32`. Override per model with
+`SERVING_FORMAT_OVERRIDES` (for example `yolov8n=int8`) so YOLO can serve INT8
+without rebuilding the bundle. `SERVING_INTRA_OP_NUM_THREADS` sets ONNX Runtime
+`intra_op_num_threads` (`0` keeps the runtime default).

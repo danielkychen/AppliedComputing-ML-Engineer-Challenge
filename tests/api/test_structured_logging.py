@@ -294,34 +294,75 @@ def test_unhandled_error_response_includes_request_id(
     assert records[-1].status == 500
 
 
-def test_classify_persists_header_request_id_on_prediction_row(
-    catalog_db: Path,
+@pytest.fixture
+def classify_client(
     tmp_path: Path,
+    catalog_db: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Classify without a form request_id stores ``X-Request-ID`` as correlation_id."""
+) -> Any:
+    """ONNX classify client with a tiny catalog-backed serving bundle."""
     from api.main import app
-    from models.db.repositories.predictions import list_predictions
-    from models.db.session import get_session, init_db, reset_engine
+    from models.db.session import init_db, reset_engine
     from models.db.settings import load_database_settings
-    from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+    from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
 
-    assert catalog_db  # fixture enables the isolated SQLite catalog
-    model_id = _register_classifier(tmp_path, monkeypatch)
+    assert catalog_db
+    models_dir = tmp_path / "serving" / "models"
+    model_id = register_catalog_for_bundle(
+        name="tiny_classifier",
+        model_type="classification",
+        weights=tmp_path / "clf.pt",
+    )
+    write_bundle(
+        models_dir,
+        name="tiny_classifier",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=model_id,
+    )
+    monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
     reset_engine()
     init_db(load_database_settings())
-    correlation_id = "gw-classify-corr"
     with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
-        response = client.post(
-            "/api/v1/classify",
-            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-            headers={REQUEST_ID_HEADER: correlation_id},
-        )
-        listed = client.get(
-            "/api/v1/catalog/predictions",
-            params={"correlation_id": correlation_id},
-        )
+        yield client, model_id
     reset_engine()
+
+
+def _jpeg_bytes(*, size: tuple[int, int] = (48, 48)) -> bytes:
+    """Minimal JPEG payload for classify correlation tests."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    image = Image.fromarray(np.zeros((*size, 3), dtype=np.uint8), mode="RGB")
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def test_classify_persists_header_request_id_on_prediction_row(
+    classify_client: tuple[TestClient, str],
+) -> None:
+    """Classify without a form request_id stores ``X-Request-ID`` as correlation_id."""
+    from models.db.repositories.predictions import list_predictions
+    from models.db.session import get_session
+
+    client, model_id = classify_client
+    correlation_id = "gw-classify-corr"
+    response = client.post(
+        "/api/v1/classify",
+        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        data={"name": "tiny_classifier"},
+        headers={REQUEST_ID_HEADER: correlation_id},
+    )
+    listed = client.get(
+        "/api/v1/catalog/predictions",
+        params={"correlation_id": correlation_id},
+    )
 
     assert response.status_code == 200, response.text
     assert response.headers[REQUEST_ID_HEADER] == correlation_id
@@ -338,34 +379,26 @@ def test_classify_persists_header_request_id_on_prediction_row(
 
 
 def test_reused_correlation_id_does_not_replay_a_new_image(
-    catalog_db: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    classify_client: tuple[TestClient, str],
 ) -> None:
     """A reused ``X-Request-ID`` must not short-circuit a different classify."""
-    from api.main import app
     from models.db.repositories.predictions import list_predictions
-    from models.db.session import get_session, init_db, reset_engine
-    from models.db.settings import load_database_settings
-    from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+    from models.db.session import get_session
 
-    assert catalog_db
-    model_id = _register_classifier(tmp_path, monkeypatch)
-    reset_engine()
-    init_db(load_database_settings())
-    headers = {"X-API-Key": "test-api-key", REQUEST_ID_HEADER: "reused-corr"}
-    with TestClient(app) as client:
-        first = client.post(
-            "/api/v1/classify",
-            files={"file": ("a.jpg", _jpeg_bytes(size=(48, 48)), "image/jpeg")},
-            headers=headers,
-        )
-        second = client.post(
-            "/api/v1/classify",
-            files={"file": ("b.jpg", _jpeg_bytes(size=(32, 32)), "image/jpeg")},
-            headers=headers,
-        )
-    reset_engine()
+    client, model_id = classify_client
+    headers = {REQUEST_ID_HEADER: "reused-corr"}
+    first = client.post(
+        "/api/v1/classify",
+        files={"file": ("a.jpg", _jpeg_bytes(size=(48, 48)), "image/jpeg")},
+        data={"name": "tiny_classifier"},
+        headers=headers,
+    )
+    second = client.post(
+        "/api/v1/classify",
+        files={"file": ("b.jpg", _jpeg_bytes(size=(32, 32)), "image/jpeg")},
+        data={"name": "tiny_classifier"},
+        headers=headers,
+    )
 
     assert first.status_code == 200, first.text
     assert second.status_code == 200, second.text
@@ -378,29 +411,20 @@ def test_reused_correlation_id_does_not_replay_a_new_image(
 
 
 def test_overlong_request_id_is_replaced_and_classify_succeeds(
-    catalog_db: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    classify_client: tuple[TestClient, str],
 ) -> None:
     """Headers longer than 128 characters are replaced before persistence."""
-    from api.main import app
     from models.db.repositories.predictions import list_predictions
-    from models.db.session import get_session, init_db, reset_engine
-    from models.db.settings import load_database_settings
-    from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+    from models.db.session import get_session
 
-    assert catalog_db
-    model_id = _register_classifier(tmp_path, monkeypatch)
-    reset_engine()
-    init_db(load_database_settings())
+    client, model_id = classify_client
     long_id = "L" * 129
-    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
-        response = client.post(
-            "/api/v1/classify",
-            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-            headers={REQUEST_ID_HEADER: long_id},
-        )
-    reset_engine()
+    response = client.post(
+        "/api/v1/classify",
+        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        data={"name": "tiny_classifier"},
+        headers={REQUEST_ID_HEADER: long_id},
+    )
 
     assert response.status_code == 200, response.text
     generated = response.headers[REQUEST_ID_HEADER]
