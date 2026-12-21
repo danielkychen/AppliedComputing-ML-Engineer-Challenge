@@ -14,7 +14,7 @@ alwaysApply: true
 
 ## Scope
 
-- Each branch implements exactly one PR from `docs/plans/part1_remediation.md`. Read that PR's section (Why / Change / Tests / Done when) before you start.
+- Each branch implements exactly one PR from `docs/plans/part1_remediation.md` (A–F) or `docs/plans/parts2_4_plan.md` (G–J). Read that PR's section (Why / Change / Tests / Done when) before you start.
 - Touch only the files and areas the PR names. If you must change anything else, say why in your reply and in the PR description.
 - Don't edit `docs/plans/`, `.cursor/`, `.github/` or branch settings unless the PR is about them.
 - Don't regenerate `benchmarks/`, `reports/` or `docs/model_cards/` unless the PR is E3 or E4.
@@ -40,6 +40,12 @@ alwaysApply: true
   ```
 
 - The full suite (`make tests`, about 20 minutes, 90% coverage gate) runs in CI. Run it locally only when asked.
+
+## Cursor cloud agents
+
+- `.cursor/environment.json` installs uv and runs `uv sync --frozen`. If `uv` isn't on `PATH`, use `$HOME/.local/bin/uv`.
+- The cloud machine has no datasets, trained models, MLflow runs or catalog database. Use tiny models, fake loaders and the SQLite fixtures; leave real-model checks to the PR's "Done when" notes for a person.
+- Docker may not be available. If `docker` doesn't work, don't install it: CI builds and tests images, so say in the PR which Docker checks still need CI or a person.
 
 ## Finishing
 

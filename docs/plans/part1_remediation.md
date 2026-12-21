@@ -34,7 +34,7 @@ Each finding this plan addresses, with its evidence and the PR that fixes it:
 
 ## PR sequence
 
-The plan has 27 PRs in six phases, plus one optional PR. 14 of them have no dependencies and can start in any order. The critical path is A1 → B4 → E3 → E4: the committed results need correct sizes, tuned INT8 and trained models.
+The plan has 28 PRs in six phases. 14 of them have no dependencies and can start in any order. The critical path is A1 → B4 → E3 → E4: the committed results need correct sizes, tuned INT8 and trained models.
 
 Sizes:
 
@@ -73,7 +73,7 @@ Phases A–D and PRs E1–E2 can run in parallel. Nothing is published until E3 
 | F2 | CPU-only PyTorch wheels | S | — |
 | F3 | Full test suite with coverage in CI | S | F2 |
 | F4 | `make demo` quick path | M | E1 |
-| F5 | Image similarity search model (optional) | M | C1 |
+| F5 | Image similarity search model | M | C1 |
 
 ### Lanes for parallel agents
 
@@ -238,6 +238,8 @@ On x86 CPUs, ONNX Runtime's fast path is usually unsigned activations with signe
 - YOLO: under 0.02 mAP50-95.
 
 **Or**, if that isn't possible on this machine, the sweep table plus the CPU flags from A2 explain why.
+
+**Decision (Dec 21):** accept the classifier INT8 gap rather than keep layers in float. On the i7-7500U (AVX2, no VNNI) the best fast settings lose about 9 points of top-1 on ResNet-50 (0.525 vs 0.616) and about 21 on EfficientNet-B0 (0.281 vs 0.494). D3, E4 and E5 report and explain this instead of hiding it.
 
 ### B5 · Score YOLO ONNX and INT8 exports in validate
 
@@ -454,6 +456,8 @@ Phase D gives every model the same validation, A/B, drift and regression coverag
 
 **Change:** after E3, set each validate config's gates from the measured result minus a stated margin: for example, top-1 − 2 points, ECE + 0.03, and an INT8 drop of at most 1 point. Add a YAML comment citing the run id each number came from.
 
+For the classifiers, the INT8 drop gate follows the B4 decision: set it from the measured INT8 drop plus a margin, and cite the sweep table. A 1-point limit would fail every classifier on this CPU.
+
 **Tests:** `test_shipped_configs` still loads. A validate rerun on the E3 checkpoints passes, and a deliberately degraded checkpoint fails.
 
 **Done when:** every gate value has a comment naming its source run.
@@ -534,7 +538,7 @@ Phase E produces what a reviewer actually reads: one reproducible CPU run per mo
 
 - why these three models;
 - the training recipe and the result of the head-only versus partial-unfreeze A/B test;
-- the optimisation results, with the INT8 explanation and CPU flags;
+- the optimisation results, with the INT8 explanation and CPU flags: why the classifiers lose 9–21 points of top-1 under post-training INT8 on an AVX2-only CPU (16-bit saturation in u8s8 kernels, ReLU outliers), what was tried, and why the gap was accepted;
 - how validation, A/B, drift and regression work, and what they found;
 - limitations: TensorRT is not built without a GPU, the source images are 64 pixels, and the COCO sample is only 1,000 images;
 - next steps.
@@ -613,7 +617,7 @@ Phase F removes noise and makes the repo cheap to run and check. F2 and F3 land 
 
 **Done when:** a fresh clone with Docker and uv reaches a populated `reports/part1/` with one command.
 
-### F5 · Image similarity search model (optional)
+### F5 · Image similarity search model
 
 **Why:** the challenge overview names image similarity search as the third task, but the repo's three models are two classifiers and a detector. Embedding extraction already exists in `models/validation/embeddings.py`.
 
@@ -628,6 +632,8 @@ Phase F removes noise and makes the repo cheap to run and check. F2 and F3 land 
 The drift config can then use this registered embedder, as its comments already anticipate.
 
 **Done when:** the similarity model appears in the benchmark report and has its own card.
+
+**Required (Dec 21):** the challenge overview lists similarity search as one of the API's services, so F5 is no longer optional. Build and test it now on the current EfficientNet-B0 checkpoint. After step 6 has trained EfficientNet, rebuild the index and metrics from the E3 production checkpoint. Report recall for both FP32 and INT8 embeddings, because EfficientNet-B0 loses most of its accuracy under INT8 on this CPU. The API endpoint is G14 in `docs/plans/parts2_4_plan.md`.
 
 ## Running each PR in Cursor
 
@@ -660,7 +666,7 @@ Training, optimize and validate refuse to run on a dirty git tree. Commit before
 
 ## Open questions
 
-- [ ] **Third model:** does the reviewer expect image similarity search (F5) as the third model, or are two classifiers plus a detector enough? This decides whether F5 is optional.
+- [x] **Third model:** decided Dec 21: similarity search (F5) is required, alongside the two classifiers and the detector.
 - [ ] **CPU time budget for C6 / E3:** how many hours can the full CPU run take? C7 assumes 2.5 to 3 hours per training run, or about one night per model including the B4 checkpoint. A different budget changes the epochs.
 - [ ] **GPU users after F2:** is a CPU-only default lock acceptable, with GPU documented as an override?
 - [ ] **What to commit from E3:** only the summaries, as proposed? Or also the small ONNX INT8 files, through Git LFS or a release asset, so reviewers can run inference without retraining?
@@ -677,10 +683,11 @@ D3, E4, E5 and E6 come after step 8, because they use E3's results.
 - [ ] **3. C7, confirm the speed:** after C7 merges, repeat step 2. Expect about 20 images per second. If it is much lower, recalculate the epochs (hours × 3,600 × images per second ÷ 90,000) before step 4.
 - [ ] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights.
 - [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults and the sweep tables. The first EfficientNet-B0 and ResNet-50 sweeps (Dec 20) lost most of their top-1 to integer overflow on this AVX2-only CPU, so the grid now includes 7-bit and unsigned weights and the classifier configs default to `u8s8` with `reduce_range` and percentile calibration. Rerun both classifier sweeps with the new grid before YOLOv8n.
-- [ ] **6. E3, run the pipeline:** on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
+- [ ] **6. E3, run the pipeline:** first merge a change that sets the classifier `max_top1_drop` gates from the B4 sweep. At 0.05, validate fails on INT8 for both classifiers, and `make part1` stops at that step. Then, on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
 - [ ] **7. E3, calibrate drift:** run `uv run python scripts/drift_calibration.py --config configs/drift/<model>.yml` for the two classifiers. Commit after each run, because the script refuses a dirty tree.
+- [ ] **7b. F5, build the similarity model:** once F5 has merged and step 6 has trained EfficientNet-B0, run F5's build command with the E3 EfficientNet checkpoint, so the index, metrics and card use it.
 - [ ] **8. E3, publish the results:** run `make benchmarks`, then commit `benchmarks/` and the reports. `reports/part1/` is gitignored, so add it with `git add -f reports/part1`.
 - [ ] **9. D3, check the gates:** once an agent has set the gates, run `uv run python -m models.validate --config configs/validate/<model>.yml --model-uri <uri>`. Don't use `make validate`, because the configs pin version 1. First use the step 2 timing checkpoint for EfficientNet (version 1), which should fail. Then use each E3 checkpoint from step 6, which should pass. Keep this order, because a passing model becomes `production_ready`.
 - [ ] **10. E4, regenerate the cards:** once the `--out` option has merged, run `uv run python -m models.model_cli card --id <uuid> --out docs/model_cards/` for each E3 model, then commit the cards.
 
-Before step 6, settle the open questions above about the third model, the CPU time budget and what to commit from E3.
+Before step 6, settle the open questions above about the CPU time budget and what to commit from E3.
