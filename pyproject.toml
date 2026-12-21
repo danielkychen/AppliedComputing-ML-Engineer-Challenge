@@ -28,6 +28,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "fakeredis>=2.42.0",
     "interrogate>=1.7",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
@@ -50,6 +51,13 @@ torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+# Default runs stay on the unit suite. Override with ``-m integration`` (etc.).
+addopts = "-m 'not integration and not e2e and not performance'"
+markers = [
+    "integration: tests against real Postgres or Redis (tests/integration)",
+    "e2e: tests through the Compose stack (tests/e2e)",
+    "performance: load and memory tests (tests/performance)",
+]
 filterwarnings = [
     # Legacy TorchScript ONNX path is avoided; keep suite clean if it resurfaces.
     "ignore:You are using the legacy TorchScript-based ONNX export:DeprecationWarning",
