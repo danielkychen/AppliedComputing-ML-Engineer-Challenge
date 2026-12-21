@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, status
 
+from api.middleware.monitoring import attach_metrics, mark_worker_dead
 from api.models.schemas import HealthResponse
 from api.routers import catalog as catalog_routes
 from api.routers import classification as classification_routes
@@ -25,6 +26,7 @@ async def lifespan(_app: FastAPI):
         reset_engine()
         init_db(settings)
     yield
+    mark_worker_dead()
 
 
 app = FastAPI(
@@ -36,6 +38,7 @@ app.include_router(classification_routes.router, prefix=API_V1_PREFIX)
 app.include_router(detection_routes.router, prefix=API_V1_PREFIX)
 app.include_router(catalog_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
 app.include_router(predictions_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
+attach_metrics(app, path=f"{API_V1_PREFIX}/metrics")
 
 
 def health() -> HealthResponse:
