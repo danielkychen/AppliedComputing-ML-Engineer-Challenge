@@ -59,7 +59,11 @@ from models.validation.config import (  # noqa: E402
     DetectValidateConfig,
     load_validate_config,
 )
-from models.validation.detect_eval import evaluate_onnx_detector  # noqa: E402
+from models.validation.detect_eval import (  # noqa: E402
+    evaluate_onnx_detector,
+    list_yolo_val_pairs,
+    yolo_eval_max_images,
+)
 from models.validation.metrics import (  # noqa: E402
     MAP50_95,
     TOP1,
@@ -302,10 +306,18 @@ def export_fp32_onnx(config: OptimizeConfig, work_dir: Path) -> Path:
         )
         return onnx_path
 
+    # Export at the one batch size the sweep times. A benchmark batch other
+    # than 1 makes Ultralytics export a dynamic batch, height and width, and
+    # ONNX Runtime's shape inference cannot finish on that graph, so every
+    # INT8 variant would fail before calibration.
     yolo_cfg = replace(
         config,
         experiment=replace(config.experiment, output_dir=str(work_dir)),
         export=replace(config.export, formats=["onnx"]),
+        benchmark=replace(
+            config.benchmark,
+            batch_sizes=[int(config.export.batch_size)],
+        ),
     )
     result = export_yolo(yolo_cfg)
     fp32 = result.artifacts.get("onnx_fp32")
@@ -463,13 +475,39 @@ def accuracy_metric_name(config: OptimizeConfig) -> str:
     return TOP1
 
 
+def count_eval_images(
+    eval_loader: DataLoader | None,
+    validate_cfg: ClassifyValidateConfig | DetectValidateConfig | None,
+) -> int:
+    """Return how many eval images the sweep scores.
+
+    Args:
+        eval_loader: Capped classifier eval loader, or ``None`` for YOLO.
+        validate_cfg: Capped detection validate config for YOLO.
+
+    Returns:
+        Images in the classifier loader, or YOLO val images under the cap.
+    """
+    if eval_loader is not None:
+        return len(eval_loader.dataset)
+    if not isinstance(validate_cfg, DetectValidateConfig):
+        raise ValueError("YOLO sweep requires a detection validate config")
+    if not validate_cfg.eval.yolo_data_yaml:
+        raise ValueError("eval.yolo_data_yaml is required for detection eval")
+    pairs = list_yolo_val_pairs(
+        validate_cfg.eval.yolo_data_yaml,
+        max_images=yolo_eval_max_images(validate_cfg),
+    )
+    return len(pairs)
+
+
 def write_sweep_markdown(
     path: Path,
     *,
     config_path: Path,
     config: OptimizeConfig,
     rows: list[SweepRow],
-    eval_limit: int,
+    eval_images: int,
     environment: dict,
 ) -> Path:
     """Write the sweep table and CPU environment header."""
@@ -480,7 +518,7 @@ def write_sweep_markdown(
         "",
         f"- config: `{config_path}`",
         f"- architecture: `{config.model.architecture}` `{config.model.variant}`",
-        f"- eval images: {int(eval_limit)}",
+        f"- eval images: {int(eval_images)}",
         f"- accuracy metric: `{metric}`",
         f"- calibration samples: {int(config.calibration.num_samples)}",
         f"- CPU: {environment.get('cpu_model') or 'unknown'}",
@@ -618,7 +656,7 @@ def run_quant_sweep(
         config_path=config_path,
         config=config,
         rows=rows,
-        eval_limit=eval_limit,
+        eval_images=count_eval_images(scored_loader, validate_cfg),
         environment=environment,
     )
 

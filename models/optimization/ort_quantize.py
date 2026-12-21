@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import random
 import re
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -600,11 +602,17 @@ def quantize_onnx_static(
     }[settings.calibrate_method]
 
     int8_onnx.parent.mkdir(parents=True, exist_ok=True)
+    fp32_onnx = Path(fp32_onnx).resolve()
     preprocessed = fp32_onnx.with_name(fp32_onnx.stem + "_preprocessed.onnx")
-    quant_pre_process(
-        input_model_path=str(fp32_onnx),
-        output_model_path=str(preprocessed),
-    )
+    # When shape inference fails, ONNX Runtime saves a debug copy of the
+    # model, weights included, into the working directory. Run it from a
+    # temporary directory so a failed variant leaves nothing behind.
+    with tempfile.TemporaryDirectory(prefix="quant-pre-") as scratch:
+        with contextlib.chdir(scratch):
+            quant_pre_process(
+                input_model_path=str(fp32_onnx),
+                output_model_path=str(preprocessed),
+            )
     input_name = onnx_input_name(preprocessed)
     static_batch = _static_batch_or_none(preprocessed)
     chunk_images = calibration_chunk_images(

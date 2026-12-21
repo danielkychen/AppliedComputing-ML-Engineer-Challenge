@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import time
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 import yaml
@@ -30,8 +33,16 @@ from models.optimization.ort_quantize import (
     yolo_nodes_to_exclude,
 )
 from models.training.config import DatasetSpec
+from models.validation.config import (
+    DetectValidateConfig,
+    ValidateEvalConfig,
+    ValidateExperimentConfig,
+    ValidateModelConfig,
+)
 from scripts.quant_sweep import (
     SweepRow,
+    count_eval_images,
+    export_fp32_onnx,
     is_mislabelled_variant,
     iter_sweep_variants,
     markdown_table_cell,
@@ -318,7 +329,7 @@ def test_write_sweep_markdown_keeps_multiline_errors_on_one_row(tmp_path: Path):
                 0.1,
             ),
         ],
-        eval_limit=8,
+        eval_images=8,
         environment={},
     )
     text = output.read_text(encoding="utf-8")
@@ -375,7 +386,7 @@ def test_failed_sweep_error_is_escaped_once_when_written(tmp_path: Path):
         config_path=Path("configs/optimize/efficientnet_b0_tiny_imagenet.yml"),
         config=config,
         rows=[row],
-        eval_limit=8,
+        eval_images=8,
         environment={},
     )
     text = output.read_text(encoding="utf-8")
@@ -598,6 +609,7 @@ def test_quant_sweep_tiny_efficientnet_under_30s(tmp_path: Path, monkeypatch):
         and "---" not in line
     ]
     assert len(rows) == 31
+    assert "- eval images: 8" in text
     for line in rows:
         cells = [cell.strip() for cell in line.strip("|").split("|")]
         assert cells[-1] == ""
@@ -612,3 +624,87 @@ def test_calib_memory_flag_defaults_to_one_gib():
     assert parse_args(["--config", "x.yml"]).calib_memory_mb == 1024
     args = parse_args(["--config", "x.yml", "--calib-memory-mb", "256"])
     assert args.calib_memory_mb == 256
+
+
+def test_yolo_sweep_exports_fixed_batch_onnx(tmp_path: Path, monkeypatch):
+    seen = {}
+    onnx_path = _write_tiny_yolo_fp32_onnx(tmp_path / "yolo.onnx")
+
+    def fake_export_yolo(config):
+        seen["config"] = config
+        return SimpleNamespace(artifacts={"onnx_fp32": str(onnx_path)})
+
+    monkeypatch.setattr("scripts.quant_sweep.export_yolo", fake_export_yolo)
+    config = replace(
+        _detect_optimize_config(tmp_path),
+        benchmark=BenchmarkConfig(batch_sizes=[1, 8]),
+    )
+    assert export_fp32_onnx(config, tmp_path / "work") == onnx_path
+    exported = seen["config"]
+    assert exported.benchmark.batch_sizes == [1]
+    assert exported.export.formats == ["onnx"]
+    assert exported.experiment.output_dir == str(tmp_path / "work")
+
+
+def test_quantize_onnx_static_keeps_failed_shape_dump_out_of_cwd(
+    tmp_path: Path, monkeypatch
+):
+    import onnxruntime.quantization.shape_inference as shape_inference
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    def failing_pre_process(**_kwargs):
+        # ONNX Runtime writes this debug model before raising.
+        Path("sym_shape_infer_temp.onnx").write_bytes(b"debug")
+        Path("weights.data").write_bytes(b"debug")
+        raise RuntimeError("Incomplete symbolic shape inference")
+
+    monkeypatch.setattr(shape_inference, "quant_pre_process", failing_pre_process)
+    onnx_path = _write_tiny_yolo_fp32_onnx(tmp_path / "yolo.onnx")
+    try:
+        quantize_onnx_static(
+            onnx_path,
+            tmp_path / "yolo_int8.onnx",
+            _tiny_calib_loader(image_size=8),
+            num_samples=4,
+        )
+    except RuntimeError as exc:
+        assert "Incomplete symbolic shape inference" in str(exc)
+    else:
+        raise AssertionError("quantize_onnx_static should re-raise")
+    assert Path(os.getcwd()) == cwd
+    assert list(cwd.iterdir()) == []
+
+
+def _detect_validate_config(data_yaml: Path, *, max_batches: int | None):
+    return DetectValidateConfig(
+        experiment=ValidateExperimentConfig(name="v", output_dir="/tmp/v"),
+        model=ValidateModelConfig(architecture="yolo", variant="yolov8n"),
+        eval=ValidateEvalConfig(
+            dataset=DatasetSpec(name="yolo", root=None, split="val"),
+            image_size=640,
+            batch_size=2,
+            num_workers=0,
+            max_batches=max_batches,
+            yolo_data_yaml=str(data_yaml),
+        ),
+    )
+
+
+def test_count_eval_images_reports_scored_images(tmp_path: Path):
+    assert count_eval_images(_tiny_eval_loader(n=5), None) == 5
+
+    images = tmp_path / "images" / "val"
+    images.mkdir(parents=True)
+    for index in range(3):
+        Image.new("RGB", (8, 8)).save(images / f"{index}.jpg")
+    data_yaml = tmp_path / "data.yaml"
+    data_yaml.write_text(
+        yaml.safe_dump({"path": str(tmp_path), "val": "images/val", "names": {}})
+    )
+    uncapped = _detect_validate_config(data_yaml, max_batches=None)
+    assert count_eval_images(None, uncapped) == 3
+    capped = _detect_validate_config(data_yaml, max_batches=1)
+    assert count_eval_images(None, capped) == 2
