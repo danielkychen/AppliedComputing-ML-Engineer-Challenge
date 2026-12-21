@@ -96,7 +96,7 @@ known-third-party = ["alembic"]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"api/routes/**" = ["B008"]  # FastAPI Query()/Depends() defaults
+"api/routers/**" = ["B008"]  # FastAPI Query()/Depends() defaults
 "tests/**" = ["D"]
 "scripts/**" = ["D"]
 "__init__.py" = ["D104"]  # allow empty package docstrings

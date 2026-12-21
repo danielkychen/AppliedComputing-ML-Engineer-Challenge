@@ -248,12 +248,12 @@ def test_api_models_list_alias_retire(api_client: TestClient, catalog_db: Path) 
         artifact_uri=str(_write_ckpt(catalog_db / "api.pt")),
     )
     assert row is not None
-    listed = api_client.get("/models")
+    listed = api_client.get("/api/v1/catalog/models")
     assert listed.status_code == 200
     assert len(listed.json()) == 1
 
     blocked = api_client.post(
-        f"/models/{row.id}/alias",
+        f"/api/v1/catalog/models/{row.id}/alias",
         json={"alias": "production_ready"},
     )
     assert blocked.status_code == 422
@@ -261,13 +261,13 @@ def test_api_models_list_alias_retire(api_client: TestClient, catalog_db: Path) 
 
     record_passing_evaluation(str(row.id))
     alias = api_client.post(
-        f"/models/{row.id}/alias",
+        f"/api/v1/catalog/models/{row.id}/alias",
         json={"alias": "production_ready"},
     )
     assert alias.status_code == 200
     assert alias.json()["alias"] == "production_ready"
 
-    retired = api_client.post(f"/models/{row.id}/retire")
+    retired = api_client.post(f"/api/v1/catalog/models/{row.id}/retire")
     assert retired.status_code == 200
     assert retired.json()["status"] == "retired"
     assert retired.json()["alias"] is None
@@ -276,17 +276,17 @@ def test_api_models_list_alias_retire(api_client: TestClient, catalog_db: Path) 
 def test_api_model_and_dataset_error_paths(
     api_client: TestClient, catalog_db: Path
 ) -> None:
-    missing_ds = api_client.get(f"/datasets/{uuid4()}")
+    missing_ds = api_client.get(f"/api/v1/catalog/datasets/{uuid4()}")
     assert missing_ds.status_code == 404
 
-    bad_status = api_client.get("/models", params={"status": "nope"})
+    bad_status = api_client.get("/api/v1/catalog/models", params={"status": "nope"})
     assert bad_status.status_code == 422
 
-    missing_model = api_client.get(f"/models/{uuid4()}")
+    missing_model = api_client.get(f"/api/v1/catalog/models/{uuid4()}")
     assert missing_model.status_code == 404
 
     alias_missing = api_client.post(
-        f"/models/{uuid4()}/alias",
+        f"/api/v1/catalog/models/{uuid4()}/alias",
         json={"alias": "production_ready"},
     )
     assert alias_missing.status_code == 404
@@ -298,12 +298,12 @@ def test_api_model_and_dataset_error_paths(
     )
     assert row is not None
     bad_alias = api_client.post(
-        f"/models/{row.id}/alias",
+        f"/api/v1/catalog/models/{row.id}/alias",
         json={"alias": "not-an-alias"},
     )
     assert bad_alias.status_code == 422
 
-    retire_missing = api_client.post(f"/models/{uuid4()}/retire")
+    retire_missing = api_client.post(f"/api/v1/catalog/models/{uuid4()}/retire")
     assert retire_missing.status_code == 404
 
 

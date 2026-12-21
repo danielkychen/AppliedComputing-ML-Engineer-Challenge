@@ -316,21 +316,21 @@ def test_api_create_idempotent_and_list(
         "latency_ms": 8.0,
         "source": "api",
     }
-    created = api_client.post("/predictions", json=body)
+    created = api_client.post("/api/v1/catalog/predictions", json=body)
     assert created.status_code == 201
     data = created.json()
     assert data["model_name"] == "api_pred"
     assert data["prediction"] == {"label": 5}
 
-    replay = api_client.post("/predictions", json=body)
+    replay = api_client.post("/api/v1/catalog/predictions", json=body)
     assert replay.status_code == 200
     assert replay.json()["id"] == data["id"]
 
-    listed = api_client.get(f"/predictions?model_id={model.id}")
+    listed = api_client.get(f"/api/v1/catalog/predictions?model_id={model.id}")
     assert listed.status_code == 200
     assert len(listed.json()) == 1
 
-    got = api_client.get(f"/predictions/{data['id']}")
+    got = api_client.get(f"/api/v1/catalog/predictions/{data['id']}")
     assert got.status_code == 200
     assert got.json()["idempotency_key"] == "api-key-9"
 
@@ -339,7 +339,7 @@ def test_api_batch_and_not_found(api_client: TestClient, catalog_db: Path) -> No
     model = _register(catalog_db, name="batch_pred")
     assert model is not None
     resp = api_client.post(
-        "/predictions/batch",
+        "/api/v1/catalog/predictions/batch",
         json={
             "items": [
                 {
@@ -360,17 +360,17 @@ def test_api_batch_and_not_found(api_client: TestClient, catalog_db: Path) -> No
     assert resp.status_code == 201
     assert len(resp.json()) == 2
 
-    missing = api_client.get(f"/predictions/{uuid4()}")
+    missing = api_client.get(f"/api/v1/catalog/predictions/{uuid4()}")
     assert missing.status_code == 404
 
     bad_model = api_client.post(
-        "/predictions",
+        "/api/v1/catalog/predictions",
         json={"model_id": str(uuid4()), "prediction": {"label": 0}},
     )
     assert bad_model.status_code == 404
 
     bad_dataset = api_client.post(
-        "/predictions",
+        "/api/v1/catalog/predictions",
         json={
             "model_id": str(model.id),
             "dataset_id": str(uuid4()),
@@ -380,7 +380,7 @@ def test_api_batch_and_not_found(api_client: TestClient, catalog_db: Path) -> No
     assert bad_dataset.status_code == 404
 
     partial = api_client.post(
-        "/predictions/batch",
+        "/api/v1/catalog/predictions/batch",
         json={
             "items": [
                 {
@@ -397,7 +397,7 @@ def test_api_batch_and_not_found(api_client: TestClient, catalog_db: Path) -> No
         },
     )
     assert partial.status_code == 404
-    listed = api_client.get(f"/predictions?model_id={model.id}")
+    listed = api_client.get(f"/api/v1/catalog/predictions?model_id={model.id}")
     assert listed.status_code == 200
     assert len(listed.json()) == 2  # only the successful batch above
 
@@ -406,7 +406,7 @@ def test_api_rejects_bad_source(api_client: TestClient, catalog_db: Path) -> Non
     model = _register(catalog_db, name="bad_src")
     assert model is not None
     resp = api_client.post(
-        "/predictions",
+        "/api/v1/catalog/predictions",
         json={
             "model_id": str(model.id),
             "prediction": {"label": 0},
@@ -425,11 +425,11 @@ def test_api_prediction_error_and_replay_paths(
         artifact_uri=str(_write_ckpt(catalog_db / "pred.pt")),
     )
     assert row is not None
-    empty = api_client.post("/predictions/batch", json={"items": []})
+    empty = api_client.post("/api/v1/catalog/predictions/batch", json={"items": []})
     assert empty.status_code == 422
 
     bad_source = api_client.post(
-        "/predictions/batch",
+        "/api/v1/catalog/predictions/batch",
         json={
             "items": [
                 {
@@ -442,7 +442,9 @@ def test_api_prediction_error_and_replay_paths(
     )
     assert bad_source.status_code == 422
 
-    listed_bad = api_client.get("/predictions", params={"source": "webhook"})
+    listed_bad = api_client.get(
+        "/api/v1/catalog/predictions", params={"source": "webhook"}
+    )
     assert listed_bad.status_code == 422
 
     body = {
@@ -454,9 +456,9 @@ def test_api_prediction_error_and_replay_paths(
             }
         ]
     }
-    first = api_client.post("/predictions/batch", json=body)
+    first = api_client.post("/api/v1/catalog/predictions/batch", json=body)
     assert first.status_code == 201
-    replay = api_client.post("/predictions/batch", json=body)
+    replay = api_client.post("/api/v1/catalog/predictions/batch", json=body)
     assert replay.status_code == 200
     assert replay.json()[0]["id"] == first.json()[0]["id"]
 
