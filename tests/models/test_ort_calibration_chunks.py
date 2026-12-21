@@ -180,3 +180,26 @@ def test_static_batch_graph_strides_over_whole_batches(tmp_path: Path, monkeypat
 
     assert len(calls) == 3
     assert int8.stat().st_size > 0
+
+
+def test_calibration_shuts_down_loader_workers(tmp_path: Path, monkeypatch):
+    """Each quantize call must not leave DataLoader worker processes behind."""
+    import gc
+    import multiprocessing
+
+    fp32 = _tiny_conv_graph(tmp_path / "model.onnx", batch="batch")
+    monkeypatch.setattr(ort_quantize, "calibration_chunk_images", lambda *_a, **_k: 2)
+    images = torch.randn(8, 3, 8, 8)
+    loader = DataLoader(
+        TensorDataset(images, torch.zeros(8)), batch_size=4, num_workers=2
+    )
+
+    gc.disable()  # cyclic GC must not be what cleans up the workers
+    try:
+        for run in range(3):
+            quantize_onnx_static(
+                fp32, tmp_path / f"int8_{run}.onnx", loader, num_samples=8
+            )
+            assert multiprocessing.active_children() == []
+    finally:
+        gc.enable()

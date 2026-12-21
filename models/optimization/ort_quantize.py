@@ -53,6 +53,9 @@ class OrtCalibrationReader:
     ``__len__`` and ``set_range`` let ONNX Runtime collect calibration data
     a few items at a time (``CalibStridedMinMax``) instead of holding every
     activation for every sample in memory at once.
+
+    Call ``close`` when calibration ends. A half-read DataLoader iterator
+    keeps its worker processes alive until it is closed.
     """
 
     def __init__(
@@ -81,17 +84,20 @@ class OrtCalibrationReader:
         self._end: int | None = None
 
     def _iter_items(self) -> Iterator[np.ndarray]:
-        """Yield calibration arrays, capped at ``num_samples`` images."""
-        seen = 0
-        for images, _targets in self.loader:
-            if seen >= self.num_samples:
-                return
-            array = images.detach().cpu().numpy().astype(np.float32)
-            array = array[: self.num_samples - seen]
-            seen += int(array.shape[0])
-            step = self.max_batch or int(array.shape[0])
-            for start in range(0, int(array.shape[0]), step):
-                yield np.ascontiguousarray(array[start : start + step])
+        """Return a generator over calibration arrays.
+
+        The generator gets plain values, not ``self``: a generator that
+        held the reader would form a reference cycle with ``self._items``,
+        and only the cyclic garbage collector would then free the loader's
+        worker processes.
+        """
+        return _calibration_items(self.loader, self.num_samples, self.max_batch)
+
+    def _start(self) -> None:
+        """Close any open pass and start reading from item 0."""
+        self.close()
+        self._items = self._iter_items()
+        self._index = 0
 
     def _item_sizes(self) -> list[int]:
         """Return the image count of every item without loading images."""
@@ -118,8 +124,7 @@ class OrtCalibrationReader:
             end_index: Item index to stop before.
         """
         if self._items is None or start_index != self._index:
-            self._items = self._iter_items()
-            self._index = 0
+            self._start()
             for _ in range(start_index):
                 if next(self._items, None) is None:
                     break
@@ -129,8 +134,7 @@ class OrtCalibrationReader:
     def get_next(self) -> dict[str, np.ndarray] | None:
         """Return the next calibration batch or ``None`` when finished."""
         if self._items is None:
-            self._items = self._iter_items()
-            self._index = 0
+            self._start()
         if self._end is not None and self._index >= self._end:
             return None
         array = next(self._items, None)
@@ -141,9 +145,49 @@ class OrtCalibrationReader:
 
     def rewind(self) -> None:
         """Reset the reader so calibration can make another pass."""
-        self._items = None
-        self._index = 0
+        self.close()
         self._end = None
+
+    def close(self) -> None:
+        """Stop the current pass and shut down the loader's workers."""
+        items, self._items = self._items, None
+        self._index = 0
+        if items is not None:
+            items.close()
+
+
+def _calibration_items(
+    loader: DataLoader,
+    num_samples: int,
+    max_batch: int | None,
+) -> Iterator[np.ndarray]:
+    """Yield calibration arrays from ``loader``, capped at ``num_samples``.
+
+    Args:
+        loader: Calibration DataLoader yielding ``(images, targets)``.
+        num_samples: Maximum images to yield.
+        max_batch: Split loader batches into items of at most this many
+            images. ``None`` keeps loader batches whole.
+
+    Yields:
+        Contiguous float32 arrays, one per ``session.run`` call.
+    """
+    seen = 0
+    batches = iter(loader)
+    try:
+        for images, _targets in batches:
+            if seen >= num_samples:
+                return
+            array = images.detach().cpu().numpy().astype(np.float32)
+            array = array[: num_samples - seen]
+            seen += int(array.shape[0])
+            step = max_batch or int(array.shape[0])
+            for start in range(0, int(array.shape[0]), step):
+                yield np.ascontiguousarray(array[start : start + step])
+    finally:
+        shutdown = getattr(batches, "_shutdown_workers", None)
+        if shutdown is not None:
+            shutdown()
 
 
 def onnx_input_name(onnx_path: Path, *, default: str = "input") -> str:
@@ -595,6 +639,9 @@ def quantize_onnx_static(
         def set_range(self, start_index: int, end_index: int) -> None:
             self._inner.set_range(start_index, end_index)
 
+        def close(self) -> None:
+            self._inner.close()
+
     reader = Reader()
     stride = largest_divisor_at_most(len(reader), chunk_images // item_images)
 
@@ -614,6 +661,7 @@ def quantize_onnx_static(
             extra_options={"CalibStridedMinMax": stride},
         )
     finally:
+        reader.close()
         if preprocessed.exists() and preprocessed != fp32_onnx:
             preprocessed.unlink(missing_ok=True)
     return int8_onnx
