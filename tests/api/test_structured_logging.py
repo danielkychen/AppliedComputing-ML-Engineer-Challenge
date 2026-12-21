@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,61 @@ def test_setup_logging_emits_json_with_request_id(
     assert payload["message"] == "hello structured"
     assert payload["request_id"] == "ctx-json-1"
     assert payload["level"] == "INFO"
+
+
+def test_setup_logging_routes_uvicorn_loggers_through_json(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Uvicorn access/error loggers emit JSON lines with ``request_id``."""
+    # Simulate Uvicorn's default non-propagating handlers.
+    for name in ("uvicorn.access", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        logger.handlers.clear()
+        logger.addHandler(logging.StreamHandler(io.StringIO()))
+        logger.propagate = False
+
+    setup_logging()
+    token = request_id_ctx.set("uvicorn-corr-9")
+    try:
+        logging.getLogger("uvicorn.access").info('127.0.0.1 - "GET /health" 200')
+        logging.getLogger("uvicorn.error").warning("worker starting")
+    finally:
+        request_id_ctx.reset(token)
+
+    for name in ("uvicorn.access", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        assert logger.propagate is True
+        assert logger.handlers == []
+
+    lines = [
+        json.loads(line)
+        for line in capsys.readouterr().out.strip().splitlines()
+        if line.startswith("{")
+    ]
+    by_logger = {row["logger"]: row for row in lines}
+    assert by_logger["uvicorn.access"]["request_id"] == "uvicorn-corr-9"
+    assert by_logger["uvicorn.error"]["request_id"] == "uvicorn-corr-9"
+    assert by_logger["uvicorn.error"]["level"] == "WARNING"
+
+
+def test_setup_logging_follows_replaced_stdout() -> None:
+    """Root handler writes to the live ``sys.stdout`` after it is replaced."""
+    setup_logging()
+    replacement = io.StringIO()
+    previous = sys.stdout
+    sys.stdout = replacement
+    try:
+        token = request_id_ctx.set("stdout-live-1")
+        try:
+            logging.getLogger("api.test").info("after stdout swap")
+        finally:
+            request_id_ctx.reset(token)
+        payload = json.loads(replacement.getvalue().strip().splitlines()[-1])
+    finally:
+        sys.stdout = previous
+
+    assert payload["message"] == "after stdout swap"
+    assert payload["request_id"] == "stdout-live-1"
 
 
 def test_incoming_request_id_echoed_in_header_and_log(

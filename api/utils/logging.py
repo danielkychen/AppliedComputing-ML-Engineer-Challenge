@@ -134,6 +134,38 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str, separators=(",", ":"))
 
 
+class _CurrentStdoutHandler(logging.StreamHandler):
+    """``StreamHandler`` that always writes to the live ``sys.stdout``.
+
+    Pytest (and some containers) replace ``sys.stdout`` after handlers are
+    installed. Binding the stream once would keep writing to a closed or
+    stale capture object; re-resolve on every emit instead.
+    """
+
+    def __init__(self) -> None:
+        """Create a handler that targets the current stdout."""
+        super().__init__(stream=sys.stdout)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write ``record`` to the current ``sys.stdout``.
+
+        Args:
+            record: Log record to emit.
+        """
+        self.stream = sys.stdout
+        super().emit(record)
+
+
+# Uvicorn installs its own non-propagating handlers under ``uvicorn api.main:app``.
+# Route those loggers through the root JSON handler so every line carries
+# ``request_id`` when a request context is active.
+_UVICORN_LOGGER_NAMES: Final[tuple[str, ...]] = (
+    "uvicorn",
+    "uvicorn.access",
+    "uvicorn.error",
+)
+
+
 def setup_logging(*, level: int = logging.INFO) -> None:
     """Configure process-wide JSON logging to stdout.
 
@@ -141,13 +173,16 @@ def setup_logging(*, level: int = logging.INFO) -> None:
     JSON stream handler and a request-id filter. Safe to call from the
     FastAPI lifespan (after migrations) and again in tests.
 
+    Also clears Uvicorn's default handlers so ``uvicorn.access`` /
+    ``uvicorn.error`` propagate through the same JSON formatter.
+
     Args:
         level: Root logger level (default ``INFO``).
     """
     root = logging.getLogger()
     root.disabled = False
     root.handlers.clear()
-    handler = logging.StreamHandler(sys.stdout)
+    handler = _CurrentStdoutHandler()
     handler.setFormatter(JsonFormatter())
     handler.addFilter(RequestIdFilter())
     root.addHandler(handler)
@@ -157,5 +192,13 @@ def setup_logging(*, level: int = logging.INFO) -> None:
     # Alembic's ``fileConfig`` can leave existing loggers disabled; clear that.
     access = logging.getLogger(ACCESS_LOGGER_NAME)
     access.disabled = False
+    access.handlers.clear()
     access.setLevel(level)
     access.propagate = True
+
+    for name in _UVICORN_LOGGER_NAMES:
+        logger = logging.getLogger(name)
+        logger.disabled = False
+        logger.handlers.clear()
+        logger.setLevel(level)
+        logger.propagate = True
