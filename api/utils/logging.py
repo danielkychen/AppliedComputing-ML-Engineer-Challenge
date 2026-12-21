@@ -138,13 +138,14 @@ def setup_logging(*, level: int = logging.INFO) -> None:
     """Configure process-wide JSON logging to stdout.
 
     Idempotent for the root logger: replaces existing handlers with one
-    JSON stream handler and a request-id filter. Safe to call from
-    ``api.main`` at import time and again in tests.
+    JSON stream handler and a request-id filter. Safe to call from the
+    FastAPI lifespan (after migrations) and again in tests.
 
     Args:
         level: Root logger level (default ``INFO``).
     """
     root = logging.getLogger()
+    root.disabled = False
     root.handlers.clear()
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
@@ -153,6 +154,8 @@ def setup_logging(*, level: int = logging.INFO) -> None:
     root.setLevel(level)
 
     # Ensure the access logger propagates through the root JSON handler.
+    # Alembic's ``fileConfig`` can leave existing loggers disabled; clear that.
     access = logging.getLogger(ACCESS_LOGGER_NAME)
+    access.disabled = False
     access.setLevel(level)
     access.propagate = True

@@ -19,16 +19,17 @@ from models.db.settings import load_database_settings
 
 API_V1_PREFIX = "/api/v1"
 
-setup_logging()
-
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize catalog schema on startup when the database is enabled."""
+    """Initialize catalog schema and JSON logging when the API starts."""
     settings = load_database_settings()
     if settings.enabled:
         reset_engine()
         init_db(settings)
+    # Configure after migrations so Alembic ``fileConfig`` cannot disable
+    # ``api.access``, and after pytest capture has replaced ``sys.stdout``.
+    setup_logging()
     yield
     mark_worker_dead()
 

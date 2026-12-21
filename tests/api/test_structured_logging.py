@@ -44,6 +44,8 @@ def access_log_capture() -> Any:
     logger = logging.getLogger(ACCESS_LOGGER_NAME)
     previous_level = logger.level
     previous_propagate = logger.propagate
+    previous_disabled = logger.disabled
+    logger.disabled = False
     logger.setLevel(logging.INFO)
     logger.propagate = False
     logger.addHandler(handler)
@@ -55,6 +57,7 @@ def access_log_capture() -> Any:
         logger.removeHandler(collect)
         logger.setLevel(previous_level)
         logger.propagate = previous_propagate
+        logger.disabled = previous_disabled
 
 
 def _build_probe_app() -> FastAPI:

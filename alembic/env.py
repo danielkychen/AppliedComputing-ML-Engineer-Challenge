@@ -19,7 +19,9 @@ import models.db.tables  # noqa: F401
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep app loggers (for example ``api.access``) enabled when ``init_db``
+    # loads this module inside the API process.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = metadata
 
