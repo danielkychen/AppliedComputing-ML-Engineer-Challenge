@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -132,9 +133,55 @@ def test_yolo_nms_returns_expected_boxes() -> None:
     assert by_label[1]["confidence"] == pytest.approx(0.95)
 
 
-def test_api_main_imports_without_torch(tmp_path: Path) -> None:
-    """``api.main`` must import with only the API image files and no torch."""
-    import subprocess
+# Import names for packages the root Dockerfile installs, plus hard transitive
+# imports needed to load ``api.main``. Keep ``redis`` here — removing it must
+# make :func:`test_api_main_imports_without_torch` fail. I1 will switch this
+# list to the locked ``serve`` group.
+IMAGE_ALLOWED_IMPORTS = frozenset(
+    {
+        # Direct Dockerfile installs (import names).
+        "fastapi",
+        "uvicorn",
+        "multipart",  # python-multipart
+        "python_multipart",
+        "onnxruntime",
+        "numpy",
+        "PIL",  # Pillow
+        "prometheus_client",
+        "sqlmodel",
+        "psycopg",
+        "yaml",  # pyyaml
+        "alembic",
+        "redis",
+        # Hard transitive imports of the packages above.
+        "starlette",
+        "pydantic",
+        "pydantic_core",
+        "annotated_types",
+        "annotated_doc",
+        "typing_extensions",
+        "typing_inspection",
+        "anyio",
+        "sniffio",
+        "sqlalchemy",
+        "mako",
+        "markupsafe",
+        "greenlet",
+        "opentelemetry",  # fastapi depends on opentelemetry-api
+    }
+)
+
+
+def _run_api_main_image_import(
+    tmp_path: Path,
+    *,
+    allowed_imports: frozenset[str],
+) -> subprocess.CompletedProcess[str]:
+    """Import ``api.main`` as if running from the API image copy set.
+
+    Blocks every non-stdlib, non-first-party top-level import that is not in
+    ``allowed_imports`` so a missing Dockerfile package fails the check.
+    """
     import textwrap
 
     repo = Path(__file__).resolve().parents[2]
@@ -170,6 +217,9 @@ def test_api_main_imports_without_torch(tmp_path: Path) -> None:
 
         image_root = Path({str(image_root)!r})
         repo = Path({str(repo)!r})
+        allowed = {set(allowed_imports)!r}
+        first_party = {{"api", "models"}}
+        stdlib = sys.stdlib_module_names
         os.environ["DATABASE_ENABLED"] = "false"
         os.environ["DATABASE_LOAD_DOTENV"] = "false"
         os.environ["SERVING_MODELS_DIR"] = {str(tmp_path / "empty-serving")!r}
@@ -186,28 +236,54 @@ def test_api_main_imports_without_torch(tmp_path: Path) -> None:
             filtered.append(entry)
         sys.path[:] = [str(image_root), *filtered]
 
-        class BlockTorch(importlib.abc.MetaPathFinder):
+        class BlockNonImage(importlib.abc.MetaPathFinder):
             def find_spec(self, fullname, path, target=None):
-                if fullname == "torch" or fullname.startswith("torch."):
-                    raise ImportError(f"{{fullname}} blocked")
-                return None
+                top = fullname.split(".", 1)[0]
+                if top in stdlib or top in first_party or top.startswith("_"):
+                    return None
+                if top in allowed:
+                    return None
+                # ModuleNotFoundError so optional probes (ujson/orjson/…) still
+                # catch the miss; ImportError would break those try/excepts.
+                raise ModuleNotFoundError(f"{{fullname}} not in API image allowlist")
 
-        sys.meta_path.insert(0, BlockTorch())
+        sys.meta_path.insert(0, BlockNonImage())
         module = importlib.import_module("api.main")
         assert hasattr(module, "app")
         assert "torch" not in sys.modules
         print("import-ok")
         """
     )
-    completed = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-c", script],
         check=False,
         capture_output=True,
         text=True,
         cwd=str(tmp_path),
     )
+
+
+def test_api_main_imports_without_torch(tmp_path: Path) -> None:
+    """``api.main`` must import with only the API image packages and files."""
+    completed = _run_api_main_image_import(
+        tmp_path,
+        allowed_imports=IMAGE_ALLOWED_IMPORTS,
+    )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "import-ok" in completed.stdout
+
+
+def test_api_main_import_fails_without_redis_in_allowlist(tmp_path: Path) -> None:
+    """Dropping ``redis`` from the image allowlist must fail the import check."""
+    assert "redis" in IMAGE_ALLOWED_IMPORTS
+    completed = _run_api_main_image_import(
+        tmp_path,
+        allowed_imports=IMAGE_ALLOWED_IMPORTS - {"redis"},
+    )
+    assert completed.returncode != 0
+    combined = completed.stdout + completed.stderr
+    assert "redis" in combined
+    assert "import-ok" not in completed.stdout
 
 
 def test_tiny_model_p50_latency_under_one_second(tmp_path: Path) -> None:

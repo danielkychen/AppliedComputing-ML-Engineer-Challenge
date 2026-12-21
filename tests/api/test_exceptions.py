@@ -137,7 +137,7 @@ def test_unexpected_error_returns_500_with_request_id_and_logs_trace(
     assert any(record.exc_info is not None for record in caplog.records)
 
 
-def test_request_id_falls_back_to_header_when_g6_absent(client: TestClient) -> None:
+def test_request_id_falls_back_to_header(client: TestClient) -> None:
     response = client.get(
         "/raise/http_404",
         headers={"X-Request-ID": "from-header"},
@@ -145,8 +145,8 @@ def test_request_id_falls_back_to_header_when_g6_absent(client: TestClient) -> N
     assert response.json()["error"]["request_id"] == "from-header"
 
 
-def test_request_id_prefers_g6_context_variable(client: TestClient) -> None:
-    """Error bodies prefer G6's ``request_id_ctx`` over the raw header."""
+def test_request_id_prefers_get_request_id_context(client: TestClient) -> None:
+    """Error bodies prefer ``get_request_id()`` over the raw header."""
     from api.utils.logging import request_id_ctx
 
     token = request_id_ctx.set("from-g6-context")

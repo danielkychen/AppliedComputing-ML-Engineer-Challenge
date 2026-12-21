@@ -17,6 +17,7 @@ from api.routers import detection as detection_routes
 from api.routers import predictions as predictions_routes
 from api.services.model_service import ModelService
 from api.utils.logging import setup_logging
+from api.utils.validators import configure_pillow_limits
 from models.db.session import init_db, ping_db, reset_engine
 from models.db.settings import load_database_settings
 
@@ -30,6 +31,7 @@ async def lifespan(app: FastAPI):
     if settings.enabled:
         reset_engine()
         init_db(settings)
+    configure_pillow_limits()
     service = ModelService()
     service.load_all()
     app.state.model_service = service

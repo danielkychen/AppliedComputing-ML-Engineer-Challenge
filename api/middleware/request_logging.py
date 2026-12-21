@@ -7,6 +7,7 @@ Celery enqueue code on the same task.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
@@ -16,6 +17,7 @@ from typing import Any
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from api.exceptions import error_body
 from api.utils.logging import (
     ACCESS_LOG_FIELD_NAMES,
     ACCESS_LOGGER_NAME,
@@ -108,23 +110,35 @@ class RequestLoggingMiddleware:
         except Exception:
             # Starlette's ServerErrorMiddleware sits outside this stack and
             # would send a 500 through the original ``send``, dropping the
-            # correlation header. Emit the 500 here while the id is still set.
+            # correlation header. Emit the canonical JSON 500 here while the
+            # id is still set (this also runs before G7's Exception handler).
             logging.getLogger("api").exception("unhandled request error")
             if response_started:
                 raise
+            body = json.dumps(
+                error_body(
+                    code="internal_error",
+                    message="An unexpected error occurred",
+                    request_id=request_id,
+                )
+            ).encode("utf-8")
             await send_with_request_id(
                 {
                     "type": "http.response.start",
                     "status": 500,
                     "headers": [
-                        (b"content-type", b"text/plain; charset=utf-8"),
+                        (b"content-type", b"application/json"),
+                        (
+                            b"content-length",
+                            str(len(body)).encode("ascii"),
+                        ),
                     ],
                 }
             )
             await send_with_request_id(
                 {
                     "type": "http.response.body",
-                    "body": b"Internal Server Error",
+                    "body": body,
                 }
             )
         finally:
