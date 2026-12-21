@@ -32,6 +32,7 @@ from models.optimization.ort_quantize import (
 from models.training.config import DatasetSpec
 from scripts.quant_sweep import (
     SweepRow,
+    is_mislabelled_variant,
     iter_sweep_variants,
     markdown_table_cell,
     run_quant_sweep,
@@ -57,7 +58,7 @@ def _tiny_calib_loader(*, n: int = 16, image_size: int = 32):
 
 def test_iter_sweep_variants_covers_full_grid():
     variants = iter_sweep_variants(QuantizationConfig())
-    assert len(variants) == 32
+    assert len(variants) == 30
     keys = {
         (
             item.format,
@@ -69,7 +70,7 @@ def test_iter_sweep_variants_covers_full_grid():
         )
         for item in variants
     }
-    assert len(keys) == 32
+    assert len(keys) == 30
     assert {item.calibrate_method for item in variants} == {"minmax", "percentile"}
 
 
@@ -78,9 +79,11 @@ def test_sweep_grid_includes_overflow_safe_schemes():
     schemes = {scheme_label(item) for item in variants}
     assert schemes == {"u8s8", "u8s8rr", "u8u8", "s8s8"}
     names = {variant_name(item) for item in variants}
-    assert len(names) == 32
+    assert len(names) == 30
     assert "qdq_u8s8rr_pc1_percentile" in names
     assert "qoperator_u8u8_pc0_minmax" in names
+    assert "qdq_u8u8_pc1_percentile" in names
+    assert not any(name.startswith("qoperator_u8u8_pc1") for name in names)
 
 
 def test_shipped_classifier_configs_avoid_avx2_overflow():
@@ -477,45 +480,63 @@ def _write_tiny_fp32_onnx(_config, work_dir: Path) -> Path:
     return onnx_path
 
 
-def _weight_dtypes(onnx_path: Path) -> set[str]:
+def _weight_dtypes(onnx_path: Path, *, min_axes: int = 2) -> set[str]:
+    """Return the 8-bit types of the graph's quantized weight tensors.
+
+    Weights are the 8-bit initializers with at least ``min_axes`` axes
+    (4 keeps only convolution weights); zero points are scalars or
+    per-channel vectors.
+    """
     import onnx
 
     model = onnx.load(str(onnx_path))
-    weights = {
-        init.name: onnx.TensorProto.DataType.Name(init.data_type)
-        for init in model.graph.initializer
-    }
     return {
-        weights[node.input[0]]
-        for node in model.graph.node
-        if node.op_type == "DequantizeLinear"
-        and node.input[0] in weights
-        and weights[node.input[0]] != "INT32"  # biases
+        onnx.TensorProto.DataType.Name(init.data_type)
+        for init in model.graph.initializer
+        if init.data_type in (onnx.TensorProto.INT8, onnx.TensorProto.UINT8)
+        and len(init.dims) >= min_axes
     }
 
 
-def test_per_channel_unsigned_weights_stay_unsigned(tmp_path: Path):
-    """The sweep's u8u8 rows must really store uint8 weights.
+def test_sweep_weight_labels_match_stored_weights(tmp_path: Path):
+    """Each grid variant must store the weight type its row reports.
 
-    If ONNX Runtime turned per-channel uint8 weights into int8, the rows
-    labelled u8u8 would measure the u8s8 overflow case instead.
+    The QOperator quantizer stores per-channel uint8 convolution weights as
+    int8, so those variants would measure the u8s8 overflow case under a
+    u8u8 label.
+    The grid leaves them out; if ONNX Runtime stops converting them, the
+    last assertion fails and they can go back in.
     """
     fp32 = _write_tiny_fp32_onnx(None, tmp_path)
-    for weight_type, expected in (("quint8", "UINT8"), ("qint8", "INT8")):
+    expected_name = {"quint8": "UINT8", "qint8": "INT8"}
+    combos = {
+        (item.format, item.weight_type, item.per_channel)
+        for item in iter_sweep_variants(QuantizationConfig())
+    }
+    combos.add(("qoperator", "quint8", True))
+    for fmt, weight_type, per_channel in sorted(combos):
         settings = QuantizationConfig(
-            format="qdq",
+            format=fmt,
             activation_type="quint8",
             weight_type=weight_type,
-            per_channel=True,
+            per_channel=per_channel,
         )
         int8 = quantize_onnx_static(
             fp32,
-            tmp_path / f"tiny_{weight_type}.onnx",
+            tmp_path / f"tiny_{fmt}_{weight_type}_{per_channel}.onnx",
             _tiny_calib_loader(),
             num_samples=8,
             quantization=settings,
         )
-        assert _weight_dtypes(int8) == {expected}
+        if is_mislabelled_variant(fmt, weight_type, per_channel):
+            conv = _weight_dtypes(int8, min_axes=4)
+            assert conv == {"INT8"}, (fmt, weight_type, per_channel)
+        else:
+            assert _weight_dtypes(int8) == {expected_name[weight_type]}, (
+                fmt,
+                weight_type,
+                per_channel,
+            )
 
 
 def test_quant_sweep_tiny_efficientnet_under_30s(tmp_path: Path, monkeypatch):
@@ -576,7 +597,7 @@ def test_quant_sweep_tiny_efficientnet_under_30s(tmp_path: Path, monkeypatch):
         and not line.startswith("| variant")
         and "---" not in line
     ]
-    assert len(rows) == 33
+    assert len(rows) == 31
     for line in rows:
         cells = [cell.strip() for cell in line.strip("|").split("|")]
         assert cells[-1] == ""
