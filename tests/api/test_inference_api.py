@@ -351,30 +351,37 @@ def test_classify_requires_api_key(
 
 def test_classify_rejects_decompression_bomb(
     api_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from api.utils import validators
+    from api.deps import get_settings
+    from api.main import app
 
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_PIXELS, "64")
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_SIDE, "256")
-
-    huge = Image.fromarray(
-        np.zeros((128, 128, 3), dtype=np.uint8),
-        mode="RGB",
+    loaded = app.state.settings
+    app.dependency_overrides[get_settings] = lambda: loaded.model_copy(
+        update={
+            "api_max_image_pixels": 64,
+            "api_max_image_side": 256,
+        }
     )
-    buf = io.BytesIO()
-    huge.save(buf, format="PNG")
+    try:
+        huge = Image.fromarray(
+            np.zeros((128, 128, 3), dtype=np.uint8),
+            mode="RGB",
+        )
+        buf = io.BytesIO()
+        huge.save(buf, format="PNG")
 
-    response = api_client.post(
-        "/api/v1/classify",
-        files={"file": ("bomb.png", buf.getvalue(), "image/png")},
-        data={"name": "tiny_classifier"},
-    )
-    assert response.status_code == 400
-    error = response.json()["error"]
-    assert error["code"] == "bad_request"
-    assert "dimensions" in error["message"].lower()
-    assert "request_id" in error
+        response = api_client.post(
+            "/api/v1/classify",
+            files={"file": ("bomb.png", buf.getvalue(), "image/png")},
+            data={"name": "tiny_classifier"},
+        )
+        assert response.status_code == 400
+        error = response.json()["error"]
+        assert error["code"] == "bad_request"
+        assert "dimensions" in error["message"].lower()
+        assert "request_id" in error
+    finally:
+        app.dependency_overrides.pop(get_settings, None)
 
 
 def test_format_override_via_env_on_detect(

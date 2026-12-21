@@ -148,6 +148,7 @@ IMAGE_ALLOWED_IMPORTS = frozenset(
         "numpy",
         "PIL",  # Pillow
         "prometheus_client",
+        "pydantic_settings",
         "sqlmodel",
         "psycopg",
         "yaml",  # pyyaml
@@ -157,6 +158,7 @@ IMAGE_ALLOWED_IMPORTS = frozenset(
         "starlette",
         "pydantic",
         "pydantic_core",
+        "dotenv",  # pydantic-settings
         "annotated_types",
         "annotated_doc",
         "typing_extensions",

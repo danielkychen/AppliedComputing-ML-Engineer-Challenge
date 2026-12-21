@@ -1,0 +1,188 @@
+"""API settings defaults, validation, startup errors and dependency overrides."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from api.deps import get_settings
+from api.middleware.auth import hash_api_key
+from api.settings import (
+    ENV_API_KEY,
+    ENV_API_KEYS,
+    ENV_API_KEYS_FILE,
+    ENV_FORMAT_OVERRIDES,
+    ENV_INTRA_OP_THREADS,
+    ENV_MAX_IMAGE_BYTES,
+    ENV_MODELS_DIR,
+    ENV_RATE_LIMIT_TIERS,
+    ENV_RATE_LIMIT_WINDOW_SECONDS,
+    ENV_REDIS_URL,
+    ApiSettings,
+    load_api_settings,
+)
+
+_API_ENV_VARS = (
+    ENV_MODELS_DIR,
+    ENV_INTRA_OP_THREADS,
+    ENV_FORMAT_OVERRIDES,
+    ENV_MAX_IMAGE_BYTES,
+    "API_MIN_IMAGE_SIDE",
+    "API_MAX_IMAGE_SIDE",
+    "API_MAX_IMAGE_PIXELS",
+    "API_MAX_BATCH_IMAGES",
+    "API_MAX_BATCH_BYTES",
+    ENV_API_KEY,
+    ENV_API_KEYS,
+    ENV_API_KEYS_FILE,
+    "API_KEY_DEFAULT_TIER",
+    ENV_REDIS_URL,
+    ENV_RATE_LIMIT_WINDOW_SECONDS,
+    ENV_RATE_LIMIT_TIERS,
+)
+
+
+@pytest.fixture
+def clear_api_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unset API settings so defaults are observable."""
+    for name in _API_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_settings_defaults(clear_api_env: None) -> None:
+    settings = load_api_settings()
+    assert settings.serving.models_dir == Path("serving/models")
+    assert settings.serving.intra_op_num_threads == 0
+    assert settings.serving.format_overrides == {}
+    assert settings.upload_limits.max_image_bytes == 5 * 1024 * 1024
+    assert settings.upload_limits.min_image_side == 16
+    assert settings.upload_limits.max_image_side == 4096
+    assert settings.upload_limits.max_image_pixels == 89_478_485
+    assert settings.upload_limits.max_batch_images == 100
+    assert settings.upload_limits.max_batch_bytes == 50 * 1024 * 1024
+    assert settings.legacy_api_key is None
+    assert dict(settings.api_key_store) == {}
+    assert settings.rate_limit.window_seconds == 60
+    assert settings.rate_limit.tier_limits == {
+        "free": 60,
+        "pro": 600,
+        "internal": 6000,
+    }
+    assert settings.rate_limit.redis_url == "redis://localhost:6379/0"
+
+
+def test_settings_read_unchanged_env_names(
+    clear_api_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    digest = hash_api_key("settings-key")
+    keys_file = tmp_path / "keys.txt"
+    keys_file.write_text(f"{digest}:pro\n")
+    monkeypatch.setenv(ENV_MODELS_DIR, str(tmp_path / "bundles"))
+    monkeypatch.setenv(ENV_INTRA_OP_THREADS, "2")
+    monkeypatch.setenv(ENV_FORMAT_OVERRIDES, "yolov8n=int8")
+    monkeypatch.setenv(ENV_MAX_IMAGE_BYTES, "2048  # comment kept by dotenv")
+    monkeypatch.setenv(ENV_API_KEYS_FILE, str(keys_file))
+    monkeypatch.setenv(ENV_REDIS_URL, "redis://redis:6379/1")
+    monkeypatch.setenv(ENV_RATE_LIMIT_WINDOW_SECONDS, "30")
+    monkeypatch.setenv(ENV_RATE_LIMIT_TIERS, "free:2,pro:3,internal:4")
+
+    settings = load_api_settings()
+    assert settings.serving.models_dir == tmp_path / "bundles"
+    assert settings.serving.intra_op_num_threads == 2
+    assert settings.serving.format_overrides == {"yolov8n": "int8"}
+    assert settings.upload_limits.max_image_bytes == 2048
+    assert settings.api_key_store[digest] == "pro"
+    assert settings.rate_limit.redis_url == "redis://redis:6379/1"
+    assert settings.rate_limit.window_seconds == 30
+    assert settings.rate_limit.tier_limits["free"] == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "match"),
+    [
+        (ENV_INTRA_OP_THREADS, "-1", "SERVING_INTRA_OP_NUM_THREADS"),
+        (ENV_INTRA_OP_THREADS, "nope", "SERVING_INTRA_OP_NUM_THREADS"),
+        (ENV_FORMAT_OVERRIDES, "yolov8n", "SERVING_FORMAT_OVERRIDES"),
+        (ENV_MAX_IMAGE_BYTES, "0", "API_MAX_IMAGE_BYTES"),
+        (ENV_RATE_LIMIT_WINDOW_SECONDS, "0", "RATE_LIMIT_WINDOW_SECONDS"),
+        (ENV_RATE_LIMIT_TIERS, "gold:1", "gold"),
+        ("API_KEY_DEFAULT_TIER", "gold", "API_KEY_DEFAULT_TIER"),
+        (ENV_API_KEYS, "not-a-hash:free", "API_KEYS"),
+    ],
+)
+def test_invalid_settings_raise_clear_error(
+    clear_api_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+    match: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=match):
+        load_api_settings()
+
+
+def test_missing_api_keys_file_fails_at_load(
+    clear_api_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv(ENV_API_KEYS_FILE, str(tmp_path / "missing-keys.txt"))
+    with pytest.raises((FileNotFoundError, ValueError), match="API_KEYS_FILE"):
+        load_api_settings()
+
+
+def test_invalid_settings_fail_at_startup_not_first_request(
+    clear_api_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api.main import app
+
+    monkeypatch.setenv(ENV_RATE_LIMIT_WINDOW_SECONDS, "-5")
+    with pytest.raises(Exception, match="RATE_LIMIT_WINDOW_SECONDS|Invalid API settings"):
+        with TestClient(app):
+            pass
+
+
+def test_get_settings_dependency_override() -> None:
+    app = FastAPI()
+
+    @app.get("/max-bytes")
+    def max_bytes(
+        settings: Annotated[ApiSettings, Depends(get_settings)],
+    ) -> dict[str, int]:
+        return {"max_image_bytes": settings.upload_limits.max_image_bytes}
+
+    custom = load_api_settings().model_copy(update={"api_max_image_bytes": 1234})
+    app.dependency_overrides[get_settings] = lambda: custom
+    with TestClient(app) as client:
+        response = client.get("/max-bytes")
+    assert response.status_code == 200
+    assert response.json() == {"max_image_bytes": 1234}
+
+
+def test_lifespan_stores_settings_on_app_state(
+    catalog_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from api.main import app
+    from models.db.session import reset_engine
+
+    monkeypatch.setenv(ENV_MODELS_DIR, str(tmp_path / "empty-serving"))
+    reset_engine()
+    with TestClient(app) as client:
+        assert client.get("/health").status_code in {200, 503}
+        stored = app.state.settings
+        assert stored.serving.models_dir == tmp_path / "empty-serving"
+        assert app.state.database_settings.enabled is True
+        response = client.get("/api/v1/catalog/datasets")
+        assert response.status_code == 200
+    reset_engine()
+    _ = catalog_db

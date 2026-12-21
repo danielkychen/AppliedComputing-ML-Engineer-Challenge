@@ -24,6 +24,7 @@ RUN uv pip install --system --no-cache \
     "numpy>=1.26" \
     "Pillow>=10.0" \
     "prometheus-client>=0.27.0" \
+    "pydantic-settings>=2.16.4" \
     "sqlmodel>=0.0.22" \
     "psycopg[binary]>=3.2.0" \
     "pyyaml>=6.0" \

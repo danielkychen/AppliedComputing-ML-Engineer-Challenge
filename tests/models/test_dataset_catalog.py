@@ -280,7 +280,9 @@ def test_api_mutation_requires_api_key(
             },
         )
         assert missing.status_code == 401
-        monkeypatch.delenv("API_KEY", raising=False)
+    # Key sources load once at startup; unsetting API_KEY needs a restart.
+    monkeypatch.delenv("API_KEY", raising=False)
+    with TestClient(app) as client:
         unset = client.post(
             "/api/v1/catalog/datasets",
             headers={"X-API-Key": "test-api-key"},

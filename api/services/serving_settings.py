@@ -1,8 +1,11 @@
-"""Environment settings for ONNX serving bundles."""
+"""ONNX serving settings types and format-override parsing.
+
+Environment loading lives in :mod:`api.settings`. This module keeps the
+``ServingSettings`` value object used by the model registry.
+"""
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,7 +28,7 @@ class ServingSettings:
     format_overrides: dict[str, str]
 
 
-def _parse_format_overrides(raw: str | None) -> dict[str, str]:
+def parse_format_overrides(raw: str | None) -> dict[str, str]:
     """Parse ``name=format`` pairs from ``SERVING_FORMAT_OVERRIDES``.
 
     Args:
@@ -64,7 +67,7 @@ def _parse_format_overrides(raw: str | None) -> dict[str, str]:
 
 
 def load_serving_settings() -> ServingSettings:
-    """Load serving settings from environment variables.
+    """Load serving settings through the shared API settings module.
 
     Returns:
         Resolved models directory, ORT thread count, and per-model format
@@ -75,21 +78,6 @@ def load_serving_settings() -> ServingSettings:
         ValueError: ``SERVING_INTRA_OP_NUM_THREADS`` is not a non-negative int,
             or ``SERVING_FORMAT_OVERRIDES`` is malformed.
     """
-    models_dir_raw = os.environ.get(ENV_MODELS_DIR, str(_DEFAULT_MODELS_DIR)).strip()
-    models_dir = Path(models_dir_raw or _DEFAULT_MODELS_DIR)
-    threads_raw = os.environ.get(ENV_INTRA_OP_THREADS)
-    if threads_raw is None or not str(threads_raw).strip():
-        threads = _DEFAULT_INTRA_OP_THREADS
-    else:
-        try:
-            threads = int(str(threads_raw).strip())
-        except ValueError as exc:
-            raise ValueError(f"{ENV_INTRA_OP_THREADS} must be an integer >= 0") from exc
-        if threads < 0:
-            raise ValueError(f"{ENV_INTRA_OP_THREADS} must be an integer >= 0")
-    overrides = _parse_format_overrides(os.environ.get(ENV_FORMAT_OVERRIDES))
-    return ServingSettings(
-        models_dir=models_dir,
-        intra_op_num_threads=threads,
-        format_overrides=overrides,
-    )
+    from api.settings import load_api_settings
+
+    return load_api_settings().serving

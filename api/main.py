@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 
 from api.exceptions import register_exception_handlers
 from api.middleware.monitoring import attach_metrics, mark_worker_dead
@@ -16,6 +16,7 @@ from api.routers import classification as classification_routes
 from api.routers import detection as detection_routes
 from api.routers import predictions as predictions_routes
 from api.services.model_service import ModelService
+from api.settings import load_api_settings
 from api.utils.logging import setup_logging
 from api.utils.validators import configure_pillow_limits
 from models.db.session import init_db, ping_db, reset_engine
@@ -26,14 +27,17 @@ API_V1_PREFIX = "/api/v1"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize catalog schema, ONNX bundles, and JSON logging."""
-    settings = load_database_settings()
-    if settings.enabled:
+    """Initialize settings, catalog schema, ONNX bundles, and JSON logging."""
+    database_settings = load_database_settings()
+    api_settings = load_api_settings()
+    app.state.database_settings = database_settings
+    app.state.settings = api_settings
+    if database_settings.enabled:
         reset_engine()
-        init_db(settings)
-    configure_pillow_limits()
-    service = ModelService()
-    service.load_all()
+        init_db(database_settings)
+    configure_pillow_limits(api_settings.upload_limits)
+    service = ModelService(api_settings.serving)
+    service.load_all(api_settings.serving)
     app.state.model_service = service
     # Configure after migrations so Alembic ``fileConfig`` cannot disable
     # ``api.access``, and after pytest capture has replaced ``sys.stdout``.
@@ -58,14 +62,19 @@ app.include_router(predictions_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
 attach_metrics(app, path=f"{API_V1_PREFIX}/metrics")
 
 
-def health() -> HealthResponse:
+def health(request: Request) -> HealthResponse:
     """Liveness + DB readiness probe.
 
     Returns ``database=disabled`` when the catalog is off. When enabled,
     pings Postgres/SQLite with ``SELECT 1`` and returns 503 if unreachable so
     Compose/load balancers treat the instance as not ready.
+
+    Args:
+        request: Current request used to read startup database settings.
     """
-    settings = load_database_settings()
+    from api.deps import get_database_settings
+
+    settings = get_database_settings(request)
     if not settings.enabled:
         return HealthResponse(status="ok", database="disabled")
     try:

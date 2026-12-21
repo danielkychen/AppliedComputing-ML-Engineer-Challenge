@@ -7,16 +7,18 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from sqlmodel import Session
 
-from api.deps import get_db_session, get_model_service
+from api.deps import get_db_session, get_model_service, get_settings
 from api.middleware.auth import require_api_key
 from api.models.responses import InferenceResponse
 from api.services.inference_service import run_detect, run_inference
 from api.services.model_service import ModelService
+from api.settings import ApiSettings
 from api.utils.image_processing import read_image_upload
 
 router = APIRouter(tags=["inference"])
 DbSession = Annotated[Session, Depends(get_db_session)]
 ServingRegistry = Annotated[ModelService, Depends(get_model_service)]
+ApiSettingsDep = Annotated[ApiSettings, Depends(get_settings)]
 
 
 @router.post(
@@ -29,6 +31,7 @@ def detect_image(
     request: Request,
     session: DbSession,
     service: ServingRegistry,
+    settings: ApiSettingsDep,
     file: Annotated[UploadFile, File(description="RGB image for detection")],
     model_id: Annotated[
         str | None,
@@ -54,7 +57,7 @@ def detect_image(
     idempotency_key: Annotated[str | None, Form()] = None,
 ) -> InferenceResponse:
     """Detect objects with a loaded ONNX YOLO bundle."""
-    image, _raw, _ctype = read_image_upload(file)
+    image, _raw, _ctype = read_image_upload(file, limits=settings.upload_limits)
     return run_inference(
         request=request,
         session=session,
