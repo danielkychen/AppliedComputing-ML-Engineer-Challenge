@@ -20,8 +20,8 @@ from api.utils.validators import (
     validate_image_byte_size,
 )
 
-# Keep the historical name for callers; value follows settings at import time.
-MAX_IMAGE_BYTES = load_upload_limits().max_image_bytes
+# Keep the historical name for callers; each upload still reloads settings.
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 __all__ = [
     "ALLOWED_CONTENT_TYPES",

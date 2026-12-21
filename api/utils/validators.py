@@ -17,6 +17,8 @@ from typing import Final
 from fastapi import HTTPException, status
 from PIL import Image, UnidentifiedImageError
 
+from models.db.settings import load_database_settings
+
 # Defaults match the thin CPU inference path and Pillow's stock bomb ceiling.
 _DEFAULT_MAX_IMAGE_BYTES: Final[int] = 5 * 1024 * 1024
 _DEFAULT_MIN_IMAGE_SIDE: Final[int] = 16
@@ -50,6 +52,10 @@ _CONTENT_TYPE_TO_FORMAT: Final[Mapping[str, str]] = {
     "image/bmp": "BMP",
 }
 
+# Pillow labels some camera/phone JPEGs as MPO when they carry a
+# multi-picture segment; the primary image is still JPEG.
+_FORMAT_ALIASES: Final[Mapping[str, str]] = {"MPO": "JPEG"}
+
 ALLOWED_IMAGE_FORMATS: Final[frozenset[str]] = frozenset(
     _CONTENT_TYPE_TO_FORMAT.values()
 )
@@ -71,8 +77,12 @@ def _parse_positive_int(name: str, raw: str | None, default: int) -> int:
     """Parse a strictly positive integer env override."""
     if raw is None or not raw.strip():
         return default
+    # The repo .env loader keeps trailing `` # comment`` text on the value.
+    text = raw.split("#", 1)[0].strip()
+    if not text:
+        return default
     try:
-        value = int(raw.strip(), 10)
+        value = int(text, 10)
     except ValueError as exc:
         raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
     if value < 1:
@@ -80,12 +90,21 @@ def _parse_positive_int(name: str, raw: str | None, default: int) -> int:
     return value
 
 
+def canonical_image_format(raw_format: str | None) -> str:
+    """Normalise a Pillow codec name to one of the allowed image formats."""
+    actual = (raw_format or "").upper()
+    return _FORMAT_ALIASES.get(actual, actual)
+
+
 def load_upload_limits() -> UploadLimits:
     """Load upload limits from the process environment.
 
     Missing or blank variables keep the documented defaults. Invalid values
     raise ``ValueError`` at call time so misconfiguration fails loudly.
+    Applies repo-root ``.env`` first (when dotenv loading is enabled) so
+    limits do not depend on database settings having been read already.
     """
+    load_database_settings()
     return UploadLimits(
         max_image_bytes=_parse_positive_int(
             ENV_MAX_IMAGE_BYTES,
@@ -236,7 +255,7 @@ def decode_and_validate_image(
     try:
         try:
             image = Image.open(io.BytesIO(raw))
-            actual_format = (image.format or "").upper()
+            actual_format = canonical_image_format(image.format)
             if actual_format not in ALLOWED_IMAGE_FORMATS:
                 raise HTTPException(
                     status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,

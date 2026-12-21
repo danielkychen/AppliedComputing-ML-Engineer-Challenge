@@ -35,6 +35,14 @@ def _jpeg_bytes(size: tuple[int, int] = (32, 32)) -> bytes:
     return buf.getvalue()
 
 
+def _mpo_bytes(size: tuple[int, int] = (32, 32)) -> bytes:
+    primary = Image.new("RGB", size, color=(10, 20, 30))
+    secondary = Image.new("RGB", size, color=(40, 50, 60))
+    buf = io.BytesIO()
+    primary.save(buf, format="MPO", save_all=True, append_images=[secondary])
+    return buf.getvalue()
+
+
 def _upload(data: bytes, content_type: str, filename: str = "sample.bin") -> UploadFile:
     return UploadFile(
         file=io.BytesIO(data),
@@ -94,11 +102,32 @@ def test_load_upload_limits_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def test_load_upload_limits_strips_inline_comments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        validators.ENV_MAX_IMAGE_BYTES,
+        "2048  # single image; 413 when exceeded",
+    )
+    assert load_upload_limits().max_image_bytes == 2048
+
+
 def test_decode_accepts_matching_png() -> None:
     raw = _png_bytes((32, 32))
     image = decode_and_validate_image(
         raw,
         content_type="image/png",
+        limits=_tight_limits(),
+    )
+    assert image.size == (32, 32)
+
+
+def test_mpo_labelled_as_jpeg_is_accepted() -> None:
+    raw = _mpo_bytes((32, 32))
+    assert Image.open(io.BytesIO(raw)).format == "MPO"
+    image = decode_and_validate_image(
+        raw,
+        content_type="image/jpeg",
         limits=_tight_limits(),
     )
     assert image.size == (32, 32)
