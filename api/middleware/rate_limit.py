@@ -23,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
+from api.exceptions import error_body, resolve_request_id
 from api.middleware.auth import (
     API_KEY_HEADER,
     DEFAULT_TIER,
@@ -432,10 +433,19 @@ def _apply_headers(response: Response, decision: RateLimitDecision) -> None:
     response.headers[_HEADER_RESET] = str(decision.reset_at)
 
 
-def _denied_response(decision: RateLimitDecision) -> JSONResponse:
+def _denied_response(
+    decision: RateLimitDecision,
+    *,
+    request_id: str | None = None,
+) -> JSONResponse:
+    """Build a 429 using the canonical G7 error envelope."""
     response = JSONResponse(
         status_code=429,
-        content={"detail": "Rate limit exceeded"},
+        content=error_body(
+            code="rate_limited",
+            message="Rate limit exceeded",
+            request_id=request_id,
+        ),
     )
     response.headers["Retry-After"] = str(decision.retry_after)
     _apply_headers(response, decision)
@@ -501,7 +511,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             redis_client=self._redis_client,
         )
         if not decision.allowed:
-            return _denied_response(decision)
+            return _denied_response(
+                decision,
+                request_id=resolve_request_id(request),
+            )
 
         response = await call_next(request)
         _apply_headers(response, decision)

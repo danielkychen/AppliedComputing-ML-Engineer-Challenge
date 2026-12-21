@@ -317,7 +317,10 @@ def test_classify_rejects_decompression_bomb(
         data={"name": "tiny_classifier"},
     )
     assert response.status_code == 400
-    assert "dimensions" in response.json()["detail"].lower()
+    error = response.json()["error"]
+    assert error["code"] == "bad_request"
+    assert "dimensions" in error["message"].lower()
+    assert "request_id" in error
 
 
 def test_format_override_via_env_on_detect(
@@ -382,7 +385,10 @@ def test_classify_rejects_bundle_missing_catalog_row(
 
     reset_engine()
     init_db(load_database_settings())
-    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
+    with TestClient(
+        app,
+        headers={"X-API-Key": "test-api-key", "X-Request-ID": "req-orphan-1"},
+    ) as client:
         response = client.post(
             "/api/v1/classify",
             files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
@@ -393,8 +399,12 @@ def test_classify_rejects_bundle_missing_catalog_row(
         )
     reset_engine()
     assert response.status_code == 404
-    assert "catalog model" in response.json()["detail"].lower()
+    error = response.json()["error"]
+    assert error["code"] == "not_found"
+    assert "catalog model" in error["message"].lower()
+    assert error["request_id"] == "req-orphan-1"
 
     with get_session() as session:
         rows = list_predictions(session, limit=100)
     assert rows == []
+
