@@ -31,6 +31,9 @@ jobs:
       - name: Lint
         run: make lint
 
+      - name: Check requirements.txt is up to date
+        run: make check-requirements
+
       - name: Contract tests
         run: make ci
         env:

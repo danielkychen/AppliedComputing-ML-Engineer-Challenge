@@ -271,7 +271,7 @@ def test_api_mutation_requires_api_key(
     init_db(load_database_settings())
     with TestClient(app) as client:
         missing = client.post(
-            "/datasets",
+            "/api/v1/catalog/datasets",
             json={
                 "slug": "x",
                 "display_name": "x",
@@ -282,7 +282,7 @@ def test_api_mutation_requires_api_key(
         assert missing.status_code == 401
         monkeypatch.delenv("API_KEY", raising=False)
         unset = client.post(
-            "/datasets",
+            "/api/v1/catalog/datasets",
             headers={"X-API-Key": "test-api-key"},
             json={
                 "slug": "x",
@@ -388,20 +388,22 @@ def test_api_create_list_get(api_client: TestClient, catalog_db: Path) -> None:
         "num_classes": 100,
         "split_default": "train",
     }
-    created = api_client.post("/datasets", json=payload)
+    created = api_client.post("/api/v1/catalog/datasets", json=payload)
     assert created.status_code == 201, created.text
     body = created.json()
     assert Path(body["root_uri"]).is_absolute()
 
-    listed = api_client.get("/datasets")
+    listed = api_client.get("/api/v1/catalog/datasets")
     assert listed.status_code == 200
     assert len(listed.json()) == 1
 
-    by_id = api_client.get(f"/datasets/{body['id']}")
+    by_id = api_client.get(f"/api/v1/catalog/datasets/{body['id']}")
     assert by_id.status_code == 200
     assert by_id.json()["slug"] == "cifar100"
 
-    by_slug = api_client.get("/datasets/by-slug/cifar100", params={"version": "1"})
+    by_slug = api_client.get(
+        "/api/v1/catalog/datasets/by-slug/cifar100", params={"version": "1"}
+    )
     assert by_slug.status_code == 200
     assert by_slug.json()["id"] == body["id"]
 
@@ -416,13 +418,13 @@ def test_api_conflict_and_not_found(api_client: TestClient, catalog_db: Path) ->
         "root_uri": str(root),
         "num_classes": 200,
     }
-    first = api_client.post("/datasets", json=payload)
+    first = api_client.post("/api/v1/catalog/datasets", json=payload)
     assert first.status_code == 201
-    replay = api_client.post("/datasets", json=payload)
+    replay = api_client.post("/api/v1/catalog/datasets", json=payload)
     assert replay.status_code == 200
     assert replay.json()["id"] == first.json()["id"]
 
-    missing = api_client.get("/datasets/by-slug/nope")
+    missing = api_client.get("/api/v1/catalog/datasets/by-slug/nope")
     assert missing.status_code == 404
 
 
@@ -433,10 +435,14 @@ def test_api_health(api_client: TestClient) -> None:
     assert body["status"] == "ok"
     assert body["database"] == "ok"
 
+    versioned = api_client.get("/api/v1/health")
+    assert versioned.status_code == 200
+    assert versioned.json() == body
+
 
 def test_api_rejects_bad_format(api_client: TestClient, catalog_db: Path) -> None:
     resp = api_client.post(
-        "/datasets",
+        "/api/v1/catalog/datasets",
         json={
             "slug": "x",
             "display_name": "x",
@@ -451,7 +457,7 @@ def test_api_rejects_whitespace_only_slug(
     api_client: TestClient, catalog_db: Path
 ) -> None:
     resp = api_client.post(
-        "/datasets",
+        "/api/v1/catalog/datasets",
         json={
             "slug": "   ",
             "display_name": "x",
@@ -480,7 +486,7 @@ def test_api_disabled_when_database_disabled(
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["database"] == "disabled"
-        listed = client.get("/datasets")
+        listed = client.get("/api/v1/catalog/datasets")
         assert listed.status_code == 503
         assert "database.enabled is false" in listed.json()["detail"]
     reset_engine()

@@ -61,7 +61,7 @@ make dataset-seed
 
 ```text
 .
-├── api/                 # FastAPI catalog + thin /classify /detect
+├── api/                 # FastAPI catalog + thin /api/v1/classify /detect
 ├── models/
 │   ├── architectures/   # ResNet / EfficientNet / YOLO wrappers
 │   ├── data/            # Datasets + transforms
@@ -206,7 +206,7 @@ Wave 1 hardens train and later-job lineage without rewriting the stack:
 | 10 | `load_model` — verify `artifact_file_id`, rebuild from `training_run.resolved_config`, attach eval transform |
 | 11 | `reproduce` — retrain from a `training_run`, compare CPU metrics, link `source_run_id` |
 | 12 | Model cards — catalog cards under `outputs/model_cards/`; starters in `docs/`; CLI `model_cli card` |
-| 13 | Thin inference API — `POST /classify` and `POST /detect` via `load_model` + prediction logging |
+| 13 | Thin inference API — `POST /api/v1/classify` and `POST /api/v1/detect` via `load_model` + prediction logging |
 | 14 | Detection A/B — paired bootstrap of per-image AP@0.5; promote needs significance + evaluation |
 
 `make db-init` runs Alembic to `head`. Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR.
@@ -463,8 +463,8 @@ uv run python -m models.dataset_cli register \
   --slug my_cifar --format cifar100 --root datasets/cifar-100-python \
   --num-classes 100 --json
 
-curl -s http://127.0.0.1:8000/datasets | jq .
-curl -s 'http://127.0.0.1:8000/datasets/by-slug/cifar100?version=1' | jq .
+curl -s http://127.0.0.1:8000/api/v1/catalog/datasets | jq .
+curl -s 'http://127.0.0.1:8000/api/v1/catalog/datasets/by-slug/cifar100?version=1' | jq .
 ```
 
 `root_uri` values are stored as **absolute** paths. Unit tests use SQLite so CI does not require Docker. Helpers live in `models/db/` (`Dataset` table, repositories, `seed_default_datasets`, `normalize_uri`).
@@ -491,7 +491,7 @@ After `make train`, a `model_records` row is inserted with an absolute `artifact
 ```bash
 make model-list
 uv run python -m models.model_cli promote --id <uuid> --alias production_ready
-curl -s http://127.0.0.1:8000/models | jq .
+curl -s http://127.0.0.1:8000/api/v1/catalog/models | jq .
 ```
 
 ### Load a catalog model
@@ -532,19 +532,19 @@ uv run python -m models.model_cli card --id <model_uuid>
 
 Known limits always include slower CPU INT8 and TensorRT skipped without GPU; head-only fine-tune is noted when `freeze.backbone` was set.
 
-### Inference (`/classify`, `/detect`)
+### Inference (`/api/v1/classify`, `/api/v1/detect`)
 
 Thin image inference on the catalog API. Defaults to the unique active `production_ready` model of the matching type; pass form fields `model_id` or `name` (+ optional `alias`) to override. Uploads must be JPEG/PNG/WebP/BMP and ≤ 5 MiB. Each call uses `load_model` and writes a `predictions` row. Requires `X-API-Key` (same gate as other mutating routes). No auth tiers, rate-limit matrix, or Celery workers in this path.
 
 ```bash
 # After validate has set production_ready for a classifier:
-curl -s -X POST http://127.0.0.1:8000/classify \
+curl -s -X POST http://127.0.0.1:8000/api/v1/classify \
   -H "X-API-Key: ${API_KEY}" \
   -F "file=@datasets/test_images/sample.jpg" \
   -F "name=efficientnet_b0_tiny_imagenet" \
   -F "idempotency_key=classify-1" | jq .
 
-curl -s -X POST http://127.0.0.1:8000/detect \
+curl -s -X POST http://127.0.0.1:8000/api/v1/detect \
   -H "X-API-Key: ${API_KEY}" \
   -F "file=@datasets/test_images/sample.jpg" \
   -F "name=yolov8n_detection" | jq .
@@ -552,15 +552,15 @@ curl -s -X POST http://127.0.0.1:8000/detect \
 
 ### Predictions (inference logs)
 
-After `make db-init` (creates the `predictions` table), log inference results keyed by catalog `model_id`. Retries with the same `idempotency_key` (or the same `(request_id, model_id)`) return the existing row instead of inserting a duplicate. Workers can call `models.db.predictions.log_prediction` without HTTP. `/classify` and `/detect` write through the same table.
+After `make db-init` (creates the `predictions` table), log inference results keyed by catalog `model_id`. Retries with the same `idempotency_key` (or the same `(request_id, model_id)`) return the existing row instead of inserting a duplicate. Workers can call `models.db.predictions.log_prediction` without HTTP. `/api/v1/classify` and `/api/v1/detect` write through the same table.
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/predictions \
+curl -s -X POST http://127.0.0.1:8000/api/v1/catalog/predictions \
   -H 'Content-Type: application/json' \
   -H "X-API-Key: ${API_KEY}" \
   -d '{"model_id":"<uuid>","idempotency_key":"req-1","prediction":{"label":3},"confidence":0.91,"latency_ms":12.5}' | jq .
 
-curl -s 'http://127.0.0.1:8000/predictions?model_id=<uuid>' | jq .
+curl -s 'http://127.0.0.1:8000/api/v1/catalog/predictions?model_id=<uuid>' | jq .
 ```
 
 ### End-to-end checklist
@@ -577,7 +577,7 @@ make validate CONFIG=configs/validate/efficientnet_b0_tiny_imagenet.yml
 make model-list
 MODEL_ID=$(uv run python -m models.model_cli list --json | jq -r '.[0].id')
 
-curl -s -X POST http://127.0.0.1:8000/classify \
+curl -s -X POST http://127.0.0.1:8000/api/v1/classify \
   -H "X-API-Key: ${API_KEY}" \
   -F "file=@datasets/test_images/sample.jpg" \
   -F "model_id=$MODEL_ID" \
