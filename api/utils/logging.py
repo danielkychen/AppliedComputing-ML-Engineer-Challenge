@@ -196,9 +196,10 @@ def setup_logging(*, level: int = logging.INFO) -> None:
     access.setLevel(level)
     access.propagate = True
 
+    # Do not call setLevel here: preserve uvicorn ``--log-level`` (and any
+    # prior logger-specific level). NOTSET loggers inherit the root level.
     for name in _UVICORN_LOGGER_NAMES:
         logger = logging.getLogger(name)
         logger.disabled = False
         logger.handlers.clear()
-        logger.setLevel(level)
         logger.propagate = True

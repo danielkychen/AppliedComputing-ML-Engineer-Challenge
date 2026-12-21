@@ -100,12 +100,13 @@ def test_setup_logging_routes_uvicorn_loggers_through_json(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Uvicorn access/error loggers emit JSON lines with ``request_id``."""
-    # Simulate Uvicorn's default non-propagating handlers.
+    # Simulate Uvicorn's default non-propagating handlers + a raised log level.
     for name in ("uvicorn.access", "uvicorn.error"):
         logger = logging.getLogger(name)
         logger.handlers.clear()
         logger.addHandler(logging.StreamHandler(io.StringIO()))
         logger.propagate = False
+        logger.setLevel(logging.WARNING)
 
     setup_logging()
     token = request_id_ctx.set("uvicorn-corr-9")
@@ -119,6 +120,7 @@ def test_setup_logging_routes_uvicorn_loggers_through_json(
         logger = logging.getLogger(name)
         assert logger.propagate is True
         assert logger.handlers == []
+        assert logger.level == logging.WARNING
 
     lines = [
         json.loads(line)
@@ -126,7 +128,7 @@ def test_setup_logging_routes_uvicorn_loggers_through_json(
         if line.startswith("{")
     ]
     by_logger = {row["logger"]: row for row in lines}
-    assert by_logger["uvicorn.access"]["request_id"] == "uvicorn-corr-9"
+    assert "uvicorn.access" not in by_logger  # WARNING threshold suppresses INFO
     assert by_logger["uvicorn.error"]["request_id"] == "uvicorn-corr-9"
     assert by_logger["uvicorn.error"]["level"] == "WARNING"
 
