@@ -480,6 +480,8 @@ def test_quant_sweep_tiny_efficientnet_under_30s(tmp_path: Path, monkeypatch):
         eval_limit=8,
         calib_loader=_tiny_calib_loader(),
         eval_loader=_tiny_eval_loader(),
+        # Small enough that calibration runs in several chunks.
+        calib_memory_mb=1,
     )
     elapsed = time.perf_counter() - started
     assert written == output
@@ -501,3 +503,11 @@ def test_quant_sweep_tiny_efficientnet_under_30s(tmp_path: Path, monkeypatch):
         assert cells[5] != ""
         assert cells[6] != ""
     assert elapsed < 30.0
+
+
+def test_calib_memory_flag_defaults_to_one_gib():
+    from scripts.quant_sweep import parse_args
+
+    assert parse_args(["--config", "x.yml"]).calib_memory_mb == 1024
+    args = parse_args(["--config", "x.yml", "--calib-memory-mb", "256"])
+    assert args.calib_memory_mb == 256

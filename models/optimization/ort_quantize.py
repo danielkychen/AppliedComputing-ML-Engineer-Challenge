@@ -31,6 +31,14 @@ from models.optimization.config import (
 
 # Independent of export.batch_size when the ONNX batch axis is dynamic.
 DEFAULT_CALIBRATION_BATCH_SIZE = 32
+# Activation memory one calibration chunk may use. ONNX Runtime keeps every
+# calibrated tensor for every image in a chunk, then copies them while it
+# builds histograms, so a chunk costs about _CALIBRATION_MEMORY_OVERHEAD times
+# the activations it holds.
+DEFAULT_CALIBRATION_MEMORY_MB = 1024
+_CALIBRATION_MEMORY_OVERHEAD = 3
+# Chunk size when the graph's activation sizes cannot be read.
+_FALLBACK_CHUNK_IMAGES = 8
 # Ultralytics INT8 keeps decode / activation ops in float; only weighted ops
 # are quantized, plus the detect-head output convolutions stay excluded.
 _YOLO_WEIGHTED_OPS = frozenset({"Conv", "Gemm", "MatMul"})
@@ -38,43 +46,104 @@ _YOLO_HEAD_INDEX_RE = re.compile(r"/model\.(\d+)/")
 
 
 class OrtCalibrationReader:
-    """ONNX Runtime calibration data reader over a PyTorch loader."""
+    """ONNX Runtime calibration data reader over a PyTorch loader.
+
+    Each item is one ``session.run`` input. ``max_batch`` splits loader
+    batches into smaller items for graphs with a dynamic batch axis.
+    ``__len__`` and ``set_range`` let ONNX Runtime collect calibration data
+    a few items at a time (``CalibStridedMinMax``) instead of holding every
+    activation for every sample in memory at once.
+    """
 
     def __init__(
         self,
         loader: DataLoader,
         input_name: str,
         num_samples: int,
+        *,
+        max_batch: int | None = None,
     ):
-        """Store loader settings for sequential calibration reads."""
+        """Store loader settings for sequential calibration reads.
+
+        Args:
+            loader: Calibration DataLoader yielding ``(images, targets)``.
+            input_name: ONNX graph input name.
+            num_samples: Maximum images to read.
+            max_batch: Split loader batches into items of at most this many
+                images. ``None`` keeps loader batches whole.
+        """
         self.loader = loader
         self.input_name = input_name
         self.num_samples = num_samples
-        self._iter: Iterator[Any] | None = None
-        self._seen = 0
+        self.max_batch = max_batch
+        self._items: Iterator[np.ndarray] | None = None
+        self._index = 0
+        self._end: int | None = None
+
+    def _iter_items(self) -> Iterator[np.ndarray]:
+        """Yield calibration arrays, capped at ``num_samples`` images."""
+        seen = 0
+        for images, _targets in self.loader:
+            if seen >= self.num_samples:
+                return
+            array = images.detach().cpu().numpy().astype(np.float32)
+            array = array[: self.num_samples - seen]
+            seen += int(array.shape[0])
+            step = self.max_batch or int(array.shape[0])
+            for start in range(0, int(array.shape[0]), step):
+                yield np.ascontiguousarray(array[start : start + step])
+
+    def _item_sizes(self) -> list[int]:
+        """Return the image count of every item without loading images."""
+        batch = self.loader.batch_size
+        if batch is None:
+            return [int(item.shape[0]) for item in self._iter_items()]
+        total = min(int(self.num_samples), len(self.loader.dataset))
+        sizes: list[int] = []
+        for start in range(0, total, int(batch)):
+            size = min(int(batch), total - start)
+            step = self.max_batch or size
+            sizes.extend(min(step, size - s) for s in range(0, size, step))
+        return sizes
+
+    def __len__(self) -> int:
+        """Return how many items (``session.run`` calls) the reader yields."""
+        return len(self._item_sizes())
+
+    def set_range(self, start_index: int, end_index: int) -> None:
+        """Limit the next reads to items ``[start_index, end_index)``.
+
+        Args:
+            start_index: First item to yield.
+            end_index: Item index to stop before.
+        """
+        if self._items is None or start_index != self._index:
+            self._items = self._iter_items()
+            self._index = 0
+            for _ in range(start_index):
+                if next(self._items, None) is None:
+                    break
+                self._index += 1
+        self._end = end_index
 
     def get_next(self) -> dict[str, np.ndarray] | None:
         """Return the next calibration batch or ``None`` when finished."""
-        if self._iter is None:
-            self._iter = iter(self.loader)
-            self._seen = 0
-        if self._seen >= self.num_samples:
+        if self._items is None:
+            self._items = self._iter_items()
+            self._index = 0
+        if self._end is not None and self._index >= self._end:
             return None
-        try:
-            images, _targets = next(self._iter)
-        except StopIteration:
+        array = next(self._items, None)
+        if array is None:
             return None
-        array = images.detach().cpu().numpy().astype(np.float32)
-        remaining = self.num_samples - self._seen
-        if array.shape[0] > remaining:
-            array = array[:remaining]
-        self._seen += int(array.shape[0])
+        self._index += 1
         return {self.input_name: array}
 
     def rewind(self) -> None:
         """Reset the reader so calibration can make another pass."""
-        self._iter = None
-        self._seen = 0
+        self._items = None
+        self._index = 0
+        self._end = None
 
 
 def onnx_input_name(onnx_path: Path, *, default: str = "input") -> str:
@@ -344,6 +413,94 @@ def yolo_nodes_to_exclude(onnx_path: Path) -> list[str]:
     ]
 
 
+def calibration_bytes_per_image(onnx_path: Path) -> int | None:
+    """Estimate the float activation bytes one image produces in a graph.
+
+    Sums every float tensor in ``value_info`` and the graph outputs, leaving
+    out the batch axis. Run it on a shape-inferred graph (after
+    ``quant_pre_process``). It is an upper bound on what calibration keeps,
+    because ONNX Runtime calibrates only the inputs and outputs of quantized
+    nodes.
+
+    Args:
+        onnx_path: Shape-inferred ONNX graph.
+
+    Returns:
+        Bytes per image, or ``None`` when the graph cannot be read or has no
+        fully known activation shapes.
+    """
+    try:
+        import onnx
+
+        model = onnx.load(str(onnx_path), load_external_data=False)
+    except Exception:  # noqa: BLE001 — unreadable graphs use the fallback chunk
+        return None
+    itemsize = {onnx.TensorProto.FLOAT: 4, onnx.TensorProto.FLOAT16: 2}
+    total = 0
+    # Shape inference can list a graph output in value_info too.
+    infos = {info.name: info for info in model.graph.value_info}
+    infos.update({info.name: info for info in model.graph.output})
+    for info in infos.values():
+        tensor = info.type.tensor_type
+        width = itemsize.get(tensor.elem_type)
+        dims = tensor.shape.dim
+        if width is None or not dims:
+            continue
+        if any(not dim.dim_value for dim in dims[1:]):
+            continue
+        total += width * int(np.prod([dim.dim_value for dim in dims[1:]]))
+    return total or None
+
+
+def calibration_chunk_images(
+    bytes_per_image: int | None,
+    *,
+    memory_mb: int = DEFAULT_CALIBRATION_MEMORY_MB,
+) -> int:
+    """Return how many images one calibration chunk may hold.
+
+    Args:
+        bytes_per_image: Estimate from ``calibration_bytes_per_image``.
+        memory_mb: Memory one chunk may use, in MiB.
+
+    Returns:
+        Images per chunk, at least 1.
+    """
+    if not bytes_per_image:
+        return _FALLBACK_CHUNK_IMAGES
+    budget = int(memory_mb) * 1024 * 1024
+    return max(1, budget // (bytes_per_image * _CALIBRATION_MEMORY_OVERHEAD))
+
+
+def largest_divisor_at_most(total: int, limit: int) -> int:
+    """Return the largest divisor of ``total`` that is ``<= limit``.
+
+    ONNX Runtime's strided calibration needs the stride to divide the
+    number of reader items exactly.
+
+    Args:
+        total: Number of reader items.
+        limit: Largest stride allowed.
+
+    Returns:
+        A divisor of ``total`` (1 when ``total`` or ``limit`` is below 1).
+    """
+    if total < 1 or limit < 1:
+        return 1
+    for stride in range(min(total, limit), 0, -1):
+        if total % stride == 0:
+            return stride
+    return 1
+
+
+def _static_batch_or_none(onnx_path: Path) -> int | None:
+    """Return the static batch size, or ``None`` if dynamic or unreadable."""
+    try:
+        return onnx_static_batch_size(onnx_path)
+    except Exception:  # noqa: BLE001 — unreadable graphs are treated as dynamic
+        return None
+
+
 def quantize_onnx_static(
     fp32_onnx: Path,
     int8_onnx: Path,
@@ -351,8 +508,16 @@ def quantize_onnx_static(
     *,
     num_samples: int,
     quantization: QuantizationConfig | None = None,
+    memory_mb: int = DEFAULT_CALIBRATION_MEMORY_MB,
 ) -> Path:
     """Static INT8 quantization with ONNX Runtime.
+
+    Calibration runs in chunks sized so a chunk's activations fit in
+    ``memory_mb``. Without chunks ONNX Runtime keeps every calibrated tensor
+    for every sample, which for 512 samples is tens of GB on these models.
+    MinMax ranges merge exactly across chunks. Entropy and percentile
+    histograms merge by widening bins, so results can differ slightly from
+    one pass over all samples.
 
     Args:
         fp32_onnx: Source FP32 ONNX graph.
@@ -361,6 +526,7 @@ def quantize_onnx_static(
         num_samples: Maximum calibration images to consume.
         quantization: Resolved ORT settings. ``None`` uses the historical
             defaults (QDQ, QInt8, MinMax, per-tensor).
+        memory_mb: Memory one calibration chunk may use, in MiB.
 
     Returns:
         ``int8_onnx`` after quantization.
@@ -396,6 +562,15 @@ def quantize_onnx_static(
         output_model_path=str(preprocessed),
     )
     input_name = onnx_input_name(preprocessed)
+    static_batch = _static_batch_or_none(preprocessed)
+    chunk_images = calibration_chunk_images(
+        calibration_bytes_per_image(preprocessed),
+        memory_mb=memory_mb,
+    )
+    # A static batch axis must be fed whole loader batches; a dynamic one
+    # is fed at most one chunk per session.run call.
+    max_batch = None if static_batch else chunk_images
+    item_images = static_batch or chunk_images
 
     class Reader(CalibrationDataReader):
         """Adapter around ``OrtCalibrationReader``."""
@@ -405,6 +580,7 @@ def quantize_onnx_static(
                 loader=loader,
                 input_name=input_name,
                 num_samples=num_samples,
+                max_batch=max_batch,
             )
 
         def get_next(self) -> dict[str, np.ndarray] | None:
@@ -413,11 +589,20 @@ def quantize_onnx_static(
         def rewind(self) -> None:
             self._inner.rewind()
 
+        def __len__(self) -> int:
+            return len(self._inner)
+
+        def set_range(self, start_index: int, end_index: int) -> None:
+            self._inner.set_range(start_index, end_index)
+
+    reader = Reader()
+    stride = largest_divisor_at_most(len(reader), chunk_images // item_images)
+
     try:
         quantize_static(
             model_input=str(preprocessed),
             model_output=str(int8_onnx),
-            calibration_data_reader=Reader(),
+            calibration_data_reader=reader,
             quant_format=quant_format,
             activation_type=quant_type[settings.activation_type],
             weight_type=quant_type[settings.weight_type],
@@ -426,6 +611,7 @@ def quantize_onnx_static(
             calibrate_method=calibrate_method,
             nodes_to_exclude=settings.nodes_to_exclude,
             op_types_to_quantize=settings.op_types_to_quantize,
+            extra_options={"CalibStridedMinMax": stride},
         )
     finally:
         if preprocessed.exists() and preprocessed != fp32_onnx:

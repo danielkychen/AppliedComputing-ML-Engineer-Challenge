@@ -585,6 +585,8 @@ def test_quantize_static_receives_default_ort_settings(tmp_path: Path):
     assert captured["reduce_range"] is False
     assert captured["nodes_to_exclude"] is None
     assert captured["op_types_to_quantize"] is None
+    # One calibration item, so chunked collection strides over it once.
+    assert captured["extra_options"] == {"CalibStridedMinMax": 1}
 
     captured.clear()
     settings = QuantizationConfig(
