@@ -477,6 +477,47 @@ def _write_tiny_fp32_onnx(_config, work_dir: Path) -> Path:
     return onnx_path
 
 
+def _weight_dtypes(onnx_path: Path) -> set[str]:
+    import onnx
+
+    model = onnx.load(str(onnx_path))
+    weights = {
+        init.name: onnx.TensorProto.DataType.Name(init.data_type)
+        for init in model.graph.initializer
+    }
+    return {
+        weights[node.input[0]]
+        for node in model.graph.node
+        if node.op_type == "DequantizeLinear"
+        and node.input[0] in weights
+        and weights[node.input[0]] != "INT32"  # biases
+    }
+
+
+def test_per_channel_unsigned_weights_stay_unsigned(tmp_path: Path):
+    """The sweep's u8u8 rows must really store uint8 weights.
+
+    If ONNX Runtime turned per-channel uint8 weights into int8, the rows
+    labelled u8u8 would measure the u8s8 overflow case instead.
+    """
+    fp32 = _write_tiny_fp32_onnx(None, tmp_path)
+    for weight_type, expected in (("quint8", "UINT8"), ("qint8", "INT8")):
+        settings = QuantizationConfig(
+            format="qdq",
+            activation_type="quint8",
+            weight_type=weight_type,
+            per_channel=True,
+        )
+        int8 = quantize_onnx_static(
+            fp32,
+            tmp_path / f"tiny_{weight_type}.onnx",
+            _tiny_calib_loader(),
+            num_samples=8,
+            quantization=settings,
+        )
+        assert _weight_dtypes(int8) == {expected}
+
+
 def test_quant_sweep_tiny_efficientnet_under_30s(tmp_path: Path, monkeypatch):
     weights = tmp_path / "best.pt"
     EfficientNetModel(
