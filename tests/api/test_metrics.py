@@ -116,6 +116,19 @@ def test_helper_metrics_export_expected_labels(api_client: TestClient) -> None:
     assert 'queue="default"' in text
 
 
+def test_metrics_catalog_slug_uses_template_route(api_client: TestClient) -> None:
+    """A by-slug lookup is counted under the templated catalog route."""
+    response = api_client.get(
+        "/api/v1/catalog/datasets/by-slug/catalog",
+        params={"version": 1},
+    )
+    assert response.status_code in {200, 404, 503}
+    text = _metrics_text(api_client)
+    assert 'route="/api/v1/catalog/datasets/by-slug/{slug}"' in text
+    assert 'route="/api/v1/{slug}/datasets/by-slug/catalog"' not in text
+    assert 'route="/api/v1/catalog/datasets/by-slug/catalog"' not in text
+
+
 def test_render_metrics_multiprocess_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

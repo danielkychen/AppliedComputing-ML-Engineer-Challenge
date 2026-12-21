@@ -201,25 +201,35 @@ def _route_label(scope: Scope) -> str:
     """Return a low-cardinality route template for the matched request.
 
     FastAPI ``include_router`` keeps ``route.path`` without the mount prefix
-    (for example ``/classify`` instead of ``/api/v1/classify``). Build the
-    label from the full URL path and substitute ``path_params`` so catalog
-    IDs do not explode cardinality.
+    (for example ``/classify`` instead of ``/api/v1/classify``). Recover the
+    prefix from the request path, then use the route template so path
+    parameters become ``{name}`` placeholders instead of raw IDs.
     """
-    if scope.get("route") is None:
+    route = scope.get("route")
+    if route is None:
         return "unmatched"
     path = scope.get("path")
     if not isinstance(path, str) or not path:
         return "unmatched"
-    path_params = scope.get("path_params") or {}
-    if not path_params:
+    template = getattr(route, "path_format", None) or getattr(route, "path", None)
+    if not isinstance(template, str) or not template:
         return path
-    label = path
-    for name, value in sorted(
-        path_params.items(),
-        key=lambda item: len(str(item[1])),
-        reverse=True,
-    ):
-        label = label.replace(str(value), "{" + name + "}", 1)
+
+    path_parts = [part for part in path.split("/") if part]
+    template_parts = [part for part in template.split("/") if part]
+    if len(template_parts) > len(path_parts):
+        return path
+    prefix = path_parts[: len(path_parts) - len(template_parts)]
+    tail = path_parts[len(prefix) :]
+    for request_part, template_part in zip(tail, template_parts, strict=True):
+        if template_part.startswith("{") and template_part.endswith("}"):
+            continue
+        if request_part != template_part:
+            return path
+    label_parts = prefix + template_parts
+    label = "/" + "/".join(label_parts) if label_parts else "/"
+    if path.endswith("/") and label != "/":
+        return label + "/"
     return label
 
 
