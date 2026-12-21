@@ -15,10 +15,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATABASE_ENABLED=true \
     DATABASE_LOAD_DOTENV=false
 
-# Catalog API runtime only — keep the image free of torch/MLflow.
+# Catalog API + ONNX Runtime serving — keep the image free of torch/MLflow.
 RUN uv pip install --system --no-cache \
     "fastapi>=0.115" \
     "uvicorn[standard]>=0.30" \
+    "python-multipart>=0.0.9" \
+    "onnxruntime>=1.32.0" \
+    "numpy>=1.26" \
+    "Pillow>=10.0" \
     "sqlmodel>=0.0.22" \
     "psycopg[binary]>=3.2.0" \
     "pyyaml>=6.0" \
@@ -26,6 +30,7 @@ RUN uv pip install --system --no-cache \
 
 COPY api/ /app/api/
 COPY models/__init__.py /app/models/__init__.py
+COPY models/serving_metadata.py /app/models/serving_metadata.py
 COPY models/db/ /app/models/db/
 COPY configs/database.yml /app/configs/database.yml
 COPY alembic.ini /app/alembic.ini
