@@ -226,6 +226,7 @@ On x86 CPUs, ONNX Runtime's fast path is usually unsigned activations with signe
 - Add `scripts/quant_sweep.py`, run as `make quant-sweep CONFIG=…`. For one optimize config it runs a small grid of format × integer scheme (activation type, weight type and `reduce_range`) × per-channel × calibration method. For each variant it records p50 latency (from A2) and top-1 on 1,000 eval images.
 - Write `benchmarks/quant_sweep_<model>.md`.
 - Make the winning settings the defaults in the shipped classifier configs.
+- Set the classifier `max_top1_drop` gates in `configs/validate/efficientnet_b0_tiny_imagenet.yml` and `configs/validate/resnet50_cifar100.yml` from the sweep's best fast setting plus a margin, with a comment citing the sweep table. At 0.05, validate fails on INT8 and `make part1` (E3) stops at that step. D3 replaces these interim values with ones measured in E3.
 - YOLO: check what Ultralytics' `int8=True` ONNX export actually does. If it is not static INT8:
   - quantize the FP32 YOLO ONNX through the same ORT path;
   - exclude the detect head's final Concat and Sigmoid nodes via `nodes_to_exclude`.
@@ -456,7 +457,7 @@ Phase D gives every model the same validation, A/B, drift and regression coverag
 
 **Change:** after E3, set each validate config's gates from the measured result minus a stated margin: for example, top-1 − 2 points, ECE + 0.03, and an INT8 drop of at most 1 point. Add a YAML comment citing the run id each number came from.
 
-For the classifiers, the INT8 drop gate follows the B4 decision: set it from the measured INT8 drop plus a margin, and cite the sweep table. A 1-point limit would fail every classifier on this CPU.
+For the classifiers, the INT8 drop gate follows the B4 decision: B4 sets interim values from the sweep so E3 can run, and D3 replaces them with E3's measured INT8 drop plus a margin, citing the run. A 1-point limit would fail every classifier on this CPU.
 
 **Tests:** `test_shipped_configs` still loads. A validate rerun on the E3 checkpoints passes, and a deliberately degraded checkpoint fails.
 
@@ -682,8 +683,8 @@ D3, E4, E5 and E6 come after step 8, because they use E3's results.
 - [x] **2. C6, measure speed:** run `make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet_timing.yml` and note the train images per second and the `model_uri=` line. Result: 3.97 images per second with bf16, `models:/efficientnet_b0_tiny_imagenet_timing/1`.
 - [ ] **3. C7, confirm the speed:** after C7 merges, repeat step 2. Expect about 20 images per second. If it is much lower, recalculate the epochs (hours × 3,600 × images per second ÷ 90,000) before step 4.
 - [ ] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights.
-- [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults and the sweep tables. The first EfficientNet-B0 and ResNet-50 sweeps (Dec 20) lost most of their top-1 to integer overflow on this AVX2-only CPU, so the grid now includes 7-bit and unsigned weights and the classifier configs default to `u8s8` with `reduce_range` and percentile calibration. Rerun both classifier sweeps with the new grid before YOLOv8n.
-- [ ] **6. E3, run the pipeline:** first merge a change that sets the classifier `max_top1_drop` gates from the B4 sweep. At 0.05, validate fails on INT8 for both classifiers, and `make part1` stops at that step. Then, on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
+- [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults, the interim classifier `max_top1_drop` gates and the sweep tables in one B4 results PR. The first EfficientNet-B0 and ResNet-50 sweeps (Dec 20) lost most of their top-1 to integer overflow on this AVX2-only CPU, so the grid now includes 7-bit and unsigned weights and the classifier configs default to `u8s8` with `reduce_range` and percentile calibration. Rerun both classifier sweeps with the new grid before YOLOv8n.
+- [ ] **6. E3, run the pipeline:** first make sure the B4 results PR from step 5 has merged, because it raises the classifier `max_top1_drop` gates; at 0.05, validate fails on INT8 for both classifiers and `make part1` stops at that step. Then, on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
 - [ ] **7. E3, calibrate drift:** run `uv run python scripts/drift_calibration.py --config configs/drift/<model>.yml` for the two classifiers. Commit after each run, because the script refuses a dirty tree.
 - [ ] **7b. F5, build the similarity model:** once F5 has merged and step 6 has trained EfficientNet-B0, run F5's build command with the E3 EfficientNet checkpoint, so the index, metrics and card use it.
 - [ ] **8. E3, publish the results:** run `make benchmarks`, then commit `benchmarks/` and the reports. `reports/part1/` is gitignored, so add it with `git add -f reports/part1`.

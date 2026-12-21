@@ -140,7 +140,7 @@ PRs in the same wave touch different files and can run at the same time. Many of
 - `/api/v1/classify` and `/api/v1/detect` use this service. Prediction logging to Postgres stays.
 - The PyTorch path moves behind an optional extra and is not imported by the API.
 
-**Tests:** for a tiny classifier, ONNX and PyTorch top-1 match on a fixed image; YOLO NMS returns the expected boxes for a synthetic output tensor; the API module imports with `torch` blocked.
+**Tests:** for a tiny classifier, ONNX and PyTorch top-1 match on a fixed image; YOLO NMS returns the expected boxes for a synthetic output tensor; `api.main` imports with `torch` blocked and only the files the image copies (I1) on the path.
 
 **Done when:** single-image p50 latency through the API on the laptop is under one second for every model (the brief's limit), measured with the H3 script or a short loop.
 
@@ -361,7 +361,7 @@ PRs in the same wave touch different files and can run at the same time. Many of
 
 **Change:**
 
-- `docker/ml-api/Dockerfile`: a builder stage that installs locked dependencies with uv into a virtual environment, and a slim runtime stage that copies only that environment and `api/`.
+- `docker/ml-api/Dockerfile`: a builder stage that installs locked dependencies with uv into a virtual environment, and a slim runtime stage that copies that environment, `api/`, and the catalog code the API imports: `models/__init__.py`, `models/db/`, `configs/database.yml`, `alembic.ini` and `alembic/`, as today's Dockerfile does. The project has no build system, so `uv sync` does not install `models/` into the environment.
 - Runtime dependencies are FastAPI, Uvicorn, ONNX Runtime, NumPy, Pillow, SQLModel, psycopg, Redis and prometheus-client; no torch.
 - Non-root user, read-only root filesystem where possible, a health check on `/health`, and Uvicorn workers from an env var.
 - Bundles are mounted read-only at `SERVING_MODELS_DIR`, not baked in.
@@ -402,6 +402,7 @@ PRs in the same wave touch different files and can run at the same time. Many of
 - Two networks: `frontend` (gateway only exposed) and `backend`. Named volumes for Postgres, Redis, Prometheus and Grafana data; bundles mounted read-only.
 - All settings from `.env` with defaults in `.env.example`; no secrets in the file.
 - Redis, Postgres, Prometheus and Grafana use official images pinned to a version. The brief's "Dockerfile for each service" applies to the three services built here.
+- Update `make api-up` and `make api-down`, which target the `api` service today, to the new service names; H4 runs them.
 - Keep the `postgres` service name, image, credentials and `pgdata` volume unchanged, so `make db-up` and Part 1 training keep working. Monitoring services use a Compose profile if they don't fit in memory next to training.
 
 **Tests:** `docker compose config` passes; H4 runs against this stack.
@@ -496,7 +497,8 @@ The Part 1 list applies, plus:
 
 Steps that need you, in order. Tick each when done.
 
-- [ ] **1. Build bundles:** after Part 1 E3, run `make serving-bundle MODEL=…` for each model, including the F5 similarity model, so the API serves the E3 checkpoints.
+- [ ] **1. Build bundles:** after Part 1 E3, run `make serving-bundle MODEL=…` for the three Part 1 models, so the API serves the E3 checkpoints.
+- [ ] **1b. Build the similarity bundle:** once G14 has merged (it adds the embedding and index bundle type) and Part 1 checklist step 7b is done, build the F5 similarity bundle the way G14 documents.
 - [ ] **2. Load test:** between training runs, start the stack and run `make load-test`; commit `benchmarks/api_load_test.md`.
 - [ ] **3. Dashboard screenshot:** during the load test, save a Grafana screenshot for the README and J2.
 - [ ] **4. Full stack check:** run `docker compose up -d` and `make test-e2e`, then the production file with two API replicas.
