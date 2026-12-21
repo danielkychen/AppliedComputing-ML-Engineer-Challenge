@@ -176,7 +176,7 @@ make test-performance
 | End-to-end | `tests/e2e` | `e2e` | `make test-e2e` |
 | Performance | `tests/performance` | `performance` | `make test-performance` |
 
-Shared fixtures in `tests/conftest.py` provide a SQLite catalog (`catalog_db`), a fakeredis client (`fake_redis`), and a Postgres fixture (`postgres_db`) that creates a throwaway database, runs Alembic migrations, and drops it afterwards. `postgres_db` skips when no Postgres server is configured (`DATABASE_ENABLED=false`, a non-Postgres URL, or an unreachable server), so the default CI job stays green without Postgres.
+Shared fixtures in `tests/conftest.py` provide a SQLite catalog (`catalog_db`), a fakeredis client (`fake_redis`), and a Postgres fixture (`postgres_db`) that creates a throwaway database, runs Alembic migrations, and drops it afterwards. `postgres_db` skips when no Postgres server is configured (`DATABASE_ENABLED=false`, a non-Postgres URL, or an unreachable server), so the default CI job stays green without Postgres. If a server is reachable but rejects the session (bad credentials or a missing catalog database), the fixture fails instead of skipping.
 
 GitHub Actions runs `make tests` as its own job ("Full test suite + coverage") on every PR, with the 90% gate enforced, and uploads `coverage.xml` and `htmlcov/` as the `coverage-report` artifact. To write those files locally after `make tests`, run `make coverage-files`. CI has no `datasets/`, so tests that need downloaded data are skipped there.
 

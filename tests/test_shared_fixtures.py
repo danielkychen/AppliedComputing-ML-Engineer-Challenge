@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import OperationalError
 
 from models.db.session import get_engine
 from models.db.settings import ENV_DATABASE_ENABLED, ENV_DATABASE_URL, ENV_LOAD_DOTENV
@@ -52,3 +53,46 @@ def test_ping_postgres_or_skip_when_server_is_unreachable() -> None:
     url = "postgresql+psycopg://mlops:mlops@127.0.0.1:1/mlops"
     with pytest.raises(pytest.skip.Exception, match="unreachable"):
         ping_postgres_or_skip(url)
+
+
+class _ServerError(Exception):
+    """Stand-in for a psycopg error that includes a SQLSTATE."""
+
+    def __init__(self, message: str, sqlstate: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+def _operational_error(sqlstate: str, message: str) -> OperationalError:
+    return OperationalError("SELECT 1", {}, _ServerError(message, sqlstate))
+
+
+class _FailingEngine:
+    """Engine whose ``connect`` raises a prepared OperationalError."""
+
+    def __init__(self, error: OperationalError) -> None:
+        self._error = error
+
+    def connect(self) -> None:
+        raise self._error
+
+    def dispose(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "message"),
+    [
+        ("28P01", 'password authentication failed for user "mlops"'),
+        ("3D000", 'database "mlops" does not exist'),
+    ],
+)
+def test_ping_postgres_reraises_server_side_errors(
+    monkeypatch: pytest.MonkeyPatch, sqlstate: str, message: str
+) -> None:
+    error = _operational_error(sqlstate, message)
+    monkeypatch.setattr(
+        "tests.conftest._postgres_engine", lambda url: _FailingEngine(error)
+    )
+    with pytest.raises(OperationalError, match=message):
+        ping_postgres_or_skip("postgresql+psycopg://mlops:mlops@localhost:5432/mlops")

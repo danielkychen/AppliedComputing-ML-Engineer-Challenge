@@ -119,6 +119,24 @@ def _postgres_engine(url: str):
     )
 
 
+def _postgres_server_unreachable(exc: OperationalError) -> bool:
+    """Return whether ``exc`` means the server never accepted a session.
+
+    Connection refused, DNS failure, and connect timeouts have no SQLSTATE.
+    Authentication failures and a missing catalog database do, and must fail
+    the run instead of skipping.
+
+    Args:
+        exc: SQLAlchemy error raised while probing Postgres.
+
+    Returns:
+        ``True`` when the probe never reached a live Postgres session.
+    """
+    orig = exc.orig
+    sqlstate = getattr(orig, "sqlstate", None) if orig is not None else None
+    return not sqlstate
+
+
 def ping_postgres_or_skip(url: str) -> None:
     """Skip when the configured Postgres server cannot be reached.
 
@@ -127,13 +145,17 @@ def ping_postgres_or_skip(url: str) -> None:
 
     Raises:
         pytest.skip.Exception: When the server refuses the connection.
+        OperationalError: When Postgres is reachable but rejects the session
+            (bad credentials, missing database, and similar).
     """
     engine = _postgres_engine(url)
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-    except OperationalError:
-        pytest.skip("Postgres server is not configured or is unreachable")
+    except OperationalError as exc:
+        if _postgres_server_unreachable(exc):
+            pytest.skip("Postgres server is not configured or is unreachable")
+        raise
     finally:
         engine.dispose()
 
