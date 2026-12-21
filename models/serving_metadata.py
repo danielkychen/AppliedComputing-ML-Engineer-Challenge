@@ -1,0 +1,106 @@
+"""Dependency-free serving-bundle ``metadata.json`` schema.
+
+The API image ships ``api/`` and ``models/db`` only (plus this module), so the
+schema check must not import PyTorch, MLflow, or the rest of ``models.*``.
+``models.serving_bundle`` and ``api.services`` both validate through here.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+METADATA_REQUIRED_KEYS = (
+    "task",
+    "class_labels",
+    "input_size",
+    "resize",
+    "normalize",
+    "default_format",
+    "model_id",
+    "training_run_id",
+    "optimize_run_id",
+    "validate_metrics",
+)
+METADATA_TASKS = frozenset({"classification", "object_detection"})
+METADATA_FORMATS = frozenset({"fp32", "int8"})
+BUNDLE_FP32_NAME = "model_fp32.onnx"
+BUNDLE_INT8_NAME = "model_int8.onnx"
+METADATA_NAME = "metadata.json"
+FORMAT_FILENAMES = {
+    "fp32": BUNDLE_FP32_NAME,
+    "int8": BUNDLE_INT8_NAME,
+}
+
+
+class ServingMetadataError(ValueError):
+    """Raised when ``metadata.json`` does not match the serving-bundle schema."""
+
+
+def validate_metadata(payload: dict[str, Any]) -> None:
+    """Check that ``payload`` matches the serving-bundle metadata schema.
+
+    Args:
+        payload: Parsed ``metadata.json`` mapping.
+
+    Raises:
+        ServingMetadataError: A required field is missing or has the wrong type.
+    """
+    if not isinstance(payload, dict):
+        raise ServingMetadataError("metadata.json must be a JSON object")
+    missing = [key for key in METADATA_REQUIRED_KEYS if key not in payload]
+    if missing:
+        raise ServingMetadataError(
+            "metadata.json is missing required key(s): " + ", ".join(missing)
+        )
+    task = payload["task"]
+    if task not in METADATA_TASKS:
+        raise ServingMetadataError(f"metadata.json task is unsupported: {task!r}")
+    labels = payload["class_labels"]
+    if not isinstance(labels, list) or not labels:
+        raise ServingMetadataError(
+            "metadata.json class_labels must be a non-empty list"
+        )
+    if any(not isinstance(item, str) or not item for item in labels):
+        raise ServingMetadataError(
+            "metadata.json class_labels must be non-empty strings"
+        )
+    input_size = payload["input_size"]
+    if not isinstance(input_size, int) or input_size < 1:
+        raise ServingMetadataError(
+            "metadata.json input_size must be a positive integer"
+        )
+    resize = payload["resize"]
+    if not isinstance(resize, dict):
+        raise ServingMetadataError("metadata.json resize must be an object")
+    for key in ("height", "width"):
+        value = resize.get(key)
+        if not isinstance(value, int) or value < 1:
+            raise ServingMetadataError(
+                f"metadata.json resize.{key} must be a positive integer"
+            )
+    normalize = payload["normalize"]
+    if not isinstance(normalize, dict):
+        raise ServingMetadataError("metadata.json normalize must be an object")
+    for key in ("mean", "std"):
+        values = normalize.get(key)
+        if not isinstance(values, list) or len(values) != 3:
+            raise ServingMetadataError(
+                f"metadata.json normalize.{key} must be a list of 3 numbers"
+            )
+        if any(not isinstance(item, (int, float)) for item in values):
+            raise ServingMetadataError(
+                f"metadata.json normalize.{key} must contain numbers"
+            )
+    if payload["default_format"] not in METADATA_FORMATS:
+        raise ServingMetadataError(
+            "metadata.json default_format is unsupported: "
+            f"{payload['default_format']!r}"
+        )
+    for key in ("model_id", "training_run_id", "optimize_run_id"):
+        value = payload[key]
+        if not isinstance(value, str) or not value:
+            raise ServingMetadataError(
+                f"metadata.json {key} must be a non-empty string"
+            )
+    if not isinstance(payload["validate_metrics"], dict):
+        raise ServingMetadataError("metadata.json validate_metrics must be an object")

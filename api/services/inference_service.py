@@ -1,22 +1,20 @@
-"""Shared helpers for thin classify/detect HTTP inference."""
+"""ONNX Runtime inference helpers for classify and detect routes."""
 
 from __future__ import annotations
 
 import time
-import uuid
+from dataclasses import dataclass
 from typing import Any, Literal
 
-import torch
-import torch.nn.functional as F
+import numpy as np
 from fastapi import HTTPException, status
 from PIL import Image
 from sqlmodel import Session
 
-from models.db.repositories.files import FileHashMismatchError
+from api.services.model_service import LoadedBundle, ModelService, ModelServiceError
 from models.db.repositories.models import (
     ModelNotFoundError,
     get_model_by_id,
-    list_models,
 )
 from models.db.repositories.predictions import (
     find_idempotent_prediction,
@@ -24,207 +22,303 @@ from models.db.repositories.predictions import (
 )
 from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction, PredictionCreate
-from models.loading import LoadedModel, load_model
 
 ModelKind = Literal["classification", "object_detection"]
 
 
-def resolve_inference_model_id(
-    session: Session,
+@dataclass(frozen=True)
+class LetterboxInfo:
+    """Letterbox scale and padding used to map boxes back to the source image."""
+
+    scale: float
+    pad_x: int
+    pad_y: int
+    orig_width: int
+    orig_height: int
+    input_width: int
+    input_height: int
+
+
+@dataclass(frozen=True)
+class PreprocessResult:
+    """Batched CHW float32 tensor plus optional letterbox geometry."""
+
+    tensor: np.ndarray
+    letterbox: LetterboxInfo | None
+
+
+def resolve_serving_bundle(
+    service: ModelService,
     *,
     model_kind: ModelKind,
-    model_id: str | None,
-    name: str | None,
-    alias: str,
-) -> str:
-    """Resolve catalog id from explicit id, ``(name, alias)``, or unique alias.
+    model_id: str | None = None,
+    name: str | None = None,
+    version: str | None = None,
+) -> LoadedBundle:
+    """Resolve a loaded ONNX bundle for a classify or detect request.
 
-    When neither ``model_id`` nor ``name`` is set, there must be exactly one
-    active catalog row with ``alias`` and matching ``model_type``.
+    Args:
+        service: Startup-loaded model registry.
+        model_kind: ``classification`` or ``object_detection``.
+        model_id: Optional catalog id from ``metadata.json``.
+        name: Optional bundle name.
+        version: Optional bundle version.
+
+    Returns:
+        Matching loaded bundle.
+
+    Raises:
+        HTTPException: 404 when missing, 422 when the request is ambiguous.
     """
-    model_id_v = (model_id or "").strip() or None
-    name_v = (name or "").strip() or None
-    alias_v = (alias or "").strip() or "production_ready"
-
-    if model_id_v:
-        return model_id_v
-    if name_v:
-        from models.db.resolve_model import resolve_model
-
-        try:
-            resolved = resolve_model(name=name_v, alias=alias_v)
-        except FileNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        return resolved.model_id
-
-    rows = list_models(session, alias=alias_v, status="active", limit=1000)
-    matching = [row for row in rows if row.model_type == model_kind]
-    if not matching:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"No active catalog model with alias={alias_v!r} "
-                f"and model_type={model_kind!r}; pass model_id or name"
-            ),
-        )
-    if len(matching) > 1:
-        names = sorted({row.name for row in matching})
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                f"Multiple {alias_v!r} models for type={model_kind!r} "
-                f"({names}); pass model_id or name"
-            ),
-        )
-    return str(matching[0].id)
-
-
-def load_for_inference(
-    *,
-    model_id: str,
-    expect_detector: bool,
-) -> LoadedModel:
-    """Load a catalog model and enforce classify vs detect architecture."""
     try:
-        loaded = load_model(model_id, device="cpu")
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except FileHashMismatchError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
-    except RuntimeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        return service.get(
+            task=model_kind,
+            name=name,
+            version=version,
+            model_id=model_id,
+        )
+    except ModelServiceError as exc:
+        message = str(exc)
+        code = (
+            status.HTTP_404_NOT_FOUND
+            if message.startswith("No ")
+            else status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
+        raise HTTPException(status_code=code, detail=message) from exc
 
-    if expect_detector and not loaded.is_detector:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                f"Model {loaded.model_id} is architecture={loaded.architecture!r}; "
-                "POST /detect requires a YOLO detector"
-            ),
-        )
-    if not expect_detector and loaded.is_detector:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                f"Model {loaded.model_id} is a detector; "
-                "use POST /detect instead of /classify"
-            ),
-        )
-    return loaded
+
+def preprocess_image(bundle: LoadedBundle, image: Image.Image) -> PreprocessResult:
+    """Build a model input tensor from ``metadata.json`` resize and normalize.
+
+    Args:
+        bundle: Loaded serving bundle.
+        image: RGB PIL image.
+
+    Returns:
+        Batched NCHW float32 array and letterbox info for detectors.
+    """
+    rgb = image.convert("RGB")
+    resize = bundle.metadata["resize"]
+    normalize = bundle.metadata["normalize"]
+    height = int(resize["height"])
+    width = int(resize["width"])
+    mode = str(resize.get("mode") or "resize")
+    letterbox: LetterboxInfo | None = None
+
+    if mode == "letterbox":
+        fill = int(resize.get("fill", 114))
+        array, letterbox = _letterbox_rgb(rgb, height=height, width=width, fill=fill)
+    else:
+        resampling = getattr(Image, "Resampling", Image).BILINEAR
+        resized = rgb.resize((width, height), resampling)
+        array = np.asarray(resized, dtype=np.float32)
+
+    max_pixel = float(normalize.get("max_pixel_value", 255.0))
+    mean = np.asarray(normalize["mean"], dtype=np.float32).reshape(1, 1, 3)
+    std = np.asarray(normalize["std"], dtype=np.float32).reshape(1, 1, 3)
+    scaled = array / max_pixel
+    normalized = (scaled - mean) / std
+    chw = np.transpose(normalized, (2, 0, 1)).astype(np.float32, copy=False)
+    tensor = np.expand_dims(chw, axis=0)
+    return PreprocessResult(tensor=tensor, letterbox=letterbox)
 
 
 def run_classify(
-    loaded: LoadedModel,
+    bundle: LoadedBundle,
     image: Image.Image,
     *,
     top_k: int = 5,
 ) -> tuple[dict[str, Any], float | None, float]:
-    """Run classifier inference; return prediction payload, confidence, latency."""
-    started = time.perf_counter()
-    tensor = loaded.preprocess(image).unsqueeze(0)
-    loaded.module.eval()
-    with torch.inference_mode():
-        logits = loaded.module(tensor)
-        if not torch.is_tensor(logits):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Classifier returned a non-tensor output",
-            )
-        if logits.ndim == 1:
-            logits = logits.unsqueeze(0)
-        probs = F.softmax(logits.float(), dim=-1)[0]
-    latency_ms = (time.perf_counter() - started) * 1000.0
+    """Run classifier ONNX inference; return payload, confidence, latency_ms.
 
-    k = max(1, min(int(top_k), int(probs.numel())))
-    values, indices = torch.topk(probs, k=k)
-    top = [
-        {"label": int(idx), "confidence": float(val)}
-        for val, idx in zip(values.tolist(), indices.tolist(), strict=True)
-    ]
+    Args:
+        bundle: Loaded classification bundle.
+        image: RGB PIL image.
+        top_k: Number of top classes to return.
+
+    Returns:
+        ``(prediction, top1_confidence, latency_ms)``.
+    """
+    session_wrap = bundle.session_for()
+    prepared = preprocess_image(bundle, image)
+    started = time.perf_counter()
+    outputs = session_wrap.session.run(None, {session_wrap.input_name: prepared.tensor})
+    latency_ms = (time.perf_counter() - started) * 1000.0
+    logits = np.asarray(outputs[0], dtype=np.float32)
+    if logits.ndim == 2:
+        logits = logits[0]
+    elif logits.ndim != 1:
+        logits = np.reshape(logits, (-1,))
+    probs = _softmax(logits)
+    k = max(1, min(int(top_k), int(probs.size)))
+    indices = np.argsort(-probs)[:k]
+    labels = bundle.class_labels
+    top = []
+    for idx in indices.tolist():
+        label_name = labels[idx] if 0 <= idx < len(labels) else None
+        top.append(
+            {
+                "label": int(idx),
+                "label_name": label_name,
+                "confidence": float(probs[idx]),
+            }
+        )
     best = top[0]
     payload = {
         "task": "classify",
         "label": best["label"],
+        "label_name": best["label_name"],
         "confidence": best["confidence"],
         "top_k": top,
-        "num_classes": int(probs.numel()),
+        "num_classes": int(probs.size),
+        "format": session_wrap.format,
+        "version": bundle.version,
     }
     return payload, float(best["confidence"]), latency_ms
 
 
 def run_detect(
-    loaded: LoadedModel,
+    bundle: LoadedBundle,
     image: Image.Image,
     *,
     conf: float = 0.25,
+    iou: float = 0.45,
 ) -> tuple[dict[str, Any], float | None, float]:
-    """Run YOLO inference; return detections payload, top confidence, latency."""
-    started = time.perf_counter()
-    results = loaded.module.predict(image, conf=float(conf), verbose=False)
-    latency_ms = (time.perf_counter() - started) * 1000.0
+    """Run detector ONNX inference with NumPy decode and NMS.
 
-    detections: list[dict[str, Any]] = []
-    max_conf: float | None = None
-    if not results:
-        return (
-            {"task": "detect", "detections": [], "count": 0},
-            None,
-            latency_ms,
+    Args:
+        bundle: Loaded object-detection bundle.
+        image: RGB PIL image.
+        conf: Confidence threshold.
+        iou: IoU threshold for NMS.
+
+    Returns:
+        ``(prediction, max_confidence, latency_ms)``.
+    """
+    session_wrap = bundle.session_for()
+    prepared = preprocess_image(bundle, image)
+    if prepared.letterbox is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Detector bundle is missing letterbox preprocess metadata",
         )
-
-    result = results[0]
-    names = getattr(result, "names", None) or {}
-    boxes = getattr(result, "boxes", None)
-    xyxy_t = getattr(boxes, "xyxy", None) if boxes is not None else None
-    if xyxy_t is not None and len(xyxy_t) > 0:
-        xyxy = xyxy_t.detach().cpu().tolist()
-        confs = boxes.conf.detach().cpu().tolist()
-        clss = boxes.cls.detach().cpu().tolist()
-        for box, score, cls_id in zip(xyxy, confs, clss, strict=True):
-            label = int(cls_id)
-            score_f = float(score)
-            if max_conf is None or score_f > max_conf:
-                max_conf = score_f
-            label_name = names.get(label) if isinstance(names, dict) else None
-            if label_name is None and isinstance(names, (list, tuple)):
-                label_name = names[label] if 0 <= label < len(names) else None
-            detections.append(
-                {
-                    "label": label,
-                    "label_name": label_name,
-                    "confidence": score_f,
-                    "bbox_xyxy": [float(v) for v in box],
-                }
-            )
-
+    started = time.perf_counter()
+    outputs = session_wrap.session.run(None, {session_wrap.input_name: prepared.tensor})
+    latency_ms = (time.perf_counter() - started) * 1000.0
+    raw = np.asarray(outputs[0], dtype=np.float32)
+    detections = decode_yolo_nms(
+        raw,
+        conf_thres=float(conf),
+        iou_thres=float(iou),
+        class_labels=bundle.class_labels,
+        letterbox=prepared.letterbox,
+    )
+    max_conf = max((det["confidence"] for det in detections), default=None)
     payload = {
         "task": "detect",
         "detections": detections,
         "count": len(detections),
+        "format": session_wrap.format,
+        "version": bundle.version,
     }
     return payload, max_conf, latency_ms
+
+
+def decode_yolo_nms(
+    prediction: np.ndarray,
+    *,
+    conf_thres: float,
+    iou_thres: float,
+    class_labels: list[str],
+    letterbox: LetterboxInfo | None = None,
+    max_det: int = 300,
+) -> list[dict[str, Any]]:
+    """Decode a YOLO ONNX output tensor and apply class-aware NMS.
+
+    Accepts Ultralytics-style outputs with shape ``(1, 4+nc, N)`` or
+    ``(1, N, 4+nc)`` (xywh plus class scores).
+
+    Args:
+        prediction: Raw model output.
+        conf_thres: Minimum confidence.
+        iou_thres: NMS IoU threshold.
+        class_labels: Class names aligned with score channels.
+        letterbox: Optional geometry for mapping boxes to the source image.
+        max_det: Maximum detections to keep.
+
+    Returns:
+        Detections as ``label``, ``label_name``, ``confidence``, ``bbox_xyxy``.
+    """
+    preds = _normalize_yolo_output(prediction, num_classes=len(class_labels))
+    if preds.size == 0:
+        return []
+
+    boxes_xywh = preds[:, :4]
+    scores = preds[:, 4:]
+    class_ids = np.argmax(scores, axis=1)
+    confidences = scores[np.arange(scores.shape[0]), class_ids]
+    keep_mask = confidences >= float(conf_thres)
+    if not np.any(keep_mask):
+        return []
+
+    boxes_xywh = boxes_xywh[keep_mask]
+    confidences = confidences[keep_mask]
+    class_ids = class_ids[keep_mask]
+    boxes_xyxy = _xywh_to_xyxy(boxes_xywh)
+
+    order = np.argsort(-confidences)
+    boxes_xyxy = boxes_xyxy[order]
+    confidences = confidences[order]
+    class_ids = class_ids[order]
+
+    keep = _nms_class_aware(boxes_xyxy, confidences, class_ids, iou_thres=iou_thres)
+    keep = keep[: max(1, int(max_det))]
+
+    detections: list[dict[str, Any]] = []
+    for idx in keep:
+        box = boxes_xyxy[idx]
+        if letterbox is not None:
+            box = _map_letterbox_to_original(box, letterbox)
+        label = int(class_ids[idx])
+        label_name = class_labels[label] if 0 <= label < len(class_labels) else None
+        detections.append(
+            {
+                "label": label,
+                "label_name": label_name,
+                "confidence": float(confidences[idx]),
+                "bbox_xyxy": [float(v) for v in box.tolist()],
+            }
+        )
+    return detections
+
+
+def require_catalog_for_bundle(session: Session, bundle: LoadedBundle) -> ModelRecord:
+    """Return the catalog row that matches ``bundle.model_id``.
+
+    Prediction unique indexes and idempotent replay are keyed on a catalog
+    ``model_id``. Serving a bundle whose id is missing from the catalog would
+    store a null ``model_id`` and miss later retries.
+
+    Args:
+        session: Open catalog session.
+        bundle: Loaded serving bundle.
+
+    Returns:
+        Matching catalog model row.
+
+    Raises:
+        HTTPException: 404 when the bundle id is not a catalog model.
+    """
+    try:
+        return get_model_by_id(session, bundle.model_id)
+    except (ModelNotFoundError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                f"Catalog model {bundle.model_id!r} for bundle "
+                f"{bundle.name}/{bundle.version} was not found"
+            ),
+        ) from exc
 
 
 def lookup_idempotent_inference(
@@ -256,7 +350,7 @@ def lookup_idempotent_inference(
 def log_inference_prediction(
     session: Session,
     *,
-    loaded: LoadedModel,
+    bundle: LoadedBundle,
     prediction: dict[str, Any],
     confidence: float | None,
     latency_ms: float,
@@ -264,10 +358,12 @@ def log_inference_prediction(
     idempotency_key: str | None,
 ) -> tuple[Prediction, bool]:
     """Persist an inference result; ``created`` is False on idempotent replay."""
+    catalog = require_catalog_for_bundle(session, bundle)
+    session_wrap = bundle.session_for()
     payload = PredictionCreate(
-        model_id=uuid.UUID(loaded.model_id),
-        model_name=loaded.name,
-        artifact_uri=str(loaded.weights_path),
+        model_id=catalog.id,
+        model_name=bundle.name,
+        artifact_uri=str(session_wrap.path),
         request_id=(request_id or "").strip() or None,
         idempotency_key=(idempotency_key or "").strip() or None,
         prediction=prediction,
@@ -277,8 +373,145 @@ def log_inference_prediction(
     )
     try:
         return insert_prediction(session, payload)
+    except ModelNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+
+
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    """Numerically stable softmax over the last axis of a 1-D vector."""
+    shifted = logits - np.max(logits)
+    exps = np.exp(shifted)
+    total = float(np.sum(exps))
+    if total <= 0.0 or not np.isfinite(total):
+        return np.full_like(logits, 1.0 / max(logits.size, 1))
+    return exps / total
+
+
+def _letterbox_rgb(
+    image: Image.Image,
+    *,
+    height: int,
+    width: int,
+    fill: int,
+) -> tuple[np.ndarray, LetterboxInfo]:
+    """Letterbox an RGB image onto a ``height`` x ``width`` canvas."""
+    orig_w, orig_h = image.size
+    scale = min(width / max(orig_w, 1), height / max(orig_h, 1))
+    new_w = max(1, int(round(orig_w * scale)))
+    new_h = max(1, int(round(orig_h * scale)))
+    resampling = getattr(Image, "Resampling", Image).BILINEAR
+    resized = image.resize((new_w, new_h), resampling)
+    canvas = Image.new("RGB", (width, height), (fill, fill, fill))
+    pad_x = (width - new_w) // 2
+    pad_y = (height - new_h) // 2
+    canvas.paste(resized, (pad_x, pad_y))
+    info = LetterboxInfo(
+        scale=float(scale),
+        pad_x=int(pad_x),
+        pad_y=int(pad_y),
+        orig_width=int(orig_w),
+        orig_height=int(orig_h),
+        input_width=int(width),
+        input_height=int(height),
+    )
+    return np.asarray(canvas, dtype=np.float32), info
+
+
+def _normalize_yolo_output(
+    prediction: np.ndarray,
+    *,
+    num_classes: int,
+) -> np.ndarray:
+    """Return predictions as ``(N, 4+nc)`` xywh + class scores."""
+    arr = np.asarray(prediction, dtype=np.float32)
+    if arr.ndim == 3 and arr.shape[0] == 1:
+        arr = arr[0]
+    if arr.ndim != 2:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Unexpected YOLO output shape: {prediction.shape}",
+        )
+    # Ultralytics export is often (4+nc, N); transpose to (N, 4+nc).
+    if arr.shape[0] == 4 + num_classes and arr.shape[1] != 4 + num_classes:
+        arr = arr.T
+    elif arr.shape[1] != 4 + num_classes and arr.shape[0] != 4 + num_classes:
+        # Fall back: treat the longer axis as the box axis.
+        if arr.shape[0] < arr.shape[1]:
+            arr = arr.T
+    if arr.shape[1] < 5:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"YOLO output has too few channels: {arr.shape}",
+        )
+    return arr
+
+
+def _xywh_to_xyxy(boxes: np.ndarray) -> np.ndarray:
+    """Convert center xywh boxes to xyxy."""
+    out = np.empty_like(boxes)
+    out[:, 0] = boxes[:, 0] - boxes[:, 2] / 2.0
+    out[:, 1] = boxes[:, 1] - boxes[:, 3] / 2.0
+    out[:, 2] = boxes[:, 0] + boxes[:, 2] / 2.0
+    out[:, 3] = boxes[:, 1] + boxes[:, 3] / 2.0
+    return out
+
+
+def _box_iou(box: np.ndarray, boxes: np.ndarray) -> np.ndarray:
+    """Compute IoU between one box and many boxes (xyxy)."""
+    x1 = np.maximum(box[0], boxes[:, 0])
+    y1 = np.maximum(box[1], boxes[:, 1])
+    x2 = np.minimum(box[2], boxes[:, 2])
+    y2 = np.minimum(box[3], boxes[:, 3])
+    inter = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+    area_a = max(0.0, float(box[2] - box[0])) * max(0.0, float(box[3] - box[1]))
+    area_b = np.maximum(0.0, boxes[:, 2] - boxes[:, 0]) * np.maximum(
+        0.0, boxes[:, 3] - boxes[:, 1]
+    )
+    union = area_a + area_b - inter
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ious = np.where(union > 0.0, inter / union, 0.0)
+    return np.nan_to_num(ious, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def _nms_class_aware(
+    boxes: np.ndarray,
+    scores: np.ndarray,
+    class_ids: np.ndarray,
+    *,
+    iou_thres: float,
+) -> list[int]:
+    """Greedy per-class NMS returning kept indices into the sorted arrays."""
+    keep: list[int] = []
+    suppressed = np.zeros(boxes.shape[0], dtype=bool)
+    for idx in range(boxes.shape[0]):
+        if suppressed[idx]:
+            continue
+        keep.append(idx)
+        later = (~suppressed) & (np.arange(boxes.shape[0]) > idx)
+        same_class = np.where(later & (class_ids == class_ids[idx]))[0]
+        if same_class.size == 0:
+            continue
+        ious = _box_iou(boxes[idx], boxes[same_class])
+        suppressed[same_class[ious > float(iou_thres)]] = True
+    return keep
+
+
+def _map_letterbox_to_original(
+    box_xyxy: np.ndarray,
+    letterbox: LetterboxInfo,
+) -> np.ndarray:
+    """Map letterboxed xyxy coordinates back to the original image size."""
+    mapped = box_xyxy.copy()
+    mapped[[0, 2]] = (mapped[[0, 2]] - letterbox.pad_x) / max(letterbox.scale, 1e-6)
+    mapped[[1, 3]] = (mapped[[1, 3]] - letterbox.pad_y) / max(letterbox.scale, 1e-6)
+    mapped[[0, 2]] = np.clip(mapped[[0, 2]], 0.0, float(letterbox.orig_width))
+    mapped[[1, 3]] = np.clip(mapped[[1, 3]], 0.0, float(letterbox.orig_height))
+    return mapped
