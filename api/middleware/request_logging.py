@@ -91,10 +91,12 @@ class RequestLoggingMiddleware:
         token = request_id_ctx.set(request_id)
         started = time.perf_counter()
         status_code = 500
+        response_started = False
 
         async def send_with_request_id(message: Message) -> None:
-            nonlocal status_code
+            nonlocal status_code, response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 status_code = int(message["status"])
                 response_headers = MutableHeaders(scope=message)
                 response_headers[REQUEST_ID_HEADER] = request_id
@@ -102,6 +104,28 @@ class RequestLoggingMiddleware:
 
         try:
             await self.app(scope, receive, send_with_request_id)
+        except Exception:
+            # Starlette's ServerErrorMiddleware sits outside this stack and
+            # would send a 500 through the original ``send``, dropping the
+            # correlation header. Emit the 500 here while the id is still set.
+            logging.getLogger("api").exception("unhandled request error")
+            if response_started:
+                raise
+            await send_with_request_id(
+                {
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": [
+                        (b"content-type", b"text/plain; charset=utf-8"),
+                    ],
+                }
+            )
+            await send_with_request_id(
+                {
+                    "type": "http.response.body",
+                    "body": b"Internal Server Error",
+                }
+            )
         finally:
             latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
             _emit_access_log(

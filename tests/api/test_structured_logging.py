@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,6 +22,7 @@ from api.utils.logging import (
     RequestIdFilter,
     get_request_id,
     request_id_ctx,
+    resolve_request_id,
     setup_logging,
 )
 
@@ -53,6 +55,7 @@ def access_log_capture() -> Any:
         logger.removeHandler(collect)
         logger.setLevel(previous_level)
         logger.propagate = previous_propagate
+
 
 def _build_probe_app() -> FastAPI:
     """Minimal app that returns the active request id from the context var."""
@@ -199,3 +202,71 @@ def test_main_app_returns_request_id_header() -> None:
 
         generated = client.get("/health")
         uuid.UUID(generated.headers[REQUEST_ID_HEADER])
+
+
+def test_resolve_request_id_prefers_explicit_then_context() -> None:
+    """Prediction writers fall back to the correlation id when form id is empty."""
+    token = request_id_ctx.set("corr-from-header")
+    try:
+        assert resolve_request_id("form-id") == "form-id"
+        assert resolve_request_id("  ") == "corr-from-header"
+        assert resolve_request_id(None) == "corr-from-header"
+    finally:
+        request_id_ctx.reset(token)
+    assert resolve_request_id(None) is None
+
+
+def test_unhandled_error_response_includes_request_id(
+    access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
+) -> None:
+    """Unhandled exceptions still return ``X-Request-ID`` on the 500."""
+    _, records, _ = access_log_capture
+    app = FastAPI()
+    app.add_middleware(RequestLoggingMiddleware)
+
+    @app.get("/boom")
+    def boom() -> None:
+        raise RuntimeError("explode")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.get("/boom", headers={REQUEST_ID_HEADER: "err-corr-1"})
+
+    assert response.status_code == 500
+    assert response.headers[REQUEST_ID_HEADER] == "err-corr-1"
+    assert records[-1].request_id == "err-corr-1"
+    assert records[-1].status == 500
+
+
+def test_classify_persists_header_request_id_on_prediction_row(
+    catalog_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Classify without a form request_id stores the ``X-Request-ID`` on the row."""
+    from api.main import app
+    from models.db.repositories.predictions import list_predictions
+    from models.db.session import get_session, init_db, reset_engine
+    from models.db.settings import load_database_settings
+    from tests.api.test_inference_api import _jpeg_bytes, _register_classifier
+
+    assert catalog_db  # fixture enables the isolated SQLite catalog
+    model_id = _register_classifier(tmp_path, monkeypatch)
+    reset_engine()
+    init_db(load_database_settings())
+    correlation_id = "gw-classify-corr"
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
+        response = client.post(
+            "/api/v1/classify",
+            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            headers={REQUEST_ID_HEADER: correlation_id},
+        )
+    reset_engine()
+
+    assert response.status_code == 200, response.text
+    assert response.headers[REQUEST_ID_HEADER] == correlation_id
+    assert response.json()["request_id"] == correlation_id
+
+    with get_session() as session:
+        rows = list_predictions(session, model_id=model_id)
+    assert len(rows) == 1
+    assert rows[0].request_id == correlation_id

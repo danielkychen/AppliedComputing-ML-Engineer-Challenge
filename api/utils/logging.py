@@ -57,6 +57,25 @@ def get_request_id() -> str | None:
     return request_id_ctx.get()
 
 
+def resolve_request_id(explicit: str | None = None) -> str | None:
+    """Return ``explicit`` when set, otherwise the active correlation id.
+
+    Used by prediction logging so classify/detect persist the gateway/API
+    ``X-Request-ID`` when the form field is omitted. An explicit form value
+    still wins for backward compatibility.
+
+    Args:
+        explicit: Optional client-supplied request id (form or caller).
+
+    Returns:
+        The id to persist, or ``None`` when neither source has a value.
+    """
+    stripped = (explicit or "").strip() or None
+    if stripped:
+        return stripped
+    return get_request_id()
+
+
 class RequestIdFilter(logging.Filter):
     """Attach the active request id to every log record."""
 
