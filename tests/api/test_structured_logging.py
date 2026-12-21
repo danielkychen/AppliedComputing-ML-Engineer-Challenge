@@ -386,6 +386,31 @@ def test_classify_persists_header_request_id_on_prediction_row(
     assert listed.json()[0]["correlation_id"] == correlation_id
 
 
+def test_classify_access_log_includes_model_version_and_format(
+    classify_client: tuple[TestClient, str],
+    access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
+) -> None:
+    """A classify request writes model, version and format on the access line."""
+    _, records, _ = access_log_capture
+    client, _model_id = classify_client
+    response = client.post(
+        "/api/v1/classify",
+        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        data={"name": "tiny_classifier"},
+    )
+    assert response.status_code == 200, response.text
+    access_records = [
+        record
+        for record in records
+        if getattr(record, "path", None) == "/api/v1/classify"
+    ]
+    assert access_records
+    record = access_records[-1]
+    assert record.model == "tiny_classifier"
+    assert record.version == "1"
+    assert record.format == "fp32"
+
+
 def test_reused_correlation_id_does_not_replay_a_new_image(
     classify_client: tuple[TestClient, str],
 ) -> None:

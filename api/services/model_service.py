@@ -15,7 +15,6 @@ from models.serving_metadata import (
     FORMAT_FILENAMES,
     METADATA_FORMATS,
     METADATA_NAME,
-    METADATA_TASKS,
     ServingMetadataError,
     validate_metadata,
 )
@@ -75,6 +74,18 @@ class ModelServiceError(RuntimeError):
     """Raised when serving bundles cannot be loaded or resolved."""
 
 
+class BundleNotFound(ModelServiceError):
+    """Raised when no loaded bundle matches the request."""
+
+
+class AmbiguousBundleRequest(ModelServiceError):
+    """Raised when the request does not pin a unique loaded bundle."""
+
+
+class BadBundleMetadata(ModelServiceError):
+    """Raised when a bundle's metadata or ONNX graph cannot be loaded."""
+
+
 class ModelService:
     """Registry of ONNX bundles discovered under ``SERVING_MODELS_DIR``."""
 
@@ -110,8 +121,8 @@ class ModelService:
             settings: Optional settings override for this load.
 
         Raises:
-            ModelServiceError: The models directory is missing, a bundle fails
-                schema or ONNX load, or no bundles are found.
+            BadBundleMetadata: A bundle fails schema or ONNX load.
+            ModelServiceError: Duplicate bundle names for one version.
         """
         resolved = settings or load_serving_settings()
         self._settings = resolved
@@ -172,8 +183,9 @@ class ModelService:
             The matching loaded bundle.
 
         Raises:
-            ModelServiceError: No match, or several matches when the request
-                does not pin a unique model.
+            BundleNotFound: No loaded bundle matches the request.
+            AmbiguousBundleRequest: Several matches, or the request does not
+                pin a unique model.
         """
         candidates = [bundle for bundle in self.bundles if bundle.task == task]
         model_id_v = (model_id or "").strip() or None
@@ -183,7 +195,7 @@ class ModelService:
         if model_id_v:
             by_id = [bundle for bundle in candidates if bundle.model_id == model_id_v]
             if not by_id:
-                raise ModelServiceError(
+                raise BundleNotFound(
                     f"No loaded {task} bundle with model_id={model_id_v!r}"
                 )
             if name_v:
@@ -191,12 +203,12 @@ class ModelService:
             if version_v:
                 by_id = [bundle for bundle in by_id if bundle.version == version_v]
             if not by_id:
-                raise ModelServiceError(
+                raise BundleNotFound(
                     f"No loaded {task} bundle matching model_id={model_id_v!r} "
                     f"name={name_v!r} version={version_v!r}"
                 )
             if len(by_id) > 1:
-                raise ModelServiceError(
+                raise AmbiguousBundleRequest(
                     f"Multiple {task} bundles for model_id={model_id_v!r}; "
                     "pass name and version"
                 )
@@ -206,7 +218,7 @@ class ModelService:
             by_name = [bundle for bundle in candidates if bundle.name == name_v]
             if not by_name:
                 available = sorted({bundle.name for bundle in candidates})
-                raise ModelServiceError(
+                raise BundleNotFound(
                     f"No loaded {task} bundle named {name_v!r}; available={available}"
                 )
             if version_v:
@@ -216,20 +228,20 @@ class ModelService:
                 )
                 if match is None:
                     versions = sorted({bundle.version for bundle in by_name})
-                    raise ModelServiceError(
+                    raise BundleNotFound(
                         f"No version {version_v!r} for {name_v!r}; available={versions}"
                     )
                 return match
             return _newest_version(by_name)
 
         if version_v:
-            raise ModelServiceError("version requires name or model_id")
+            raise AmbiguousBundleRequest("version requires name or model_id")
 
         if not candidates:
-            raise ModelServiceError(f"No loaded {task} serving bundles")
+            raise BundleNotFound(f"No loaded {task} serving bundles")
         names = sorted({bundle.name for bundle in candidates})
         if len(names) > 1:
-            raise ModelServiceError(
+            raise AmbiguousBundleRequest(
                 f"Multiple {task} bundles loaded ({names}); pass name or model_id"
             )
         return _newest_version(
@@ -249,39 +261,57 @@ def _newest_version(bundles: list[LoadedBundle]) -> LoadedBundle:
     return sorted(bundles, key=sort_key)[-1]
 
 
+def _as_model_task(value: object) -> ModelTask:
+    """Narrow a validated metadata task string to :data:`ModelTask`."""
+    if value == "classification":
+        return "classification"
+    if value == "object_detection":
+        return "object_detection"
+    raise BadBundleMetadata(f"unsupported task {value!r}")
+
+
+def _as_model_format(value: object) -> ModelFormat:
+    """Narrow a format string to :data:`ModelFormat` after membership checks."""
+    if value == "fp32":
+        return "fp32"
+    if value == "int8":
+        return "int8"
+    raise BadBundleMetadata(f"unsupported format {value!r}")
+
+
 def _load_bundle(bundle_dir: Path, *, settings: ServingSettings) -> LoadedBundle:
     """Load metadata and ORT sessions for one bundle directory."""
     metadata_path = bundle_dir / METADATA_NAME
     try:
         payload = json.loads(metadata_path.read_text())
     except json.JSONDecodeError as exc:
-        raise ModelServiceError(f"Invalid JSON in {metadata_path}: {exc}") from exc
+        raise BadBundleMetadata(f"Invalid JSON in {metadata_path}: {exc}") from exc
     try:
         validate_metadata(payload)
     except ServingMetadataError as exc:
-        raise ModelServiceError(f"{metadata_path}: {exc}") from exc
+        raise BadBundleMetadata(f"{metadata_path}: {exc}") from exc
 
     name = str(payload.get("name") or bundle_dir.parent.name)
     version = str(payload.get("version") or bundle_dir.name)
-    task = payload["task"]
-    if task not in METADATA_TASKS:
-        raise ModelServiceError(f"{metadata_path}: unsupported task {task!r}")
+    # validate_metadata already rejects unsupported tasks.
+    task = _as_model_task(payload["task"])
 
     default_format = _resolve_default_format(name, payload, settings)
     sessions: dict[ModelFormat, BundleSession] = {}
-    for fmt, filename in FORMAT_FILENAMES.items():
+    for fmt_name, filename in FORMAT_FILENAMES.items():
         onnx_path = bundle_dir / filename
         if not onnx_path.is_file():
             continue
-        sessions[fmt] = _create_session(  # type: ignore[index]
+        fmt = _as_model_format(fmt_name)
+        sessions[fmt] = _create_session(
             onnx_path,
-            fmt=fmt,  # type: ignore[arg-type]
+            fmt=fmt,
             intra_op_num_threads=settings.intra_op_num_threads,
         )
     if not sessions:
-        raise ModelServiceError(f"Bundle {bundle_dir} has no ONNX graphs")
+        raise BadBundleMetadata(f"Bundle {bundle_dir} has no ONNX graphs")
     if default_format not in sessions:
-        raise ModelServiceError(
+        raise BadBundleMetadata(
             f"Bundle {name}/{version} default format {default_format!r} "
             f"is missing; available={sorted(sessions)}"
         )
@@ -289,7 +319,7 @@ def _load_bundle(bundle_dir: Path, *, settings: ServingSettings) -> LoadedBundle
     return LoadedBundle(
         name=name,
         version=version,
-        task=task,  # type: ignore[arg-type]
+        task=task,
         model_id=str(payload["model_id"]),
         class_labels=[str(item) for item in payload["class_labels"]],
         metadata=payload,
@@ -308,14 +338,14 @@ def _resolve_default_format(
     override = settings.format_overrides.get(name)
     if override is not None:
         if override not in METADATA_FORMATS:
-            raise ModelServiceError(
+            raise BadBundleMetadata(
                 f"Format override for {name!r} is unsupported: {override!r}"
             )
-        return override  # type: ignore[return-value]
+        return _as_model_format(override)
     raw = str(payload["default_format"])
     if raw not in METADATA_FORMATS:
-        raise ModelServiceError(f"Unsupported default_format {raw!r} for {name}")
-    return raw  # type: ignore[return-value]
+        raise BadBundleMetadata(f"Unsupported default_format {raw!r} for {name}")
+    return _as_model_format(raw)
 
 
 def _create_session(
@@ -336,12 +366,12 @@ def _create_session(
             providers=["CPUExecutionProvider"],
         )
     except Exception as exc:  # noqa: BLE001 — surface ORT load failures
-        raise ModelServiceError(
+        raise BadBundleMetadata(
             f"Failed to load ONNX graph {onnx_path}: {exc}"
         ) from exc
     inputs = session.get_inputs()
     if not inputs:
-        raise ModelServiceError(f"ONNX graph {onnx_path} has no inputs")
+        raise BadBundleMetadata(f"ONNX graph {onnx_path} has no inputs")
     return BundleSession(
         format=fmt,
         path=onnx_path,

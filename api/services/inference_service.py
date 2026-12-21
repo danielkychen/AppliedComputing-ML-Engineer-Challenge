@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import numpy as np
-from fastapi import HTTPException, status
 from PIL import Image
 from sqlmodel import Session
 
-from api.services.model_service import LoadedBundle, ModelService, ModelServiceError
+from api.exceptions import APIError, InvalidRequest, ModelNotFound, ModelUnavailable
+from api.middleware.monitoring import observe_inference_duration
+from api.models.responses import (
+    InferenceResponse,
+    response_from_bundle,
+    response_from_replay,
+)
+from api.services.model_service import (
+    AmbiguousBundleRequest,
+    BundleNotFound,
+    LoadedBundle,
+    ModelService,
+)
 from api.utils.logging import get_request_id
 from models.db.repositories.models import (
     ModelNotFoundError,
@@ -25,6 +37,16 @@ from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction, PredictionCreate
 
 ModelKind = Literal["classification", "object_detection"]
+InferenceRunner = Callable[
+    [LoadedBundle, Image.Image],
+    tuple[dict[str, Any], float | None, float],
+]
+
+
+class RequestWithState(Protocol):
+    """Minimal request shape used to set access-log fields on ``state``."""
+
+    state: Any
 
 
 @dataclass(frozen=True)
@@ -69,7 +91,8 @@ def resolve_serving_bundle(
         Matching loaded bundle.
 
     Raises:
-        HTTPException: 404 when missing, 422 when the request is ambiguous.
+        ModelNotFound: No loaded bundle matches the request.
+        InvalidRequest: The request does not pin a unique model.
     """
     try:
         return service.get(
@@ -78,14 +101,10 @@ def resolve_serving_bundle(
             version=version,
             model_id=model_id,
         )
-    except ModelServiceError as exc:
-        message = str(exc)
-        code = (
-            status.HTTP_404_NOT_FOUND
-            if message.startswith("No ")
-            else status.HTTP_422_UNPROCESSABLE_CONTENT
-        )
-        raise HTTPException(status_code=code, detail=message) from exc
+    except BundleNotFound as exc:
+        raise ModelNotFound(str(exc)) from exc
+    except AmbiguousBundleRequest as exc:
+        raise InvalidRequest(str(exc)) from exc
 
 
 def preprocess_image(bundle: LoadedBundle, image: Image.Image) -> PreprocessResult:
@@ -140,11 +159,20 @@ def run_classify(
     Returns:
         ``(prediction, top1_confidence, latency_ms)``.
     """
-    session_wrap = bundle.session_for()
+    try:
+        session_wrap = bundle.session_for()
+    except KeyError as exc:
+        raise ModelUnavailable(str(exc)) from exc
     prepared = preprocess_image(bundle, image)
     started = time.perf_counter()
     outputs = session_wrap.session.run(None, {session_wrap.input_name: prepared.tensor})
     latency_ms = (time.perf_counter() - started) * 1000.0
+    observe_inference_duration(
+        model=bundle.name,
+        version=bundle.version,
+        format=session_wrap.format,
+        duration_seconds=latency_ms / 1000.0,
+    )
     logits = np.asarray(outputs[0], dtype=np.float32)
     if logits.ndim == 2:
         logits = logits[0]
@@ -196,16 +224,26 @@ def run_detect(
     Returns:
         ``(prediction, max_confidence, latency_ms)``.
     """
-    session_wrap = bundle.session_for()
+    try:
+        session_wrap = bundle.session_for()
+    except KeyError as exc:
+        raise ModelUnavailable(str(exc)) from exc
     prepared = preprocess_image(bundle, image)
     if prepared.letterbox is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Detector bundle is missing letterbox preprocess metadata",
+        raise APIError(
+            "Detector bundle is missing letterbox preprocess metadata",
+            code="internal_error",
+            status_code=500,
         )
     started = time.perf_counter()
     outputs = session_wrap.session.run(None, {session_wrap.input_name: prepared.tensor})
     latency_ms = (time.perf_counter() - started) * 1000.0
+    observe_inference_duration(
+        model=bundle.name,
+        version=bundle.version,
+        format=session_wrap.format,
+        duration_seconds=latency_ms / 1000.0,
+    )
     raw = np.asarray(outputs[0], dtype=np.float32)
     detections = decode_yolo_nms(
         raw,
@@ -308,17 +346,14 @@ def require_catalog_for_bundle(session: Session, bundle: LoadedBundle) -> ModelR
         Matching catalog model row.
 
     Raises:
-        HTTPException: 404 when the bundle id is not a catalog model.
+        ModelNotFound: The bundle id is not a catalog model.
     """
     try:
         return get_model_by_id(session, bundle.model_id)
     except (ModelNotFoundError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"Catalog model {bundle.model_id!r} for bundle "
-                f"{bundle.name}/{bundle.version} was not found"
-            ),
+        raise ModelNotFound(
+            f"Catalog model {bundle.model_id!r} for bundle "
+            f"{bundle.name}/{bundle.version} was not found"
         ) from exc
 
 
@@ -341,10 +376,7 @@ def lookup_idempotent_inference(
     try:
         catalog = get_model_by_id(session, model_id)
     except ModelNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+        raise ModelNotFound(str(exc)) from exc
     return existing, catalog
 
 
@@ -376,15 +408,9 @@ def log_inference_prediction(
     try:
         return insert_prediction(session, payload)
     except ModelNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+        raise ModelNotFound(str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
+        raise InvalidRequest(str(exc)) from exc
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
@@ -437,9 +463,10 @@ def _normalize_yolo_output(
     if arr.ndim == 3 and arr.shape[0] == 1:
         arr = arr[0]
     if arr.ndim != 2:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Unexpected YOLO output shape: {prediction.shape}",
+        raise APIError(
+            f"Unexpected YOLO output shape: {prediction.shape}",
+            code="internal_error",
+            status_code=500,
         )
     # Ultralytics export is often (4+nc, N); transpose to (N, 4+nc).
     if arr.shape[0] == 4 + num_classes and arr.shape[1] != 4 + num_classes:
@@ -449,9 +476,10 @@ def _normalize_yolo_output(
         if arr.shape[0] < arr.shape[1]:
             arr = arr.T
     if arr.shape[1] < 5:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"YOLO output has too few channels: {arr.shape}",
+        raise APIError(
+            f"YOLO output has too few channels: {arr.shape}",
+            code="internal_error",
+            status_code=500,
         )
     return arr
 
@@ -517,3 +545,86 @@ def _map_letterbox_to_original(
     mapped[[0, 2]] = np.clip(mapped[[0, 2]], 0.0, float(letterbox.orig_width))
     mapped[[1, 3]] = np.clip(mapped[[1, 3]], 0.0, float(letterbox.orig_height))
     return mapped
+
+
+def _set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> None:
+    """Record model, version and format on request state for the access log."""
+    request.state.model = bundle.name
+    request.state.version = bundle.version
+    request.state.format = bundle.session_for().format
+
+
+def run_inference(
+    *,
+    request: RequestWithState,
+    session: Session,
+    service: ModelService,
+    image: Image.Image,
+    model_kind: ModelKind,
+    model_id: str | None,
+    name: str | None,
+    version: str | None,
+    request_id: str | None,
+    idempotency_key: str | None,
+    run: InferenceRunner,
+) -> InferenceResponse:
+    """Resolve a bundle, replay idempotent requests, run, log, and respond.
+
+    Args:
+        request: Current HTTP request (used for access-log state).
+        session: Open catalog session.
+        service: Startup-loaded model registry.
+        image: Decoded RGB upload.
+        model_kind: ``classification`` or ``object_detection``.
+        model_id: Optional catalog id from ``metadata.json``.
+        name: Optional bundle name.
+        version: Optional bundle version.
+        request_id: Optional client request id for idempotent replay.
+        idempotency_key: Optional idempotency key.
+        run: Task-specific runner (``run_classify`` or ``run_detect``).
+
+    Returns:
+        Inference response for a fresh run or an idempotent replay.
+    """
+    bundle = resolve_serving_bundle(
+        service,
+        model_kind=model_kind,
+        model_id=model_id,
+        name=name,
+        version=version,
+    )
+    _set_access_log_fields(request, bundle)
+    catalog = require_catalog_for_bundle(session, bundle)
+    replay = None
+    if (request_id or "").strip() or (idempotency_key or "").strip():
+        replay = lookup_idempotent_inference(
+            session,
+            model_id=str(catalog.id),
+            request_id=request_id,
+            idempotency_key=idempotency_key,
+        )
+    if replay is not None:
+        row, catalog = replay
+        return response_from_replay(row=row, catalog=catalog)
+
+    prediction, confidence, latency_ms = run(bundle, image)
+    row, created = log_inference_prediction(
+        session,
+        bundle=bundle,
+        prediction=prediction,
+        confidence=confidence,
+        latency_ms=latency_ms,
+        request_id=request_id,
+        idempotency_key=idempotency_key,
+    )
+    if not created:
+        return response_from_replay(row=row, catalog=catalog)
+    return response_from_bundle(
+        bundle=bundle,
+        prediction=prediction,
+        confidence=confidence,
+        latency_ms=latency_ms,
+        prediction_id=row.id,
+        request_id=row.request_id,
+        alias=catalog.alias,
+    )

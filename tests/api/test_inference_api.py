@@ -139,6 +139,60 @@ def test_classify_unknown_model_returns_404(
         data={"model_id": missing},
     )
     assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+
+
+def test_classify_ambiguous_request_returns_422(
+    tmp_path: Path,
+    catalog_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two classifiers and no name/model_id is a 422 without message matching."""
+    models_dir = tmp_path / "serving" / "models"
+    first_id = register_catalog_for_bundle(
+        name="tiny_classifier_a",
+        model_type="classification",
+        weights=tmp_path / "clf-a.pt",
+    )
+    second_id = register_catalog_for_bundle(
+        name="tiny_classifier_b",
+        model_type="classification",
+        weights=tmp_path / "clf-b.pt",
+    )
+    write_bundle(
+        models_dir,
+        name="tiny_classifier_a",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=first_id,
+    )
+    write_bundle(
+        models_dir,
+        name="tiny_classifier_b",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=second_id,
+    )
+    monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
+
+    from api.main import app
+
+    assert catalog_db
+    reset_engine()
+    init_db(load_database_settings())
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
+        response = client.post(
+            "/api/v1/classify",
+            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        )
+    reset_engine()
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
 
 
 def test_classify_rejects_bad_upload(
@@ -400,7 +454,7 @@ def test_classify_rejects_bundle_missing_catalog_row(
     reset_engine()
     assert response.status_code == 404
     error = response.json()["error"]
-    assert error["code"] == "not_found"
+    assert error["code"] == "model_not_found"
     assert "catalog model" in error["message"].lower()
     assert error["request_id"] == "req-orphan-1"
 

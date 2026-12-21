@@ -124,6 +124,7 @@ def test_metrics_after_classify_include_request_and_inference_series(
     assert "inference_duration_seconds" in text
     assert f'model="{body["model_name"]}"' in text
     assert 'version="1"' in text
+    assert 'format="fp32"' in text
     assert 'format="onnx"' in text
 
 

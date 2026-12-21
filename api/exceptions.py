@@ -87,6 +87,13 @@ class InvalidImage(APIError):
     status_code = status.HTTP_400_BAD_REQUEST
 
 
+class InvalidRequest(APIError):
+    """Raised when an inference request is ambiguous or otherwise invalid."""
+
+    code = "validation_error"
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 class RateLimited(APIError):
     """Raised when a client exceeds its allowed request rate."""
 
