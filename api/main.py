@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, status
 
+from api.exceptions import register_exception_handlers
 from api.models.schemas import HealthResponse
 from api.routers import catalog as catalog_routes
 from api.routers import classification as classification_routes
@@ -32,6 +33,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+register_exception_handlers(app)
 app.include_router(classification_routes.router, prefix=API_V1_PREFIX)
 app.include_router(detection_routes.router, prefix=API_V1_PREFIX)
 app.include_router(catalog_routes.router, prefix=f"{API_V1_PREFIX}/catalog")

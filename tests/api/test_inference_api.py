@@ -540,4 +540,7 @@ def test_classify_rejects_decompression_bomb(
         files={"file": ("bomb.png", buf.getvalue(), "image/png")},
     )
     assert response.status_code == 400
-    assert "dimensions" in response.json()["detail"].lower()
+    error = response.json()["error"]
+    assert error["code"] == "bad_request"
+    assert "dimensions" in error["message"].lower()
+    assert "request_id" in error
