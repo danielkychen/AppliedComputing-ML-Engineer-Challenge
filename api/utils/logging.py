@@ -1,0 +1,138 @@
+"""Structured JSON logging and request-id context for the API.
+
+G11 (Celery) and prediction logging should read the active request id via
+:func:`get_request_id` rather than parsing headers again. Access-log extras
+that later PRs set on ``request.state`` (model, version, format, cache hit,
+user tier) are merged into the JSON line when present.
+
+Never put image bytes or API keys into log records or extras.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from typing import Any, Final
+
+REQUEST_ID_HEADER: Final[str] = "X-Request-ID"
+ACCESS_LOGGER_NAME: Final[str] = "api.access"
+
+# Shared with G11 and prediction writers; default None outside a request.
+request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
+
+# Keys that must never appear in structured log payloads.
+_REDACTED_EXTRA_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "api_key",
+        "x_api_key",
+        "authorization",
+        "password",
+        "token",
+        "secret",
+        "image",
+        "image_bytes",
+        "raw_image",
+        "content",
+        "body",
+        "file",
+        "files",
+    }
+)
+
+# Optional fields the access middleware includes when routes set them.
+ACCESS_LOG_FIELD_NAMES: Final[tuple[str, ...]] = (
+    "model",
+    "version",
+    "format",
+    "cache_hit",
+    "user_tier",
+)
+
+
+def get_request_id() -> str | None:
+    """Return the request id for the current context, if any."""
+    return request_id_ctx.get()
+
+
+class RequestIdFilter(logging.Filter):
+    """Attach the active request id to every log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Set ``record.request_id`` from the context variable.
+
+        Args:
+            record: Log record being emitted.
+
+        Returns:
+            Always ``True`` so the record continues through the chain.
+        """
+        record.request_id = getattr(record, "request_id", None) or get_request_id()
+        return True
+
+
+class JsonFormatter(logging.Formatter):
+    """Format log records as single-line JSON objects on stdout."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Serialize ``record`` to a JSON string.
+
+        Args:
+            record: Log record to format.
+
+        Returns:
+            One JSON object per line, suitable for log aggregators.
+        """
+        payload: dict[str, Any] = {
+            "timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+            "request_id": getattr(record, "request_id", None) or get_request_id(),
+        }
+
+        # Only known structured fields — never dump headers, bodies, or secrets.
+        for name in (
+            "method",
+            "path",
+            "status",
+            "latency_ms",
+            *ACCESS_LOG_FIELD_NAMES,
+        ):
+            if name in _REDACTED_EXTRA_KEYS:
+                continue
+            if hasattr(record, name):
+                value = getattr(record, name)
+                if value is not None:
+                    payload[name] = value
+
+        if record.exc_info:
+            payload["exc_info"] = self.formatException(record.exc_info)
+
+        return json.dumps(payload, default=str, separators=(",", ":"))
+
+
+def setup_logging(*, level: int = logging.INFO) -> None:
+    """Configure process-wide JSON logging to stdout.
+
+    Idempotent for the root logger: replaces existing handlers with one
+    JSON stream handler and a request-id filter. Safe to call from
+    ``api.main`` at import time and again in tests.
+
+    Args:
+        level: Root logger level (default ``INFO``).
+    """
+    root = logging.getLogger()
+    root.handlers.clear()
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(RequestIdFilter())
+    root.addHandler(handler)
+    root.setLevel(level)
+
+    # Ensure the access logger propagates through the root JSON handler.
+    access = logging.getLogger(ACCESS_LOGGER_NAME)
+    access.setLevel(level)
+    access.propagate = True

@@ -1,0 +1,201 @@
+"""G6: structured JSON logs and X-Request-ID correlation."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import uuid
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.responses import PlainTextResponse
+
+from api.middleware.request_logging import RequestLoggingMiddleware
+from api.utils.logging import (
+    ACCESS_LOGGER_NAME,
+    REQUEST_ID_HEADER,
+    JsonFormatter,
+    RequestIdFilter,
+    get_request_id,
+    request_id_ctx,
+    setup_logging,
+)
+
+
+@pytest.fixture
+def access_log_capture() -> Any:
+    """Capture ``api.access`` records with the JSON formatter applied."""
+    records: list[logging.LogRecord] = []
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(RequestIdFilter())
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    collect = _Collect()
+    logger = logging.getLogger(ACCESS_LOGGER_NAME)
+    previous_level = logger.level
+    previous_propagate = logger.propagate
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    logger.addHandler(handler)
+    logger.addHandler(collect)
+    try:
+        yield logger, records, stream
+    finally:
+        logger.removeHandler(handler)
+        logger.removeHandler(collect)
+        logger.setLevel(previous_level)
+        logger.propagate = previous_propagate
+
+def _build_probe_app() -> FastAPI:
+    """Minimal app that returns the active request id from the context var."""
+    app = FastAPI()
+    app.add_middleware(RequestLoggingMiddleware)
+
+    @app.get("/probe")
+    def probe() -> dict[str, Any]:
+        return {"request_id": get_request_id()}
+
+    @app.get("/health")
+    def health() -> PlainTextResponse:
+        return PlainTextResponse("ok")
+
+    return app
+
+
+def test_setup_logging_emits_json_with_request_id(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Root JSON handler includes the context request id on every line."""
+    setup_logging()
+    token = request_id_ctx.set("ctx-json-1")
+    try:
+        logging.getLogger("api.test").info("hello structured")
+    finally:
+        request_id_ctx.reset(token)
+
+    captured = capsys.readouterr().out.strip().splitlines()
+    assert captured, "expected at least one JSON log line"
+    payload = json.loads(captured[-1])
+    assert payload["message"] == "hello structured"
+    assert payload["request_id"] == "ctx-json-1"
+    assert payload["level"] == "INFO"
+
+
+def test_incoming_request_id_echoed_in_header_and_log(
+    access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
+) -> None:
+    """An ``X-Request-ID`` is returned and appears on the access log line."""
+    _, records, stream = access_log_capture
+    client = TestClient(_build_probe_app())
+    response = client.get("/probe", headers={REQUEST_ID_HEADER: "client-req-42"})
+
+    assert response.status_code == 200
+    assert response.headers[REQUEST_ID_HEADER] == "client-req-42"
+    assert response.json()["request_id"] == "client-req-42"
+
+    assert records, "expected an access log record"
+    access = records[-1]
+    assert access.request_id == "client-req-42"
+    assert access.method == "GET"
+    assert access.path == "/probe"
+    assert access.status == 200
+    assert isinstance(access.latency_ms, float)
+
+    line = stream.getvalue().strip().splitlines()[-1]
+    payload = json.loads(line)
+    assert payload["request_id"] == "client-req-42"
+    assert payload["method"] == "GET"
+    assert payload["path"] == "/probe"
+    assert payload["status"] == 200
+    assert "latency_ms" in payload
+
+
+def test_missing_request_id_generates_uuid(
+    access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
+) -> None:
+    """Requests without ``X-Request-ID`` receive a generated UUID4."""
+    _, records, _ = access_log_capture
+    client = TestClient(_build_probe_app())
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    generated = response.headers[REQUEST_ID_HEADER]
+    uuid.UUID(generated)  # raises if not a valid UUID
+    assert records[-1].request_id == generated
+    assert response.headers[REQUEST_ID_HEADER] == records[-1].request_id
+
+
+def test_api_key_header_never_appears_in_access_logs(
+    access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
+) -> None:
+    """Access logs must not echo API keys from request headers."""
+    _, records, stream = access_log_capture
+    secret = "super-secret-api-key-do-not-leak"
+    client = TestClient(_build_probe_app())
+    response = client.get(
+        "/health",
+        headers={
+            REQUEST_ID_HEADER: "no-leak",
+            "X-API-Key": secret,
+            "Authorization": f"Bearer {secret}",
+        },
+    )
+
+    assert response.status_code == 200
+    assert records, "expected an access log record"
+    blob = stream.getvalue()
+    assert secret not in blob
+    assert "X-API-Key" not in blob
+    assert "Authorization" not in blob
+    assert "Bearer" not in blob
+
+    # Record attributes should also stay free of secrets.
+    for record in records:
+        assert secret not in str(record.__dict__)
+        assert secret not in record.getMessage()
+
+
+def test_json_formatter_omits_redacted_extras() -> None:
+    """Known secret/image extra keys are not serialized into JSON lines."""
+    record = logging.LogRecord(
+        name="api.test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="safe message",
+        args=(),
+        exc_info=None,
+    )
+    record.request_id = "r1"
+    record.api_key = "should-not-appear"
+    record.image_bytes = b"\xff\xd8not-an-image"
+    record.method = "GET"
+
+    line = JsonFormatter().format(record)
+    payload = json.loads(line)
+    assert payload["message"] == "safe message"
+    assert payload["request_id"] == "r1"
+    assert payload["method"] == "GET"
+    assert "api_key" not in payload
+    assert "image_bytes" not in payload
+    assert "should-not-appear" not in line
+
+
+def test_main_app_returns_request_id_header() -> None:
+    """The real FastAPI app echoes or generates ``X-Request-ID``."""
+    from api.main import app
+
+    with TestClient(app) as client:
+        echoed = client.get("/api/v1/health", headers={REQUEST_ID_HEADER: "main-1"})
+        assert echoed.headers[REQUEST_ID_HEADER] == "main-1"
+
+        generated = client.get("/health")
+        uuid.UUID(generated.headers[REQUEST_ID_HEADER])
