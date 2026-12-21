@@ -693,9 +693,31 @@ def _recipe_int(value: Any, image_size: int) -> int:
 def _locate_optimize_exports(optimize_run: JobRun) -> tuple[Path, Path]:
     """Find FP32 and INT8 ONNX graphs for an optimize job run."""
     search_dirs = _optimize_search_dirs(optimize_run)
-    fp32 = _resolve_export_file(optimize_run, FP32_EXPORT_NAME, search_dirs)
-    int8 = _resolve_export_file(optimize_run, INT8_EXPORT_NAME, search_dirs)
+    fp32 = _resolve_export_with_sidecars(optimize_run, FP32_EXPORT_NAME, search_dirs)
+    int8 = _resolve_export_with_sidecars(optimize_run, INT8_EXPORT_NAME, search_dirs)
     return fp32, int8
+
+
+def _resolve_export_with_sidecars(
+    optimize_run: JobRun,
+    filename: str,
+    search_dirs: list[Path],
+) -> Path:
+    """Return a hash-checked graph whose external-data files still match."""
+    local = _resolve_export_file(optimize_run, filename, search_dirs)
+    sidecar_error = _sidecar_mismatch(optimize_run, local)
+    if sidecar_error is None:
+        return local
+    downloaded = _download_export_if_possible(optimize_run, filename)
+    expected = _cataloged_export_hash(optimize_run, filename)
+    if (
+        downloaded is not None
+        and downloaded.is_file()
+        and _hash_matches(downloaded, expected)
+        and _sidecar_mismatch(optimize_run, downloaded) is None
+    ):
+        return downloaded
+    raise sidecar_error
 
 
 def _resolve_export_file(
@@ -814,6 +836,22 @@ def _hash_matches(path: Path, expected: str | None) -> bool:
     return hash_local_file(path).sha256 == expected
 
 
+def _sidecar_mismatch(optimize_run: JobRun, graph: Path) -> ServingBundleError | None:
+    """Return an error when a graph sidecar is missing or hash-mismatched."""
+    for sidecar in onnx_artifact_files(graph)[1:]:
+        if not sidecar.is_file():
+            return ServingBundleError(
+                f"ONNX external data file missing for {graph}: {sidecar}"
+            )
+        expected = _cataloged_export_hash(optimize_run, sidecar.name)
+        if expected and not _hash_matches(sidecar, expected):
+            return ServingBundleError(
+                f"Optimize export {sidecar.name} at {sidecar} does not match "
+                f"cataloged sha256 {expected} for run {optimize_run.id}"
+            )
+    return None
+
+
 def _download_export_if_possible(optimize_run: JobRun, filename: str) -> Path | None:
     """Download an optimize export from MLflow when a run id is present."""
     if not optimize_run.mlflow_run_id:
@@ -853,6 +891,9 @@ def _write_bundle_atomically(
     bundle_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = bundle_dir.parent / f".{bundle_dir.name}.staging"
     backup = bundle_dir.parent / f".{bundle_dir.name}.bak"
+    # A crash between the two renames leaves the previous bundle only in backup.
+    if backup.exists() and not bundle_dir.exists():
+        backup.rename(bundle_dir)
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
@@ -860,12 +901,12 @@ def _write_bundle_atomically(
         _copy_onnx_bundle_file(fp32_src, staging / BUNDLE_FP32_NAME)
         _copy_onnx_bundle_file(int8_src, staging / BUNDLE_INT8_NAME)
         write_json(staging / METADATA_NAME, metadata)
-        if backup.exists():
-            shutil.rmtree(backup)
         if bundle_dir.exists():
+            if backup.exists():
+                shutil.rmtree(backup)
             bundle_dir.rename(backup)
         staging.rename(bundle_dir)
-    except Exception:
+    except BaseException:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         if backup.exists() and not bundle_dir.exists():

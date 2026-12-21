@@ -925,6 +925,18 @@ def test_overwritten_export_hash_mismatch_fails(
         )
 
 
+def test_overwritten_external_data_hash_mismatch_fails(
+    tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _seed_classifier_bundle_inputs(tmp_path, monkeypatch, with_external_data=True)
+    sidecar = tmp_path / "optimize" / "export" / "model.onnx.data"
+    sidecar.write_bytes(b"newer-run-weights")
+    with pytest.raises(ServingBundleError, match="does not match cataloged"):
+        export_serving_bundle(
+            "tiny_classifier", output_dir=tmp_path / "serving" / "models"
+        )
+
+
 def test_failed_rebuild_keeps_previous_bundle(
     tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -943,6 +955,29 @@ def test_failed_rebuild_keeps_previous_bundle(
         export_serving_bundle(
             "tiny_classifier", output_dir=tmp_path / "serving" / "models"
         )
+    assert (bundle_dir / "metadata.json").read_text() == previous_meta
+    assert (bundle_dir / BUNDLE_FP32_NAME).read_bytes() == previous_fp32
+
+
+def test_interrupted_swap_restores_backup_bundle(
+    tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _seed_classifier_bundle_inputs(tmp_path, monkeypatch)
+    output_dir = tmp_path / "serving" / "models"
+    bundle_dir = export_serving_bundle("tiny_classifier", output_dir=output_dir)
+    previous_meta = (bundle_dir / "metadata.json").read_text()
+    previous_fp32 = (bundle_dir / BUNDLE_FP32_NAME).read_bytes()
+    backup = bundle_dir.parent / f".{bundle_dir.name}.bak"
+    bundle_dir.rename(backup)
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr("models.serving_bundle.write_json", _boom)
+    with pytest.raises(RuntimeError, match="write failed"):
+        export_serving_bundle("tiny_classifier", output_dir=output_dir)
+    assert bundle_dir.is_dir()
+    assert not backup.exists()
     assert (bundle_dir / "metadata.json").read_text() == previous_meta
     assert (bundle_dir / BUNDLE_FP32_NAME).read_bytes() == previous_fp32
 
