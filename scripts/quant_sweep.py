@@ -185,8 +185,21 @@ def sweep_quantization_base(
     return base
 
 
+def is_mislabelled_variant(fmt: str, weight_type: str, per_channel: bool) -> bool:
+    """Return whether ONNX Runtime would store other weights than requested.
+
+    The QOperator quantizer stores per-channel ``quint8`` convolution
+    weights as int8, so such a variant would measure the u8s8 overflow case
+    under a u8u8 label. QDQ keeps them as uint8.
+    """
+    return fmt == "qoperator" and weight_type == "quint8" and per_channel
+
+
 def iter_sweep_variants(base: QuantizationConfig) -> list[QuantizationConfig]:
-    """Return the B4 grid, keeping node and op-type lists from ``base``."""
+    """Return the B4 grid, keeping node and op-type lists from ``base``.
+
+    Variants that :func:`is_mislabelled_variant` flags are left out.
+    """
     variants: list[QuantizationConfig] = []
     for fmt, (activation, weight, reduce_range), per_channel, method in product(
         SWEEP_FORMATS,
@@ -194,6 +207,8 @@ def iter_sweep_variants(base: QuantizationConfig) -> list[QuantizationConfig]:
         SWEEP_PER_CHANNEL,
         SWEEP_CALIBRATE_METHODS,
     ):
+        if is_mislabelled_variant(fmt, weight, per_channel):
+            continue
         variants.append(
             replace(
                 base,
