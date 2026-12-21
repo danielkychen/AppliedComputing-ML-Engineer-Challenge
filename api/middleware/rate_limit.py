@@ -317,16 +317,23 @@ def _redis_check(
     """
     redis_key = f"{_REDIS_KEY_PREFIX}{bucket_key}"
     window_start = now - window_seconds
-    # Check the window under WATCH, then add only when a slot remains.
-    # Unique members keep two requests in the same microsecond from collapsing
-    # into one sorted-set entry. fakeredis supports WATCH without a Lua engine.
+    # Read the live window under WATCH with ZCOUNT (no writes before MULTI).
+    # Pruning happens inside the transaction so it cannot dirty the watch.
+    # Unique members keep same-timestamp requests from collapsing. fakeredis
+    # supports WATCH without a Lua engine.
     for _ in range(_REDIS_WATCH_RETRIES):
         pipe = client.pipeline()
         try:
             pipe.watch(redis_key)
-            pipe.zremrangebyscore(redis_key, 0, window_start)
-            count = int(pipe.zcard(redis_key))
-            oldest_members = pipe.zrange(redis_key, 0, 0, withscores=True)
+            count = int(pipe.zcount(redis_key, window_start, "+inf"))
+            oldest_members = pipe.zrangebyscore(
+                redis_key,
+                window_start,
+                "+inf",
+                start=0,
+                num=1,
+                withscores=True,
+            )
             if oldest_members:
                 reset_at = int(float(oldest_members[0][1]) + window_seconds)
             else:
@@ -344,17 +351,14 @@ def _redis_check(
                 )
             member = uuid.uuid4().hex
             pipe.multi()
+            pipe.zremrangebyscore(redis_key, 0, window_start)
             pipe.zadd(redis_key, {member: now})
             pipe.expire(redis_key, window_seconds + 1)
-            pipe.zcard(redis_key)
-            pipe.zrange(redis_key, 0, 0, withscores=True)
             try:
-                _, _, new_count, oldest_members = pipe.execute()
+                pipe.execute()
             except WatchError:
                 continue
-            remaining = max(0, limit - int(new_count))
-            if oldest_members:
-                reset_at = int(float(oldest_members[0][1]) + window_seconds)
+            remaining = max(0, limit - (count + 1))
             return RateLimitDecision(
                 allowed=True,
                 limit=limit,
@@ -365,7 +369,16 @@ def _redis_check(
             )
         finally:
             pipe.reset()
-    raise RuntimeError("rate limit Redis watch retries exhausted")
+    # Fail closed under contention. Redis is still up; do not fall back to the
+    # process-local window or mark the shared client unavailable.
+    return RateLimitDecision(
+        allowed=False,
+        limit=limit,
+        remaining=0,
+        reset_at=int(now + window_seconds),
+        retry_after=1,
+        backend="redis",
+    )
 
 
 def check_rate_limit(

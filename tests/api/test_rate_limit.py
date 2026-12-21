@@ -212,6 +212,12 @@ class _BrokenRedis:
     def reset(self):
         return None
 
+    def zcount(self, *args, **kwargs):
+        raise ConnectionError("redis down")
+
+    def zrangebyscore(self, *args, **kwargs):
+        raise ConnectionError("redis down")
+
     def zremrangebyscore(self, *args, **kwargs):
         raise ConnectionError("redis down")
 
@@ -340,6 +346,67 @@ def test_denied_redis_request_is_not_recorded(
     assert allowed.allowed
     assert not denied.allowed
     assert fake_redis.zcard(f"ratelimit:{digest}") == 1
+
+
+def test_watch_retry_exhaustion_fails_closed_without_marking_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_redis: fakeredis.FakeRedis,
+) -> None:
+    from redis.exceptions import WatchError
+
+    import api.middleware.rate_limit as rate_limit
+
+    plaintext = "watch-contention"
+    digest = hash_api_key(plaintext)
+    monkeypatch.delenv(ENV_API_KEY, raising=False)
+    monkeypatch.setenv(ENV_API_KEYS, f"{digest}:free")
+    _configure_tier_limits(monkeypatch, free=10)
+    set_redis_client(fake_redis)
+
+    class _AlwaysConflictPipeline:
+        def __init__(self, client):
+            self._client = client
+
+        def watch(self, *args, **kwargs):
+            return True
+
+        def zcount(self, *args, **kwargs):
+            return 0
+
+        def zrangebyscore(self, *args, **kwargs):
+            return []
+
+        def multi(self):
+            return None
+
+        def zremrangebyscore(self, *args, **kwargs):
+            return 0
+
+        def zadd(self, *args, **kwargs):
+            return 1
+
+        def expire(self, *args, **kwargs):
+            return True
+
+        def execute(self):
+            raise WatchError("simulated contention")
+
+        def unwatch(self):
+            return True
+
+        def reset(self):
+            return None
+
+    monkeypatch.setattr(
+        fake_redis, "pipeline", lambda *a, **k: _AlwaysConflictPipeline(fake_redis)
+    )
+    monkeypatch.setattr(rate_limit, "_REDIS_WATCH_RETRIES", 3)
+
+    decision = check_rate_limit(digest, "free", redis_client=fake_redis)
+    assert not decision.allowed
+    assert decision.backend == "redis"
+    assert get_redis_client() is fake_redis
+    assert fake_redis.zcard(f"ratelimit:{digest}") == 0
 
 
 def test_redis_reconnects_after_cooldown(
