@@ -39,6 +39,7 @@ def test_public_routes_are_versioned_except_health_and_docs() -> None:
     assert "/api/v1/health" in public_paths
     assert "/api/v1/classify" in public_paths
     assert "/api/v1/detect" in public_paths
+    assert "/api/v1/metrics" in public_paths
     assert "/api/v1/catalog/datasets" in public_paths
     assert "/api/v1/catalog/models" in public_paths
     assert "/api/v1/catalog/predictions" in public_paths

@@ -523,10 +523,11 @@ def test_classify_rejects_decompression_bomb(
     catalog_db: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from PIL import Image as PilImage
+    from api.utils import validators
 
     _register_classifier(tmp_path, monkeypatch)
-    monkeypatch.setattr(PilImage, "MAX_IMAGE_PIXELS", 64)
+    monkeypatch.setenv(validators.ENV_MAX_IMAGE_PIXELS, "64")
+    monkeypatch.setenv(validators.ENV_MAX_IMAGE_SIDE, "256")
 
     huge = Image.fromarray(
         np.zeros((128, 128, 3), dtype=np.uint8),
