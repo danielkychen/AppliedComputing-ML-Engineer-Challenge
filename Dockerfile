@@ -23,6 +23,7 @@ RUN uv pip install --system --no-cache \
     "onnxruntime>=1.32.0" \
     "numpy>=1.26" \
     "Pillow>=10.0" \
+    "opencv-python-headless>=4.10" \
     "prometheus-client>=0.27.0" \
     "pydantic-settings>=2.16.4" \
     "sqlmodel>=0.0.22" \
