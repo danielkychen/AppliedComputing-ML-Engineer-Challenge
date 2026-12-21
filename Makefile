@@ -1,6 +1,10 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo
+.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo requirements check-requirements _requirements-export
+
+# Linux CPU wheels from uv.lock. pip needs the same index or it looks on PyPI.
+PYTORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
+REQUIREMENTS_FILE := requirements.txt
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -10,6 +14,28 @@ lint: ## Run ruff + docstring coverage on first-party packages
 	uv run ruff check models api
 	uv run ruff format --check models api
 	uv run interrogate models api
+
+# Fresh export on stdout: CPU torch index first, then uv export of uv.lock.
+_requirements-export:
+	@echo '# CPU-only PyTorch on Linux. pip uses this extra index so it installs'
+	@echo '# the +cpu wheels from uv.lock and does not pull CUDA wheels from PyPI.'
+	@echo '# uv remains the primary install path; see README.'
+	@echo '--extra-index-url $(PYTORCH_CPU_INDEX)'
+	@echo
+	@uv export --frozen --format requirements-txt
+
+requirements: ## Write requirements.txt from uv.lock (CPU torch index at the top)
+	@$(MAKE) --no-print-directory _requirements-export > $(REQUIREMENTS_FILE)
+
+check-requirements: ## Fail if requirements.txt does not match a fresh uv export
+	@tmp="$$(mktemp)"; \
+	$(MAKE) --no-print-directory _requirements-export > "$$tmp"; \
+	if ! diff -u $(REQUIREMENTS_FILE) "$$tmp"; then \
+	  rm -f "$$tmp"; \
+	  echo "requirements.txt is out of date. Run 'make requirements' and commit the result." >&2; \
+	  exit 1; \
+	fi; \
+	rm -f "$$tmp"
 
 format: ## Format code with ruff
 	uv run ruff format models api

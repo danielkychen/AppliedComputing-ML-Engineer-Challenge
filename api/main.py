@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Any
 
 from fastapi import FastAPI, HTTPException, status
 
-from api.routes import datasets as datasets_routes
-from api.routes import inference as inference_routes
-from api.routes import models as models_routes
-from api.routes import predictions as predictions_routes
+from api.models.schemas import HealthResponse
+from api.routers import catalog as catalog_routes
+from api.routers import classification as classification_routes
+from api.routers import detection as detection_routes
+from api.routers import predictions as predictions_routes
 from models.db.session import init_db, ping_db, reset_engine
 from models.db.settings import load_database_settings
+
+API_V1_PREFIX = "/api/v1"
 
 
 @asynccontextmanager
@@ -30,14 +32,13 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
-app.include_router(datasets_routes.router)
-app.include_router(models_routes.router)
-app.include_router(predictions_routes.router)
-app.include_router(inference_routes.router)
+app.include_router(classification_routes.router, prefix=API_V1_PREFIX)
+app.include_router(detection_routes.router, prefix=API_V1_PREFIX)
+app.include_router(catalog_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
+app.include_router(predictions_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
 
 
-@app.get("/health")
-def health() -> dict[str, Any]:
+def health() -> HealthResponse:
     """Liveness + DB readiness probe.
 
     Returns ``database=disabled`` when the catalog is off. When enabled,
@@ -46,7 +47,7 @@ def health() -> dict[str, Any]:
     """
     settings = load_database_settings()
     if not settings.enabled:
-        return {"status": "ok", "database": "disabled"}
+        return HealthResponse(status="ok", database="disabled")
     try:
         ping_db(settings)
     except Exception as exc:  # noqa: BLE001 — surface any driver failure as 503
@@ -58,4 +59,18 @@ def health() -> dict[str, Any]:
                 "error": str(exc.__class__.__name__),
             },
         ) from exc
-    return {"status": "ok", "database": "ok"}
+    return HealthResponse(status="ok", database="ok")
+
+
+app.add_api_route(
+    "/health",
+    health,
+    methods=["GET"],
+    response_model=HealthResponse,
+)
+app.add_api_route(
+    f"{API_V1_PREFIX}/health",
+    health,
+    methods=["GET"],
+    response_model=HealthResponse,
+)
