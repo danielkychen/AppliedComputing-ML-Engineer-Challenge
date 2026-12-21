@@ -7,15 +7,15 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from api.services.model_service import LoadedBundle
 from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction
-from models.loading import LoadedModel
 
 
 class InferenceResponse(BaseModel):
     """JSON body returned by ``/api/v1/classify`` and ``/api/v1/detect``."""
 
-    model_id: UUID
+    model_id: UUID | None = None
     model_name: str
     alias: str | None = None
     architecture: str
@@ -27,34 +27,41 @@ class InferenceResponse(BaseModel):
     request_id: str | None = None
 
 
-def response_from_loaded(
+def response_from_bundle(
     *,
-    loaded: LoadedModel,
+    bundle: LoadedBundle,
     prediction: dict[str, Any],
     confidence: float | None,
     latency_ms: float,
     prediction_id: UUID,
     request_id: str | None,
+    alias: str | None = None,
 ) -> InferenceResponse:
-    """Build an inference response from a freshly loaded catalog model.
+    """Build an inference response from an ONNX serving bundle.
 
     Args:
-        loaded: Catalog model used for the request.
+        bundle: Loaded serving bundle used for the request.
         prediction: Task-specific prediction payload.
         confidence: Top confidence, if any.
         latency_ms: Inference latency in milliseconds.
         prediction_id: Persisted prediction row id.
         request_id: Optional client request id.
+        alias: Optional catalog alias when known.
 
     Returns:
         Serialisable inference response.
     """
+    fmt = str(prediction.get("format") or bundle.default_format)
+    try:
+        model_id = UUID(bundle.model_id)
+    except ValueError:
+        model_id = None
     return InferenceResponse(
-        model_id=UUID(loaded.model_id),
-        model_name=loaded.name,
-        alias=loaded.alias,
-        architecture=loaded.architecture,
-        variant=loaded.variant,
+        model_id=model_id,
+        model_name=bundle.name,
+        alias=alias,
+        architecture="onnx",
+        variant=fmt,
         latency_ms=float(latency_ms),
         confidence=confidence,
         prediction=prediction,
@@ -66,24 +73,26 @@ def response_from_loaded(
 def response_from_replay(
     *,
     row: Prediction,
-    catalog: ModelRecord,
+    catalog: ModelRecord | None = None,
 ) -> InferenceResponse:
     """Build a response from a stored prediction so retries match the DB row.
 
     Args:
         row: Existing prediction log row.
-        catalog: Catalog model that produced the stored row.
+        catalog: Optional catalog model that produced the stored row.
 
     Returns:
         Serialisable inference response matching the original write.
     """
     prediction = row.prediction if isinstance(row.prediction, dict) else {}
+    fmt = str(prediction.get("format") or "onnx")
     return InferenceResponse(
-        model_id=row.model_id or catalog.id,
-        model_name=row.model_name or catalog.name,
-        alias=catalog.alias,
-        architecture=catalog.architecture or "",
-        variant=catalog.variant or "",
+        model_id=row.model_id or (catalog.id if catalog is not None else None),
+        model_name=row.model_name
+        or (catalog.name if catalog is not None else "unknown"),
+        alias=catalog.alias if catalog is not None else None,
+        architecture="onnx",
+        variant=fmt,
         latency_ms=float(row.latency_ms or 0.0),
         confidence=row.confidence,
         prediction=prediction,

@@ -13,6 +13,7 @@ from api.routers import catalog as catalog_routes
 from api.routers import classification as classification_routes
 from api.routers import detection as detection_routes
 from api.routers import predictions as predictions_routes
+from api.services.model_service import ModelService
 from models.db.session import init_db, ping_db, reset_engine
 from models.db.settings import load_database_settings
 
@@ -20,12 +21,15 @@ API_V1_PREFIX = "/api/v1"
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    """Initialize catalog schema on startup when the database is enabled."""
+async def lifespan(app: FastAPI):
+    """Initialize the catalog schema and load ONNX serving bundles."""
     settings = load_database_settings()
     if settings.enabled:
         reset_engine()
         init_db(settings)
+    service = ModelService()
+    service.load_all()
+    app.state.model_service = service
     yield
     mark_worker_dead()
 

@@ -1,133 +1,75 @@
-"""Thin POST /api/v1/classify and /api/v1/detect inference API."""
+"""Thin POST /api/v1/classify and /api/v1/detect ONNX inference API."""
 
 from __future__ import annotations
 
 import io
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
-from uuid import uuid4
 
 import numpy as np
 import pytest
-import torch
 from fastapi.testclient import TestClient
 from PIL import Image
 
-import api.services.inference_service as inference_service
-from models.architectures.resnet import ResNetModel
-from models.db.catalog_models import register_trained_model
-from models.db.repositories.files import store_file
-from models.db.repositories.models import set_alias
 from models.db.repositories.predictions import list_predictions
-from models.db.repositories.training_runs import (
-    create_training_run,
-    mark_training_run_succeeded,
-)
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
-from models.loading import LoadedModel
-from tests.models.conftest import (
-    SMOKE_RECIPE_NAME,
-    SMOKE_RECIPE_VERSION,
-    publish_smoke_recipe,
-)
+from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
 
 
 @pytest.fixture
-def api_client(catalog_db: Path) -> TestClient:
+def serving_bundles(tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch):
+    """Build tiny classifier + YOLO bundles and point SERVING_MODELS_DIR at them."""
+    models_dir = tmp_path / "serving" / "models"
+    clf_weights = tmp_path / "clf.pt"
+    det_weights = tmp_path / "det.pt"
+    clf_id = register_catalog_for_bundle(
+        name="tiny_classifier",
+        model_type="classification",
+        weights=clf_weights,
+    )
+    det_id = register_catalog_for_bundle(
+        name="tiny_yolo",
+        model_type="object_detection",
+        weights=det_weights,
+    )
+    write_bundle(
+        models_dir,
+        name="tiny_classifier",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=clf_id,
+    )
+    write_bundle(
+        models_dir,
+        name="tiny_yolo",
+        version="1",
+        task="object_detection",
+        class_labels=["cone", "sign"],
+        image_size=32,
+        model_id=det_id,
+    )
+    monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
+    return {
+        "models_dir": models_dir,
+        "classifier_id": clf_id,
+        "detector_id": det_id,
+    }
+
+
+@pytest.fixture
+def api_client(catalog_db: Path, serving_bundles: dict) -> TestClient:
     from api.main import app
 
+    assert serving_bundles
     reset_engine()
     init_db(load_database_settings())
     with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
         yield client
     reset_engine()
-
-
-def _write_tiny_checkpoint(path: Path, *, num_classes: int = 2) -> None:
-    model = ResNetModel(
-        variant="resnet18",
-        num_classes=num_classes,
-        pretrained=False,
-        device="cpu",
-    )
-    model.eval()
-    with torch.no_grad():
-        for param in model.parameters():
-            param.zero_()
-            param.add_(0.01)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    model.save(str(path))
-
-
-def _resolved_config(*, num_classes: int = 2) -> dict:
-    return {
-        "experiment": {"name": "infer_smoke", "device": "cpu"},
-        "model": {
-            "architecture": "resnet",
-            "variant": "resnet18",
-            "num_classes": num_classes,
-            "pretrained": False,
-        },
-        "data": {
-            "image_size": 64,
-            "transforms": {
-                "name": SMOKE_RECIPE_NAME,
-                "version": SMOKE_RECIPE_VERSION,
-            },
-        },
-        "train": {"epochs": 1},
-    }
-
-
-def _register_classifier(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    name: str = "infer_smoke",
-    alias: str | None = "production_ready",
-) -> str:
-    publish_smoke_recipe(tmp_path, monkeypatch, image_size=64)
-    weights = tmp_path / f"{name}.pt"
-    _write_tiny_checkpoint(weights)
-    config_path = tmp_path / f"{name}_submitted.yml"
-    config_path.write_text("experiment:\n  name: infer_smoke\n")
-    resolved = _resolved_config()
-
-    row = register_trained_model(
-        name=name,
-        model_type="classification",
-        artifact_uri=weights,
-        architecture="resnet",
-        variant="resnet18",
-        stage="train",
-    )
-    assert row is not None
-    model_id = str(row.id)
-
-    with get_session() as session:
-        config_file = store_file(session, config_path, "training_config")
-        run = create_training_run(
-            session,
-            config_file_id=config_file.id,
-            config_hash=config_file.sha256,
-            resolved_config=resolved,
-            git_sha="deadbeef",
-            git_dirty=False,
-            reproducible=True,
-        )
-        weights_file = store_file(session, weights, "weights")
-        mark_training_run_succeeded(
-            session,
-            run.id,
-            metrics={"val_accuracy": 1.0},
-            model_id=model_id,
-            artifact_file_id=weights_file.id,
-        )
-        if alias:
-            set_alias(session, row.id, alias)
-    return model_id
 
 
 def _jpeg_bytes(*, size: tuple[int, int] = (48, 48)) -> bytes:
@@ -142,23 +84,26 @@ def _jpeg_bytes(*, size: tuple[int, int] = (48, 48)) -> bytes:
 
 def test_classify_returns_prediction_and_logs_row(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    serving_bundles: dict,
 ) -> None:
-    model_id = _register_classifier(tmp_path, monkeypatch)
+    model_id = serving_bundles["classifier_id"]
     response = api_client.post(
         "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-        data={"idempotency_key": "classify-1", "request_id": "req-classify-1"},
+        data={
+            "name": "tiny_classifier",
+            "idempotency_key": "classify-1",
+            "request_id": "req-classify-1",
+        },
     )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["model_id"] == model_id
-    assert body["model_name"] == "infer_smoke"
-    assert body["alias"] == "production_ready"
+    assert body["model_name"] == "tiny_classifier"
+    assert body["architecture"] == "onnx"
     assert body["prediction"]["task"] == "classify"
     assert "label" in body["prediction"]
+    assert body["prediction"]["format"] == "fp32"
     assert body["confidence"] is not None
     assert body["prediction_id"]
     assert body["latency_ms"] >= 0
@@ -172,13 +117,9 @@ def test_classify_returns_prediction_and_logs_row(
 
 def test_classify_by_model_id_override(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    serving_bundles: dict,
 ) -> None:
-    model_id = _register_classifier(
-        tmp_path, monkeypatch, name="override_cls", alias=None
-    )
+    model_id = serving_bundles["classifier_id"]
     response = api_client.post(
         "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
@@ -190,9 +131,8 @@ def test_classify_by_model_id_override(
 
 def test_classify_unknown_model_returns_404(
     api_client: TestClient,
-    catalog_db: Path,
 ) -> None:
-    missing = str(uuid4())
+    missing = str(uuid.uuid4())
     response = api_client.post(
         "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
@@ -203,20 +143,18 @@ def test_classify_unknown_model_returns_404(
 
 def test_classify_rejects_bad_upload(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _register_classifier(tmp_path, monkeypatch)
     bad_type = api_client.post(
         "/api/v1/classify",
         files={"file": ("notes.txt", b"not-an-image", "text/plain")},
+        data={"name": "tiny_classifier"},
     )
     assert bad_type.status_code == 415
 
     invalid = api_client.post(
         "/api/v1/classify",
         files={"file": ("fake.jpg", b"not-really-jpeg", "image/jpeg")},
+        data={"name": "tiny_classifier"},
     )
     assert invalid.status_code == 400
 
@@ -229,126 +167,33 @@ def test_classify_rejects_bad_upload(
                 "image/jpeg",
             )
         },
+        data={"name": "tiny_classifier"},
     )
     assert huge.status_code == 413
 
 
-def test_classify_requires_unique_production_ready(
-    api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _register_classifier(tmp_path, monkeypatch, name="cls_a")
-    _register_classifier(tmp_path, monkeypatch, name="cls_b")
-    ambiguous = api_client.post(
-        "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-    )
-    assert ambiguous.status_code == 422
-
-    named = api_client.post(
-        "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-        data={"name": "cls_a"},
-    )
-    assert named.status_code == 200, named.text
-    assert named.json()["model_name"] == "cls_a"
-
-
 def test_detect_returns_prediction_and_logs_row(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    serving_bundles: dict,
 ) -> None:
-    weights = tmp_path / "det.pt"
-    weights.write_bytes(b"fake-yolo-weights")
-    row = register_trained_model(
-        name="infer_yolo",
-        model_type="object_detection",
-        artifact_uri=weights,
-        architecture="yolo",
-        variant="yolov8n",
-        stage="train",
-    )
-    assert row is not None
-    model_id = str(row.id)
-    config_path = tmp_path / "det.yml"
-    config_path.write_text("experiment:\n  name: infer_yolo\n")
-    resolved = {
-        "experiment": {"name": "infer_yolo", "device": "cpu"},
-        "model": {"architecture": "yolo", "variant": "yolov8n"},
-        "data": {},
-        "train": {"epochs": 1},
-    }
-    with get_session() as session:
-        config_file = store_file(session, config_path, "training_config")
-        run = create_training_run(
-            session,
-            config_file_id=config_file.id,
-            config_hash=config_file.sha256,
-            resolved_config=resolved,
-            git_sha="deadbeef",
-            git_dirty=False,
-            reproducible=True,
-        )
-        weights_file = store_file(session, weights, "weights")
-        mark_training_run_succeeded(
-            session,
-            run.id,
-            metrics={"map50": 0.5},
-            model_id=model_id,
-            artifact_file_id=weights_file.id,
-        )
-        set_alias(session, row.id, "production_ready")
-
-    fake_module = SimpleNamespace(
-        predict=lambda *_args, **_kwargs: [
-            SimpleNamespace(
-                names={0: "person"},
-                boxes=SimpleNamespace(
-                    xyxy=torch.tensor([[1.0, 2.0, 3.0, 4.0]]),
-                    conf=torch.tensor([0.9]),
-                    cls=torch.tensor([0.0]),
-                ),
-            )
-        ]
-    )
-    fake_loaded = LoadedModel(
-        model_id=model_id,
-        name="infer_yolo",
-        alias="production_ready",
-        architecture="yolo",
-        variant="yolov8n",
-        num_classes=None,
-        weights_path=weights,
-        artifact_file_id=str(uuid4()),
-        training_run_id=str(uuid4()),
-        resolved_config=resolved,
-        module=fake_module,
-        transforms=None,
-        recipe_name=None,
-        recipe_version=None,
-        image_size=None,
-    )
-    monkeypatch.setattr(
-        "api.services.inference_service.load_model",
-        lambda *args, **kwargs: fake_loaded,
-    )
-
+    model_id = serving_bundles["detector_id"]
     response = api_client.post(
         "/api/v1/detect",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-        data={"idempotency_key": "detect-1"},
+        data={
+            "name": "tiny_yolo",
+            "conf": "0.01",
+            "iou": "0.5",
+            "idempotency_key": "detect-1",
+        },
     )
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["model_id"] == model_id
     assert body["prediction"]["task"] == "detect"
-    assert body["prediction"]["count"] == 1
-    assert body["prediction"]["detections"][0]["label_name"] == "person"
-    assert body["confidence"] == pytest.approx(0.9)
+    assert "detections" in body["prediction"]
+    assert body["prediction"]["format"] == "fp32"
+    assert body["prediction_id"]
 
     with get_session() as session:
         rows = list_predictions(session, model_id=model_id)
@@ -358,103 +203,38 @@ def test_detect_returns_prediction_and_logs_row(
 
 def test_detect_rejects_classifier(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    serving_bundles: dict,
 ) -> None:
-    model_id = _register_classifier(tmp_path, monkeypatch)
     response = api_client.post(
         "/api/v1/detect",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-        data={"model_id": model_id},
+        data={"model_id": serving_bundles["classifier_id"]},
     )
-    assert response.status_code == 422
+    assert response.status_code == 404
 
 
 def test_classify_rejects_detector(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    serving_bundles: dict,
 ) -> None:
-    weights = tmp_path / "det_for_classify.pt"
-    weights.write_bytes(b"fake-yolo-weights")
-    row = register_trained_model(
-        name="infer_yolo_misuse",
-        model_type="object_detection",
-        artifact_uri=weights,
-        architecture="yolo",
-        variant="yolov8n",
-        stage="train",
-    )
-    assert row is not None
-    model_id = str(row.id)
-    config_path = tmp_path / "det_misuse.yml"
-    config_path.write_text("experiment:\n  name: infer_yolo_misuse\n")
-    resolved = {
-        "experiment": {"name": "infer_yolo_misuse", "device": "cpu"},
-        "model": {"architecture": "yolo", "variant": "yolov8n"},
-        "data": {},
-        "train": {"epochs": 1},
-    }
-    with get_session() as session:
-        config_file = store_file(session, config_path, "training_config")
-        run = create_training_run(
-            session,
-            config_file_id=config_file.id,
-            config_hash=config_file.sha256,
-            resolved_config=resolved,
-            git_sha="deadbeef",
-            git_dirty=False,
-            reproducible=True,
-        )
-        weights_file = store_file(session, weights, "weights")
-        mark_training_run_succeeded(
-            session,
-            run.id,
-            metrics={"map50": 0.5},
-            model_id=model_id,
-            artifact_file_id=weights_file.id,
-        )
-
-    fake_loaded = LoadedModel(
-        model_id=model_id,
-        name="infer_yolo_misuse",
-        alias=None,
-        architecture="yolo",
-        variant="yolov8n",
-        num_classes=None,
-        weights_path=weights,
-        artifact_file_id=str(uuid4()),
-        training_run_id=str(uuid4()),
-        resolved_config=resolved,
-        module=SimpleNamespace(predict=lambda *_a, **_k: []),
-        transforms=None,
-        recipe_name=None,
-        recipe_version=None,
-        image_size=None,
-    )
-    monkeypatch.setattr(
-        "api.services.inference_service.load_model",
-        lambda *args, **kwargs: fake_loaded,
-    )
-
     response = api_client.post(
         "/api/v1/classify",
         files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
-        data={"model_id": model_id},
+        data={"model_id": serving_bundles["detector_id"]},
     )
-    assert response.status_code == 422
+    assert response.status_code == 404
 
 
 def test_classify_idempotency_replay_returns_stored_row(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
+    serving_bundles: dict,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    model_id = _register_classifier(tmp_path, monkeypatch)
+    import api.services.inference_service as inference_service
+
+    model_id = serving_bundles["classifier_id"]
     payload = {
+        "name": "tiny_classifier",
         "idempotency_key": "classify-replay-1",
         "request_id": "req-replay-1",
     }
@@ -498,20 +278,18 @@ def test_classify_idempotency_replay_returns_stored_row(
 
 def test_classify_requires_api_key(
     catalog_db: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    serving_bundles: dict,
 ) -> None:
     from api.main import app
-    from models.db.session import init_db, reset_engine
-    from models.db.settings import load_database_settings
 
-    _register_classifier(tmp_path, monkeypatch)
+    assert serving_bundles
     reset_engine()
     init_db(load_database_settings())
     with TestClient(app) as client:
         response = client.post(
             "/api/v1/classify",
             files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            data={"name": "tiny_classifier"},
         )
     reset_engine()
     assert response.status_code == 401
@@ -519,13 +297,10 @@ def test_classify_requires_api_key(
 
 def test_classify_rejects_decompression_bomb(
     api_client: TestClient,
-    tmp_path: Path,
-    catalog_db: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from api.utils import validators
 
-    _register_classifier(tmp_path, monkeypatch)
     monkeypatch.setenv(validators.ENV_MAX_IMAGE_PIXELS, "64")
     monkeypatch.setenv(validators.ENV_MAX_IMAGE_SIDE, "256")
 
@@ -539,9 +314,97 @@ def test_classify_rejects_decompression_bomb(
     response = api_client.post(
         "/api/v1/classify",
         files={"file": ("bomb.png", buf.getvalue(), "image/png")},
+        data={"name": "tiny_classifier"},
     )
     assert response.status_code == 400
     error = response.json()["error"]
     assert error["code"] == "bad_request"
     assert "dimensions" in error["message"].lower()
     assert "request_id" in error
+
+
+def test_format_override_via_env_on_detect(
+    tmp_path: Path,
+    catalog_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    models_dir = tmp_path / "serving" / "models"
+    det_id = register_catalog_for_bundle(
+        name="tiny_yolo",
+        model_type="object_detection",
+        weights=tmp_path / "det.pt",
+    )
+    write_bundle(
+        models_dir,
+        name="tiny_yolo",
+        version="1",
+        task="object_detection",
+        class_labels=["cone", "sign"],
+        image_size=32,
+        model_id=det_id,
+    )
+    monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("SERVING_FORMAT_OVERRIDES", "tiny_yolo=int8")
+    monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
+
+    from api.main import app
+
+    reset_engine()
+    init_db(load_database_settings())
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
+        response = client.post(
+            "/api/v1/detect",
+            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            data={"name": "tiny_yolo", "conf": "0.01"},
+        )
+    reset_engine()
+    assert response.status_code == 200, response.text
+    assert response.json()["prediction"]["format"] == "int8"
+    assert response.json()["variant"] == "int8"
+
+
+def test_classify_rejects_bundle_missing_catalog_row(
+    tmp_path: Path,
+    catalog_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    models_dir = tmp_path / "serving" / "models"
+    write_bundle(
+        models_dir,
+        name="orphan_classifier",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=str(uuid.uuid4()),
+    )
+    monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
+
+    from api.main import app
+
+    reset_engine()
+    init_db(load_database_settings())
+    with TestClient(
+        app,
+        headers={"X-API-Key": "test-api-key", "X-Request-ID": "req-orphan-1"},
+    ) as client:
+        response = client.post(
+            "/api/v1/classify",
+            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            data={
+                "name": "orphan_classifier",
+                "request_id": "req-orphan-1",
+            },
+        )
+    reset_engine()
+    assert response.status_code == 404
+    error = response.json()["error"]
+    assert error["code"] == "not_found"
+    assert "catalog model" in error["message"].lower()
+    assert error["request_id"] == "req-orphan-1"
+
+    with get_session() as session:
+        rows = list_predictions(session, limit=100)
+    assert rows == []
+
