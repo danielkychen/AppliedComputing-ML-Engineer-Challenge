@@ -253,8 +253,5 @@ def test_tiny_model_p50_latency_under_one_second(tmp_path: Path) -> None:
         p50 = ordered[len(ordered) // 2]
         report_lines.append(f"  {name}: p50={p50:.3f} values={values}")
         assert p50 < 1000.0, f"{name} p50 {p50}ms exceeds 1s"
-    report_path = Path("/opt/cursor/artifacts/g3_tiny_model_p50.txt")
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text("\n".join(report_lines) + "\n")
-    # Also keep a copy under tmp for local runs without /opt.
-    (tmp_path / "g3_tiny_model_p50.txt").write_text(report_path.read_text())
+    (tmp_path / "g3_tiny_model_p50.txt").write_text("\n".join(report_lines) + "\n")
+    print("\n".join(report_lines))

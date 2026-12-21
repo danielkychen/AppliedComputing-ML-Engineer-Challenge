@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -293,6 +292,35 @@ def decode_yolo_nms(
     return detections
 
 
+def require_catalog_for_bundle(session: Session, bundle: LoadedBundle) -> ModelRecord:
+    """Return the catalog row that matches ``bundle.model_id``.
+
+    Prediction unique indexes and idempotent replay are keyed on a catalog
+    ``model_id``. Serving a bundle whose id is missing from the catalog would
+    store a null ``model_id`` and miss later retries.
+
+    Args:
+        session: Open catalog session.
+        bundle: Loaded serving bundle.
+
+    Returns:
+        Matching catalog model row.
+
+    Raises:
+        HTTPException: 404 when the bundle id is not a catalog model.
+    """
+    try:
+        return get_model_by_id(session, bundle.model_id)
+    except (ModelNotFoundError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                f"Catalog model {bundle.model_id!r} for bundle "
+                f"{bundle.name}/{bundle.version} was not found"
+            ),
+        ) from exc
+
+
 def lookup_idempotent_inference(
     session: Session,
     *,
@@ -330,22 +358,14 @@ def log_inference_prediction(
     idempotency_key: str | None,
 ) -> tuple[Prediction, bool]:
     """Persist an inference result; ``created`` is False on idempotent replay."""
-    model_uuid = _catalog_model_uuid(session, bundle.model_id)
-    key = (idempotency_key or "").strip() or None
-    if key and model_uuid is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                "idempotency_key requires the bundle model_id to exist in the catalog"
-            ),
-        )
+    catalog = require_catalog_for_bundle(session, bundle)
     session_wrap = bundle.session_for()
     payload = PredictionCreate(
-        model_id=model_uuid,
+        model_id=catalog.id,
         model_name=bundle.name,
         artifact_uri=str(session_wrap.path),
         request_id=(request_id or "").strip() or None,
-        idempotency_key=key,
+        idempotency_key=(idempotency_key or "").strip() or None,
         prediction=prediction,
         confidence=confidence,
         latency_ms=float(latency_ms),
@@ -363,15 +383,6 @@ def log_inference_prediction(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
-
-
-def _catalog_model_uuid(session: Session, model_id: str) -> uuid.UUID | None:
-    """Return ``model_id`` as a UUID when the catalog row exists."""
-    try:
-        row = get_model_by_id(session, model_id)
-    except (ModelNotFoundError, ValueError):
-        return None
-    return row.id
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:

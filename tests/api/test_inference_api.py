@@ -357,3 +357,43 @@ def test_format_override_via_env_on_detect(
     assert response.status_code == 200, response.text
     assert response.json()["prediction"]["format"] == "int8"
     assert response.json()["variant"] == "int8"
+
+
+def test_classify_rejects_bundle_missing_catalog_row(
+    tmp_path: Path,
+    catalog_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    models_dir = tmp_path / "serving" / "models"
+    write_bundle(
+        models_dir,
+        name="orphan_classifier",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=str(uuid.uuid4()),
+    )
+    monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
+
+    from api.main import app
+
+    reset_engine()
+    init_db(load_database_settings())
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
+        response = client.post(
+            "/api/v1/classify",
+            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            data={
+                "name": "orphan_classifier",
+                "request_id": "req-orphan-1",
+            },
+        )
+    reset_engine()
+    assert response.status_code == 404
+    assert "catalog model" in response.json()["detail"].lower()
+
+    with get_session() as session:
+        rows = list_predictions(session, limit=100)
+    assert rows == []

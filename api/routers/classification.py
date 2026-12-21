@@ -17,12 +17,12 @@ from api.models.responses import (
 from api.services.inference_service import (
     log_inference_prediction,
     lookup_idempotent_inference,
+    require_catalog_for_bundle,
     resolve_serving_bundle,
     run_classify,
 )
 from api.services.model_service import ModelService
 from api.utils.image_processing import read_image_upload
-from models.db.repositories.models import ModelNotFoundError, get_model_by_id
 
 router = APIRouter(tags=["inference"])
 DbSession = Annotated[Session, Depends(get_db_session)]
@@ -72,11 +72,12 @@ def classify_image(
         name=name,
         version=version,
     )
+    catalog = require_catalog_for_bundle(session, bundle)
     replay = None
     if (request_id or "").strip() or (idempotency_key or "").strip():
         replay = lookup_idempotent_inference(
             session,
-            model_id=bundle.model_id,
+            model_id=str(catalog.id),
             request_id=request_id,
             idempotency_key=idempotency_key,
         )
@@ -94,13 +95,7 @@ def classify_image(
         request_id=request_id,
         idempotency_key=idempotency_key,
     )
-    alias = _alias_for_bundle(session, bundle.model_id)
     if not created:
-        catalog = None
-        try:
-            catalog = get_model_by_id(session, bundle.model_id)
-        except (ModelNotFoundError, ValueError):
-            catalog = None
         return response_from_replay(row=row, catalog=catalog)
     return response_from_bundle(
         bundle=bundle,
@@ -109,13 +104,5 @@ def classify_image(
         latency_ms=latency_ms,
         prediction_id=row.id,
         request_id=row.request_id,
-        alias=alias,
+        alias=catalog.alias,
     )
-
-
-def _alias_for_bundle(session: Session, model_id: str) -> str | None:
-    """Return the catalog alias for ``model_id`` when the row exists."""
-    try:
-        return get_model_by_id(session, model_id).alias
-    except (ModelNotFoundError, ValueError):
-        return None
