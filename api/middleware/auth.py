@@ -237,7 +237,10 @@ def require_api_key(
     if not store:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="API_KEY is not configured; mutating catalog routes are disabled",
+            detail=(
+                "API_KEY is not configured; authenticated routes "
+                "(catalog writes, classify, detect) are disabled"
+            ),
         )
     identity = resolve_api_key(x_api_key)
     if identity is None:

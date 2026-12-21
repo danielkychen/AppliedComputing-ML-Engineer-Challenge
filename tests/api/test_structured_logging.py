@@ -276,7 +276,7 @@ def test_normalize_incoming_request_id_rejects_blank_and_overlong() -> None:
 def test_unhandled_error_response_includes_request_id(
     access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
 ) -> None:
-    """Unhandled exceptions still return ``X-Request-ID`` on the 500."""
+    """Unhandled exceptions return the canonical JSON 500 with request id."""
     _, records, _ = access_log_capture
     app = FastAPI()
     app.add_middleware(RequestLoggingMiddleware)
@@ -290,6 +290,14 @@ def test_unhandled_error_response_includes_request_id(
 
     assert response.status_code == 500
     assert response.headers[REQUEST_ID_HEADER] == "err-corr-1"
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == {
+        "error": {
+            "code": "internal_error",
+            "message": "An unexpected error occurred",
+            "request_id": "err-corr-1",
+        }
+    }
     assert records[-1].request_id == "err-corr-1"
     assert records[-1].status == 500
 

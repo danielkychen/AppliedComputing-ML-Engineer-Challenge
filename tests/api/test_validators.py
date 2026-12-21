@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any
 
@@ -15,6 +16,7 @@ from api.utils import validators
 from api.utils.image_processing import read_image_upload
 from api.utils.validators import (
     UploadLimits,
+    configure_pillow_limits,
     decode_and_validate_image,
     load_upload_limits,
     validate_batch_limits,
@@ -239,3 +241,29 @@ def test_validate_batch_limits() -> None:
     with pytest.raises(HTTPException) as empty_exc:
         validate_batch_limits(image_count=0, total_bytes=0, limits=limits)
     assert empty_exc.value.status_code == 400
+
+
+def test_concurrent_uploads_leave_max_image_pixels_unchanged() -> None:
+    """Decode must not toggle Pillow's process-wide ``MAX_IMAGE_PIXELS``."""
+    limits = _tight_limits(max_image_pixels=89_478_485)
+    previous = Image.MAX_IMAGE_PIXELS
+    try:
+        configure_pillow_limits(limits)
+        assert Image.MAX_IMAGE_PIXELS == limits.max_image_pixels
+        raw = _png_bytes((32, 32))
+
+        def _decode(_: int) -> tuple[int, int]:
+            image = decode_and_validate_image(
+                raw,
+                content_type="image/png",
+                limits=limits,
+            )
+            return image.size
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            sizes = list(pool.map(_decode, range(32)))
+
+        assert all(size == (32, 32) for size in sizes)
+        assert Image.MAX_IMAGE_PIXELS == limits.max_image_pixels
+    finally:
+        Image.MAX_IMAGE_PIXELS = previous

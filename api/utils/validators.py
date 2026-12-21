@@ -139,6 +139,19 @@ def load_upload_limits() -> UploadLimits:
     )
 
 
+def configure_pillow_limits(limits: UploadLimits | None = None) -> None:
+    """Apply the upload pixel ceiling to Pillow's process-wide bomb limit.
+
+    Call once at process startup (see ``api.main`` lifespan). Per-request
+    set/restore races under concurrent uploads on thread workers.
+
+    Args:
+        limits: Optional pre-loaded limits; defaults to :func:`load_upload_limits`.
+    """
+    resolved = limits if limits is not None else load_upload_limits()
+    Image.MAX_IMAGE_PIXELS = resolved.max_image_pixels
+
+
 def normalize_content_type(content_type: str | None) -> str:
     """Return the lower-cased media type without parameters."""
     return (content_type or "").split(";")[0].strip().lower()
@@ -250,71 +263,67 @@ def decode_and_validate_image(
     validate_image_byte_size(len(raw), limits=resolved)
 
     expected_format = _CONTENT_TYPE_TO_FORMAT[content_type]
-    previous_max_pixels = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = resolved.max_image_pixels
+    # Image.MAX_IMAGE_PIXELS is set once at startup via configure_pillow_limits.
     try:
-        try:
-            image = Image.open(io.BytesIO(raw))
-            actual_format = canonical_image_format(image.format)
-            if actual_format not in ALLOWED_IMAGE_FORMATS:
-                raise HTTPException(
-                    status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                    detail=(
-                        f"Unsupported image format {actual_format or 'unknown'!r}. "
-                        f"Expected one of: {sorted(ALLOWED_IMAGE_FORMATS)}"
-                    ),
-                )
-            if actual_format != expected_format:
-                raise HTTPException(
-                    status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                    detail=(
-                        f"Content type {content_type!r} does not match "
-                        f"image format {actual_format!r}"
-                    ),
-                )
+        image = Image.open(io.BytesIO(raw))
+        actual_format = canonical_image_format(image.format)
+        if actual_format not in ALLOWED_IMAGE_FORMATS:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail=(
+                    f"Unsupported image format {actual_format or 'unknown'!r}. "
+                    f"Expected one of: {sorted(ALLOWED_IMAGE_FORMATS)}"
+                ),
+            )
+        if actual_format != expected_format:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail=(
+                    f"Content type {content_type!r} does not match "
+                    f"image format {actual_format!r}"
+                ),
+            )
 
-            width, height = image.size
-            if width < resolved.min_image_side or height < resolved.min_image_side:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Image too small ({width}x{height}); "
-                        f"minimum side is {resolved.min_image_side}px"
-                    ),
-                )
-            if width > resolved.max_image_side or height > resolved.max_image_side:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Image too large ({width}x{height}); "
-                        f"maximum side is {resolved.max_image_side}px"
-                    ),
-                )
-            if width * height > resolved.max_image_pixels:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Image dimensions exceed safe decode limits",
-                )
-
-            image.load()
-        except HTTPException:
-            raise
-        except UnidentifiedImageError as exc:
+        width, height = image.size
+        if width < resolved.min_image_side or height < resolved.min_image_side:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Upload is not a valid image",
-            ) from exc
-        except Image.DecompressionBombError as exc:
+                detail=(
+                    f"Image too small ({width}x{height}); "
+                    f"minimum side is {resolved.min_image_side}px"
+                ),
+            )
+        if width > resolved.max_image_side or height > resolved.max_image_side:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Image too large ({width}x{height}); "
+                    f"maximum side is {resolved.max_image_side}px"
+                ),
+            )
+        if width * height > resolved.max_image_pixels:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Image dimensions exceed safe decode limits",
-            ) from exc
-        except OSError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Failed to decode image: {exc}",
-            ) from exc
+            )
 
-        return image
-    finally:
-        Image.MAX_IMAGE_PIXELS = previous_max_pixels
+        image.load()
+    except HTTPException:
+        raise
+    except UnidentifiedImageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Upload is not a valid image",
+        ) from exc
+    except Image.DecompressionBombError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image dimensions exceed safe decode limits",
+        ) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to decode image: {exc}",
+        ) from exc
+
+    return image

@@ -129,8 +129,8 @@ def error_body(
 def resolve_request_id(request: Request) -> str | None:
     """Return the correlation id from G6 context, else the request header.
 
-    Prefers G6's context variable / helper when ``api.utils.logging`` exists.
-    Until G6 merges, falls back to the ``X-Request-ID`` header.
+    Prefers :func:`api.utils.logging.get_request_id` when a request is in
+    flight; otherwise falls back to the ``X-Request-ID`` header.
 
     Args:
         request: Current ASGI request.
@@ -138,27 +138,11 @@ def resolve_request_id(request: Request) -> str | None:
     Returns:
         Correlation id string, or ``None`` when neither source has one.
     """
-    try:
-        from api.utils import logging as api_logging
-    except ImportError:
-        api_logging = None
+    from api.utils.logging import get_request_id
 
-    if api_logging is not None:
-        getter = getattr(api_logging, "get_request_id", None)
-        if callable(getter):
-            value = getter()
-            if value:
-                return str(value)
-        for attr in ("request_id_ctx", "request_id_var"):
-            ctx = getattr(api_logging, attr, None)
-            if ctx is None:
-                continue
-            get = getattr(ctx, "get", None)
-            if not callable(get):
-                continue
-            value = get()
-            if value:
-                return str(value)
+    value = get_request_id()
+    if value:
+        return str(value)
 
     header = request.headers.get(REQUEST_ID_HEADER)
     if header is None:
@@ -248,6 +232,9 @@ def register_exception_handlers(app: FastAPI) -> None:
             ),
         )
 
+    # Kept for apps that register these handlers without
+    # RequestLoggingMiddleware (unit tests). On the production app the
+    # middleware catches unhandled errors first and emits this same body.
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(
         request: Request,
