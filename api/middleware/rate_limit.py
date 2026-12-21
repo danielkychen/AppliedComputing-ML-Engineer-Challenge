@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
@@ -55,9 +56,10 @@ _HEADER_LIMIT = "X-RateLimit-Limit"
 _HEADER_REMAINING = "X-RateLimit-Remaining"
 _HEADER_RESET = "X-RateLimit-Reset"
 
-_REDIS_UNAVAILABLE = object()
+_REDIS_RETRY_SECONDS = 5.0
 _redis_override: Any | None = None
 _redis_client_cache: Any | None = None
+_redis_retry_at: float | None = None
 _memory_buckets: dict[str, deque[float]] = defaultdict(deque)
 _memory_lock = threading.Lock()
 _settings_cache: RateLimitSettings | None = None
@@ -103,9 +105,11 @@ class RateLimitDecision:
 
 def clear_rate_limit_state() -> None:
     """Reset cached settings, Redis override, and in-memory buckets."""
-    global _redis_override, _redis_client_cache, _settings_cache, _settings_fingerprint
+    global _redis_override, _redis_client_cache, _redis_retry_at
+    global _settings_cache, _settings_fingerprint
     _redis_override = None
     _redis_client_cache = None
+    _redis_retry_at = None
     _settings_cache = None
     _settings_fingerprint = None
     with _memory_lock:
@@ -119,28 +123,39 @@ def set_redis_client(client: Any | None) -> None:
     Args:
         client: Redis-like client with sorted-set helpers, or ``None``.
     """
-    global _redis_override, _redis_client_cache
+    global _redis_override, _redis_client_cache, _redis_retry_at
     _redis_override = client
     _redis_client_cache = None
+    _redis_retry_at = None
+
+
+def mark_redis_unavailable() -> None:
+    """Drop a cached Redis client and retry the connection after a short delay."""
+    global _redis_client_cache, _redis_retry_at
+    _redis_client_cache = None
+    _redis_retry_at = time.monotonic() + _REDIS_RETRY_SECONDS
 
 
 def get_redis_client() -> Any | None:
     """Return the overridden Redis client, or one built from ``REDIS_URL``.
 
+    A failed connect is remembered only for ``_REDIS_RETRY_SECONDS`` so a Redis
+    restart or a slow first ping does not pin the process to the memory window.
+
     Returns:
         Connected client, or ``None`` when Redis cannot be reached.
     """
-    global _redis_client_cache
+    global _redis_client_cache, _redis_retry_at
     if _redis_override is not None:
         return _redis_override
-    if _redis_client_cache is _REDIS_UNAVAILABLE:
-        return None
     if _redis_client_cache is not None:
         return _redis_client_cache
+    if _redis_retry_at is not None and time.monotonic() < _redis_retry_at:
+        return None
     try:
         import redis
     except ImportError:
-        _redis_client_cache = _REDIS_UNAVAILABLE
+        mark_redis_unavailable()
         return None
     settings = load_rate_limit_settings()
     try:
@@ -152,9 +167,10 @@ def get_redis_client() -> Any | None:
         )
         client.ping()
     except Exception:  # noqa: BLE001 — any Redis failure falls back to memory
-        _redis_client_cache = _REDIS_UNAVAILABLE
+        mark_redis_unavailable()
         return None
     _redis_client_cache = client
+    _redis_retry_at = None
     return client
 
 
@@ -299,17 +315,24 @@ def _redis_check(
     """
     redis_key = f"{_REDIS_KEY_PREFIX}{bucket_key}"
     window_start = now - window_seconds
-    pipe = client.pipeline()
+    # Unique members keep two requests in the same microsecond from collapsing
+    # into one sorted-set entry. MULTI/EXEC makes the add-and-count atomic;
+    # fakeredis supports this without a Lua engine.
+    member = uuid.uuid4().hex
+    pipe = client.pipeline(transaction=True)
     pipe.zremrangebyscore(redis_key, 0, window_start)
+    pipe.zadd(redis_key, {member: now})
+    pipe.expire(redis_key, window_seconds + 1)
     pipe.zcard(redis_key)
-    _, count = pipe.execute()
+    pipe.zrange(redis_key, 0, 0, withscores=True)
+    _, _, _, count, oldest_members = pipe.execute()
     count = int(count)
-    if count >= limit:
-        oldest_members = client.zrange(redis_key, 0, 0, withscores=True)
-        if oldest_members:
-            reset_at = int(float(oldest_members[0][1]) + window_seconds)
-        else:
-            reset_at = int(now + window_seconds)
+    if oldest_members:
+        reset_at = int(float(oldest_members[0][1]) + window_seconds)
+    else:
+        reset_at = int(now + window_seconds)
+    if count > limit:
+        client.zrem(redis_key, member)
         retry_after = max(1, reset_at - int(now))
         return RateLimitDecision(
             allowed=False,
@@ -319,18 +342,7 @@ def _redis_check(
             retry_after=retry_after,
             backend="redis",
         )
-    member = f"{now:.6f}:{count}"
-    pipe = client.pipeline()
-    pipe.zadd(redis_key, {member: now})
-    pipe.expire(redis_key, window_seconds + 1)
-    pipe.zcard(redis_key)
-    pipe.zrange(redis_key, 0, 0, withscores=True)
-    _, _, new_count, oldest_members = pipe.execute()
-    remaining = max(0, limit - int(new_count))
-    if oldest_members:
-        reset_at = int(float(oldest_members[0][1]) + window_seconds)
-    else:
-        reset_at = int(now + window_seconds)
+    remaining = max(0, limit - count)
     return RateLimitDecision(
         allowed=True,
         limit=limit,
@@ -376,7 +388,8 @@ def check_rate_limit(
                 now=current,
             )
         except Exception:  # noqa: BLE001 — fall back when Redis errors mid-check
-            pass
+            if redis_client is None:
+                mark_redis_unavailable()
     return _memory_check(
         key_hash,
         limit=limit,

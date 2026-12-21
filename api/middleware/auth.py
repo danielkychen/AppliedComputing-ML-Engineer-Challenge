@@ -8,7 +8,7 @@ or ``internal``). Sources, highest priority first when merging:
 2. ``API_KEYS`` — the same entries, comma- or newline-separated.
 3. ``API_KEY`` — a single plaintext key kept for backwards compatibility; it
    is hashed at lookup time and assigned ``API_KEY_DEFAULT_TIER`` (default
-   ``free``).
+   ``free``) only when that hash is not already listed in 1 or 2.
 
 Clients still send the plaintext key in the ``X-API-Key`` header. Mutating
 routes return 503 when no key source is configured, and 401 when the header
@@ -184,7 +184,9 @@ def load_api_key_store() -> dict[str, str]:
 
     legacy = configured_api_key()
     if legacy is not None:
-        mapping[hash_api_key(legacy)] = _default_tier()
+        # Keep an explicit hashed tier when the same key is also in API_KEYS /
+        # API_KEYS_FILE; legacy only fills a missing entry.
+        mapping.setdefault(hash_api_key(legacy), _default_tier())
 
     _key_store_cache = mapping
     _key_store_fingerprint = fingerprint

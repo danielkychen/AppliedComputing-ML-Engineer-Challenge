@@ -12,10 +12,11 @@ from fastapi.testclient import TestClient
 
 from api.middleware.auth import (
     ENV_API_KEY,
+    ENV_API_KEY_DEFAULT_TIER,
     ENV_API_KEYS,
     ENV_API_KEYS_FILE,
-    ENV_API_KEY_DEFAULT_TIER,
     hash_api_key,
+    load_api_key_store,
     require_api_key,
 )
 from api.middleware.rate_limit import (
@@ -24,6 +25,7 @@ from api.middleware.rate_limit import (
     RateLimitMiddleware,
     check_rate_limit,
     clear_rate_limit_state,
+    get_redis_client,
     set_redis_client,
 )
 
@@ -195,7 +197,7 @@ def test_limits_shared_across_two_apps_on_one_fakeredis(
 class _BrokenRedis:
     """Redis stand-in that always fails, forcing the memory fallback."""
 
-    def pipeline(self) -> "_BrokenRedis":
+    def pipeline(self, *args, **kwargs) -> _BrokenRedis:
         return self
 
     def zremrangebyscore(self, *args, **kwargs):
@@ -214,6 +216,9 @@ class _BrokenRedis:
         raise ConnectionError("redis down")
 
     def execute(self):
+        raise ConnectionError("redis down")
+
+    def zrem(self, *args, **kwargs):
         raise ConnectionError("redis down")
 
     def ping(self):
@@ -273,3 +278,66 @@ def test_main_app_keeps_legacy_api_key(
         response = client.get("/api/v1/catalog/datasets")
     assert response.status_code == 200
     assert "X-RateLimit-Limit" in response.headers
+
+
+def test_hashed_tier_wins_over_legacy_api_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    plaintext = "shared-secret"
+    digest = hash_api_key(plaintext)
+    keys_file = tmp_path / "api_keys.txt"
+    keys_file.write_text(f"{digest}:pro\n")
+    monkeypatch.setenv(ENV_API_KEY, plaintext)
+    monkeypatch.setenv(ENV_API_KEYS_FILE, str(keys_file))
+    monkeypatch.setenv(ENV_API_KEY_DEFAULT_TIER, "free")
+    clear_rate_limit_state()
+    assert load_api_key_store()[digest] == "pro"
+
+
+def test_same_timestamp_requests_count_separately(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_redis: fakeredis.FakeRedis,
+) -> None:
+    plaintext = "same-tick-key"
+    digest = hash_api_key(plaintext)
+    monkeypatch.delenv(ENV_API_KEY, raising=False)
+    monkeypatch.setenv(ENV_API_KEYS, f"{digest}:free")
+    _configure_tier_limits(monkeypatch, free=2)
+    now = 1_700_000_000.123456
+    first = check_rate_limit(digest, "free", now=now, redis_client=fake_redis)
+    second = check_rate_limit(digest, "free", now=now, redis_client=fake_redis)
+    third = check_rate_limit(digest, "free", now=now, redis_client=fake_redis)
+    assert first.allowed and first.backend == "redis"
+    assert second.allowed and second.remaining == 0
+    assert not third.allowed
+    assert third.backend == "redis"
+
+
+def test_redis_reconnects_after_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_redis: fakeredis.FakeRedis,
+) -> None:
+    import api.middleware.rate_limit as rate_limit
+
+    attempts = {"n": 0}
+
+    class _FlakyRedis:
+        @staticmethod
+        def from_url(*args, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise ConnectionError("redis starting")
+            return fake_redis
+
+    monkeypatch.setattr("redis.Redis", _FlakyRedis)
+    clock = {"now": 100.0}
+    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: clock["now"])
+    clear_rate_limit_state()
+
+    assert get_redis_client() is None
+    assert get_redis_client() is None
+    assert attempts["n"] == 1
+
+    clock["now"] = 100.0 + rate_limit._REDIS_RETRY_SECONDS + 0.01
+    assert get_redis_client() is fake_redis
+    assert attempts["n"] == 2
