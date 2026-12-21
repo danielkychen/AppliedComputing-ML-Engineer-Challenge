@@ -1,7 +1,8 @@
 # Nginx API gateway. Proxies public traffic to ml-api:8000.
 # TLS termination is a production step (comments in nginx.conf; docs in I8).
 
-FROM nginx:1.27-alpine
+# 1.27.3+ is required for upstream `server ... resolve` (OSS).
+FROM nginx:1.27.5-alpine
 
 # Replace the default config with the gateway config (http-level maps/logs).
 RUN rm -f /etc/nginx/conf.d/default.conf
