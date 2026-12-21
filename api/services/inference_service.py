@@ -12,6 +12,7 @@ from PIL import Image
 from sqlmodel import Session
 
 from api.services.model_service import LoadedBundle, ModelService, ModelServiceError
+from api.utils.logging import get_request_id
 from models.db.repositories.models import (
     ModelNotFoundError,
     get_model_by_id,
@@ -365,6 +366,7 @@ def log_inference_prediction(
         model_name=bundle.name,
         artifact_uri=str(session_wrap.path),
         request_id=(request_id or "").strip() or None,
+        correlation_id=get_request_id(),
         idempotency_key=(idempotency_key or "").strip() or None,
         prediction=prediction,
         confidence=confidence,

@@ -9,12 +9,14 @@ from fastapi import FastAPI, HTTPException, status
 from api.exceptions import register_exception_handlers
 from api.middleware.monitoring import attach_metrics, mark_worker_dead
 from api.middleware.rate_limit import RateLimitMiddleware
+from api.middleware.request_logging import RequestLoggingMiddleware
 from api.models.schemas import HealthResponse
 from api.routers import catalog as catalog_routes
 from api.routers import classification as classification_routes
 from api.routers import detection as detection_routes
 from api.routers import predictions as predictions_routes
 from api.services.model_service import ModelService
+from api.utils.logging import setup_logging
 from models.db.session import init_db, ping_db, reset_engine
 from models.db.settings import load_database_settings
 
@@ -23,7 +25,7 @@ API_V1_PREFIX = "/api/v1"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize the catalog schema and load ONNX serving bundles."""
+    """Initialize catalog schema, ONNX bundles, and JSON logging."""
     settings = load_database_settings()
     if settings.enabled:
         reset_engine()
@@ -31,6 +33,9 @@ async def lifespan(app: FastAPI):
     service = ModelService()
     service.load_all()
     app.state.model_service = service
+    # Configure after migrations so Alembic ``fileConfig`` cannot disable
+    # ``api.access``, and after pytest capture has replaced ``sys.stdout``.
+    setup_logging()
     yield
     mark_worker_dead()
 
@@ -41,7 +46,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 register_exception_handlers(app)
+# Last added runs outermost: request logging wraps rate limits and routes.
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(RequestLoggingMiddleware)
 app.include_router(classification_routes.router, prefix=API_V1_PREFIX)
 app.include_router(detection_routes.router, prefix=API_V1_PREFIX)
 app.include_router(catalog_routes.router, prefix=f"{API_V1_PREFIX}/catalog")

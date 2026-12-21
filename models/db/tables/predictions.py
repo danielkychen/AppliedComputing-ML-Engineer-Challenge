@@ -27,6 +27,7 @@ class PredictionBase(SQLModel):
     artifact_uri: str | None = Field(default=None, max_length=2048)
     dataset_id: uuid.UUID | None = Field(default=None, foreign_key="datasets.id")
     request_id: str | None = Field(default=None, max_length=128, index=True)
+    correlation_id: str | None = Field(default=None, max_length=128, index=True)
     job_id: str | None = Field(default=None, max_length=128)
     idempotency_key: str | None = Field(default=None, max_length=128)
     input_uri: str | None = Field(default=None, max_length=2048)
@@ -83,6 +84,7 @@ class PredictionCreate(SQLModel):
     artifact_uri: str | None = None
     dataset_id: uuid.UUID | None = None
     request_id: str | None = None
+    correlation_id: str | None = None
     job_id: str | None = None
     idempotency_key: str | None = None
     input_uri: str | None = None

@@ -150,6 +150,9 @@ def insert_prediction(
         artifact_uri=artifact_uri,
         dataset_id=payload.dataset_id,
         request_id=payload.request_id.strip() if payload.request_id else None,
+        correlation_id=(
+            payload.correlation_id.strip() if payload.correlation_id else None
+        ),
         job_id=payload.job_id.strip() if payload.job_id else None,
         idempotency_key=(
             payload.idempotency_key.strip() if payload.idempotency_key else None
@@ -232,6 +235,7 @@ def list_predictions(
     *,
     model_id: uuid.UUID | str | None = None,
     request_id: str | None = None,
+    correlation_id: str | None = None,
     source: str | None = None,
     limit: int = 100,
     offset: int = 0,
@@ -246,6 +250,8 @@ def list_predictions(
         statement = statement.where(Prediction.model_id == model_id)
     if request_id:
         statement = statement.where(Prediction.request_id == request_id.strip())
+    if correlation_id:
+        statement = statement.where(Prediction.correlation_id == correlation_id.strip())
     if source:
         statement = statement.where(Prediction.source == _validate_source(source))
     statement = (

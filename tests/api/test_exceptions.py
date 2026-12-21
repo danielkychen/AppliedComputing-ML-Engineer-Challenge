@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from contextvars import ContextVar
 from pathlib import Path
 
 import pytest
@@ -146,18 +145,9 @@ def test_request_id_falls_back_to_header_when_g6_absent(client: TestClient) -> N
     assert response.json()["error"]["request_id"] == "from-header"
 
 
-def test_request_id_prefers_g6_context_variable(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import sys
-    import types
-
-    request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
-    fake_mod = types.ModuleType("api.utils.logging")
-    fake_mod.request_id_ctx = request_id_ctx  # type: ignore[attr-defined]
-    fake_mod.get_request_id = lambda: request_id_ctx.get()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "api.utils.logging", fake_mod)
+def test_request_id_prefers_g6_context_variable(client: TestClient) -> None:
+    """Error bodies prefer G6's ``request_id_ctx`` over the raw header."""
+    from api.utils.logging import request_id_ctx
 
     token = request_id_ctx.set("from-g6-context")
     try:
