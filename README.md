@@ -129,7 +129,11 @@ make dataset-seed
 | `make api-up` | Build/start Compose `postgres` + catalog `api` (waits until healthy) |
 | `make api-down` | Stop the Compose catalog API |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
-| `make tests` | Run the pytest suite with coverage for `models` and `api` |
+| `make tests` | Run the unit pytest suite with coverage for `models` and `api` |
+| `make test-unit` | Same unit suite as `make tests` |
+| `make test-integration` | Run `tests/integration` (`-m integration`) |
+| `make test-e2e` | Run `tests/e2e` (`-m e2e`) |
+| `make test-performance` | Run `tests/performance` (`-m performance`) |
 | `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
 | `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
@@ -155,7 +159,24 @@ After `uv sync`, from the repository root:
 make tests
 ```
 
-This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models` and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup).
+This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models` and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup). `make test-unit` is the same suite.
+
+The default pytest run (and `make tests`) skips the `integration`, `e2e`, and `performance` markers. Existing tests stay in `tests/models`, `tests/api`, and `tests/scripts`. Later layers live in their own folders and run with:
+
+```bash
+make test-integration
+make test-e2e
+make test-performance
+```
+
+| Layer | Folder | Marker | Command |
+|-------|--------|--------|---------|
+| Unit | `tests/models`, `tests/api`, `tests/scripts`, and other tests outside the folders below | *(none)* | `make test-unit` / `make tests` / default `pytest` |
+| Integration | `tests/integration` | `integration` | `make test-integration` |
+| End-to-end | `tests/e2e` | `e2e` | `make test-e2e` |
+| Performance | `tests/performance` | `performance` | `make test-performance` |
+
+Shared fixtures in `tests/conftest.py` provide a SQLite catalog (`catalog_db`), a fakeredis client (`fake_redis`), and a Postgres fixture (`postgres_db`) that creates a throwaway database, runs Alembic migrations, and drops it afterwards. `postgres_db` skips when no Postgres server is configured (`DATABASE_ENABLED=false`, a non-Postgres URL, or an unreachable server), so the default CI job stays green without Postgres. If a server is reachable but rejects the session (bad credentials or a missing catalog database), the fixture fails instead of skipping.
 
 GitHub Actions runs `make tests` as its own job ("Full test suite + coverage") on every PR, with the 90% gate enforced, and uploads `coverage.xml` and `htmlcov/` as the `coverage-report` artifact. To write those files locally after `make tests`, run `make coverage-files`. CI has no `datasets/`, so tests that need downloaded data are skipped there.
 
