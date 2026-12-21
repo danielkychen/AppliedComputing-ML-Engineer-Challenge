@@ -41,7 +41,7 @@ Part 1 (models, optimisation, validation) has its own plan in `docs/plans/part1_
 
 ## PR sequence
 
-30 PRs in four phases. The critical path is G1 → G3 → I1 → I4 → H4 → I8 → J1.
+35 PRs in five phases. The critical path is G1 → G3 → R1 → R2 → R3 → I1 → I4 → H4 → I8 → J1. Phase R was added on Dec 21 after a review of waves 0 and 1.
 
 Sizes as in the Part 1 plan: **S** is fewer than ~150 changed lines in one area; **M** touches two or three modules or needs a long run.
 
@@ -61,13 +61,18 @@ Sizes as in the Part 1 plan: **S** is fewer than ~150 changed lines in one area;
 | G12 | Input validation hardening | S | G1 |
 | G13 | API documentation, OpenAPI and Postman | S | G4–G12 |
 | G14 | Similarity search endpoint | M | G3, Part 1 F5 |
+| R1 | Fix the API image, 500 responses and shared upload state | S | wave 1 |
+| R2 | Typed errors, metrics wiring and one inference flow | M | R1 |
+| R3 | One settings module for the API | M | R2 |
+| R4 | Async rate limiter on the `limits` library | S | R3 |
+| R5 | Preprocessing parity with the training pipeline | S | R2 |
 | H1 | Test layout, markers and shared fixtures | S | — |
 | H2 | Integration tests against Postgres and Redis | M | G3, G9, G10 |
 | H3 | Load tests and memory profiling with a report | M | G3 |
 | H4 | End-to-end tests through the Compose stack | M | I4 |
 | H5 | API coverage top-up | S | G3–G12 |
 | H6 | CI jobs for integration, end-to-end and images | S | H2, H4, I1–I3 |
-| I1 | Multi-stage `ml-api` image | M | G3 |
+| I1 | Multi-stage `ml-api` image | M | G3, R1, R3 |
 | I2 | Worker image | S | G11, I1 |
 | I3 | Nginx gateway image | S | G1 |
 | I4 | Full local Compose stack | M | I1–I3, I5 |
@@ -86,7 +91,8 @@ PRs in the same wave touch different files and can run at the same time. Many of
 | --- | --- | --- |
 | 0 | G1, G2, H1, I7 | G1 moves files, so merge it before wave 1 starts. G2, H1 and I7 touch other areas. |
 | 1 | G3, G6, G7, G8, G9, G12, I3 | G3 is the critical path; start it first. |
-| 2 | G4, G5, G10, G11, H3, I1, I5 | |
+| 1R | R1, then R2, then R3 and R5 together | Review fixes. They edit the files wave 2 builds on, so wave 2 starts once R3 has merged. R3 and R5 both change `uv.lock`: rebase the second one and re-run `uv lock`. |
+| 2 | G4, G5, G10, G11, H3, I1, I5, R4 | R4 rewrites only `api/middleware/rate_limit.py`, so it can run alongside the rest. |
 | 3 | I2, H2, I4, G14 | G14 starts once Part 1 F5 has merged. |
 | 4 | I6, H4, H5, G13 | |
 | 5 | H6, I8, then J1 and J2 | J1 and J2 wait for Part 1 E5 and E6. |
@@ -96,6 +102,90 @@ PRs in the same wave touch different files and can run at the same time. Many of
 - **Leave the Compose Postgres alone while `make part1` runs.** Training writes to that catalog. Keep the `postgres` service definition and its `pgdata` volume unchanged in I4, and test new stacks under another project name (`docker compose -p ml-dev …`) or between training runs.
 - **Run heavy jobs between training runs:** image builds (I1–I4), the load test (H3) and the end-to-end stack (H4). Code and unit tests are fine during training.
 - **Pull `main` into the training checkout only between models,** because each `make part1` step starts a new Python process.
+
+## Phase R — Fixes from the wave 0–1 review
+
+A review of waves 0 and 1 on `main` at `2cccfbb` (Dec 21) found that each PR is sound on its own: lint passes, docstrings are complete, 123 API tests pass and `api/` coverage is 86%. The problems sit where parallel PRs meet. Hooks built for later PRs were never called, each PR read its own settings, some code rebuilt what a library already does, and the import test passed while the image could not start. Each R PR fixes one group of findings.
+
+### R1 · Fix the API image, 500 responses and shared upload state
+
+**Why:** defects that break the image or the error contract, plus small cleanups in the same files. All small.
+
+**Change:**
+
+- **The image can't start.** `api/middleware/rate_limit.py` imports `redis` at module level, and the root `Dockerfile` does not install it. Add `redis` to the Dockerfile's install list. I1 replaces this list with the locked `serve` group.
+- **Make the import test catch this.** `test_api_main_imports_without_torch` in `tests/api/test_onnx_inference.py` blocks only torch and runs in the full venv. Make it block every top-level package that the Dockerfile does not install, so a missing runtime package fails the test.
+- **Unhandled errors return plain text.** `RequestLoggingMiddleware` (`api/middleware/request_logging.py`) catches the exception before G7's catch-all handler runs and sends `text/plain` "Internal Server Error". Send the canonical body instead, using `error_body(code="internal_error", …)` from `api/exceptions.py`, with the request id. Remove the now-unreachable `Exception` handler, or keep it with a comment that says when it runs.
+- **Per-request global state.** `decode_and_validate_image` (`api/utils/validators.py`) sets and restores Pillow's process-wide `Image.MAX_IMAGE_PIXELS` on every upload, and uploads run in parallel threads. Set it once at startup from the upload limits and remove the per-request set and restore.
+- **Remove G6 workarounds.** `resolve_request_id` in `api/exceptions.py` probes for `api.utils.logging` "until G6 merges". G6 has merged, so call `get_request_id()` and fall back to the header.
+- **Gateway duplicate header.** `docker/gateway/nginx.conf` adds `X-Request-ID` on top of the API's own. Add `proxy_hide_header X-Request-ID;` in the proxied location.
+- **Wrong auth message.** The 503 in `require_api_key` (`api/middleware/auth.py`) says "mutating catalog routes are disabled", but the same check also guards classify and detect. Reword it.
+
+**Tests:** the import test fails with `redis` removed from the allowed set; a route that raises returns the JSON error body with the `X-Request-ID` value; concurrent uploads leave `Image.MAX_IMAGE_PIXELS` unchanged.
+
+**Done when:** `docker build .` succeeds and the container answers `/health`, or CI builds the image if the agent has no Docker.
+
+### R2 · Typed errors, metrics wiring and one inference flow
+
+**Why:** the inference code doesn't use the shared pieces that G6, G7 and G8 added, and the two inference routers are copies.
+
+**Change:**
+
+- **Typed errors.** `api/services/` raises FastAPI `HTTPException` today, and `resolve_serving_bundle` picks 404 or 422 by checking whether the message starts with `"No "`. Give `ModelService` specific exceptions (bundle not found, ambiguous request, bad metadata). The services then raise G7's `ModelNotFound`, `ModelUnavailable` or a validation error, and nothing under `api/services/` imports `fastapi`.
+- **One inference flow.** Move the duplicated `_model_service` helper into `api/deps.py` as a `get_model_service` dependency. Move the shared steps of `classify_image` and `detect_image` into one function in `inference_service.py`: resolve the bundle, check the catalog, replay idempotent requests, run, log, build the response. Each router keeps only its own form fields.
+- **Metrics.** Call `observe_inference_duration` from G8's helpers around every ONNX Runtime run, labelled with model, version and format.
+- **Access-log fields.** Set `model`, `version` and `format` on `request.state`, so G6's access line carries them. R4 sets `user_tier`.
+- **Type ignores.** Remove the five `# type: ignore` comments in `api/services/model_service.py` by narrowing types after validation. Drop the task check that `models.serving_metadata` already does.
+
+**Tests:** an unknown model returns 404 with `code: model_not_found`, and an ambiguous request returns 422, both without string matching. A classify request adds an `inference_duration_seconds` sample, and its access log line includes model, version and format. Existing classify and detect tests pass unchanged.
+
+**Done when:** `grep -rn "fastapi" api/services` finds nothing, and the two routers hold no duplicated logic.
+
+### R3 · One settings module for the API
+
+**Why:** the API reads environment variables in five places, each in its own way: `serving_settings.py`, `auth.py` and `rate_limit.py` (each with its own fingerprint cache), `validators.py` (re-read on every upload) and `api/deps.py` (database settings reloaded on every request).
+
+**Change:**
+
+- Add `api/settings.py` with a `pydantic-settings` `BaseSettings` that holds serving, upload limit, API key, rate limit and Redis settings. Use the same environment variable names, so `.env.example` and Compose keep working.
+- Load it once in the lifespan, store it on `app.state`, and expose it through a `get_settings` dependency. Tests override that dependency rather than patch `os.environ`.
+- Load database settings once at startup too; `get_db_session` reuses them.
+- Delete the per-module env parsing and fingerprint caches. Changing a key file then needs a restart, so say so in `.env.example`.
+- `models/db/settings.py` stays as it is, because the training scripts use it without FastAPI.
+
+**Tests:** the settings tests cover defaults, invalid values (a clear error at startup, not on the first request) and the overrides that tests use. The existing auth, rate limit, upload and serving tests pass through the new dependency.
+
+**Done when:** `grep -rn "os.environ" api/` finds only `api/settings.py` and the multiprocess Prometheus setup.
+
+### R4 · Async rate limiter on the `limits` library
+
+**Why:** `api/middleware/rate_limit.py` is 540 lines of hand-written sliding-window code. It makes blocking Redis calls inside async middleware, which stalls every request while Redis is slow. It is also the only middleware built on `BaseHTTPMiddleware`; G6 and G8 chose plain ASGI middleware so context variables reach the routes.
+
+**Change:**
+
+- Replace the window code with the `limits` library (the one slowapi is built on): its async Redis moving window, with in-memory storage as the fallback.
+- Keep the tiers, the key hashing from G9, the headers and the canonical 429 body.
+- Rewrite the middleware as plain ASGI middleware, like `RequestLoggingMiddleware`.
+- Call `inc_rate_limit_rejection(tier=…)` on every 429. Set `user_tier` on `request.state` for the access log.
+- When Redis is unreachable, log one warning per outage and report it to G5's health check. With several Uvicorn workers the in-memory fallback multiplies each limit by the worker count; say so in the docstring and in `.env.example`.
+
+**Tests:** keep G9's behaviour tests (limits per tier, headers, 429 body, fallback with Redis down); a 429 increments `rate_limit_rejections_total`; a slow Redis does not block a request on another route.
+
+**Done when:** the module is well under half its current length and no sync Redis client remains in `api/`.
+
+### R5 · Preprocessing parity with the training pipeline
+
+**Why:** serving resizes images with Pillow's bilinear filter (`preprocess_image` in `api/services/inference_service.py`). Training's validation pipeline uses Albumentations `Resize`, which uses OpenCV linear interpolation. The two match when enlarging small images, but differ when shrinking large uploads, because Pillow smooths and OpenCV does not. G3's parity test gives both models the same already-resized tensor, so it never checks resizing.
+
+**Change:**
+
+- Resize with `cv2.resize(..., interpolation=cv2.INTER_LINEAR)` for classifiers, and match Ultralytics' `LetterBox` for YOLO (OpenCV resize, its padding rounding, fill 114).
+- Add `opencv-python-headless` as a direct dependency; it is already in the lock through Albumentations. Add it to I1's runtime list.
+- Replace the Python greedy NMS loop with `cv2.dnn.NMSBoxesBatched`, keeping the class-aware results.
+
+**Tests:** for a large and a small fixed image, `preprocess_image` output matches the recipe's validation pipeline from `models.data.transforms.load_transform_recipe` to within 1e-3. YOLO letterbox geometry matches Ultralytics' on a non-square image (skip if `ultralytics` is missing). The NMS test from G3 passes unchanged.
+
+**Done when:** the parity tests pass, and the real-model top-1 through the API matches `models/validate` on a few validation images. This last check runs on the laptop, so put it in the PR description as a human step.
 
 ## Phase G — Production API (Part 2)
 
@@ -167,8 +257,10 @@ PRs in the same wave touch different files and can run at the same time. Many of
 - If the default format fails to load or raises at run time, fall back INT8 → FP32 for that model version, and mark the response with `"degraded": true` and the format used.
 - A simple circuit breaker per model version: after N failures in a window, skip it for a cool-down and return 503 with `Retry-After` if no fallback is left.
 - `/api/v1/health` reports `ok`, `degraded` or `unavailable` per model, plus Postgres and Redis reachability. Redis down disables caching and Redis-backed rate limits but keeps serving.
+- **Inference keeps serving when Postgres is down**. Today every classify or detect request reads the catalog and writes a prediction before it returns, so a database outage fails inference with 503. Resolve each bundle's catalog row once at startup, and make the prediction write best-effort: log a warning and count `prediction_log_failures_total` without failing the request. G11 may move the write to a Celery task.
+- Raise R2's typed errors (`ModelUnavailable` and so on); don't add a new error path.
 
-**Tests:** a corrupt INT8 file falls back to FP32; repeated failures open the breaker; Redis down still serves with a warning in health.
+**Tests:** a corrupt INT8 file falls back to FP32; repeated failures open the breaker; Redis down still serves with a warning in health; Postgres down still serves a prediction, with health showing the database as unreachable.
 
 **Done when:** each failure mode above has a test and appears in the error guide (G13).
 
@@ -361,9 +453,9 @@ PRs in the same wave touch different files and can run at the same time. Many of
 
 **Change:**
 
-- `docker/ml-api/Dockerfile`: a builder stage that installs locked dependencies with uv into a virtual environment, and a slim runtime stage that copies that environment, `api/`, and the catalog code the API imports: `models/__init__.py`, `models/db/`, `configs/database.yml`, `alembic.ini` and `alembic/`, as today's Dockerfile does. The project has no build system, so `uv sync` does not install `models/` into the environment.
-- Runtime dependencies are FastAPI, Uvicorn, python-multipart (uploads), ONNX Runtime, NumPy, Pillow, SQLModel, psycopg, PyYAML and Alembic (both imported by `models.db`), Redis and prometheus-client; no torch.
-- Keep that list as a locked `serve` dependency group in `pyproject.toml`, installed with `uv sync --frozen --only-group serve`, so the image and the lockfile can't drift. The CI smoke test below catches a missing package.
+- `docker/ml-api/Dockerfile`: a builder stage that installs locked dependencies with uv into a virtual environment, and a slim runtime stage that copies that environment, `api/`, and the catalog code the API imports: `models/__init__.py`, `models/serving_metadata.py`, `models/db/`, `configs/database.yml`, `alembic.ini` and `alembic/`, as today's Dockerfile does. The project has no build system, so `uv sync` does not install `models/` into the environment.
+- Runtime dependencies are FastAPI, Uvicorn, python-multipart (uploads), ONNX Runtime, NumPy, Pillow, SQLModel, psycopg, PyYAML and Alembic (both imported by `models.db`), Redis, prometheus-client, pydantic-settings (R3), `limits` (R4) and opencv-python-headless (R5); no torch.
+- Keep that list as a locked `serve` dependency group in `pyproject.toml`, installed with `uv sync --frozen --only-group serve`, so the image and the lockfile can't drift. Make R1's import test read its allowed packages from the `serve` group, so the test, the image and the lock share one list. The CI smoke test below catches a missing package.
 - Non-root user, read-only root filesystem where possible, a health check on `/health`, and Uvicorn workers from an env var.
 - Bundles are mounted read-only at `SERVING_MODELS_DIR`, not baked in.
 - Keep a root `Dockerfile`, because the brief's layout lists one: make it build this image, and update `make api-up`.
@@ -486,6 +578,9 @@ The Part 1 list applies, plus:
 - [ ] New settings come from environment variables with defaults in `.env.example`; no secrets in code, images or Compose files.
 - [ ] Docker changes pass `docker compose config`, and image changes build locally or in CI.
 - [ ] Endpoint changes update the examples and the committed OpenAPI file once G13 has merged.
+- [ ] Use the shared pieces, don't add parallel ones: typed errors from `api/exceptions.py`, settings from `api/settings.py` (after R3), metric helpers from `api/middleware/monitoring.py`, the request id from `api.utils.logging.get_request_id`. Nothing under `api/services/` imports `fastapi`.
+- [ ] A hook added for a later PR names that PR, and the later PR uses it. Remove compatibility code for a PR once that PR has merged.
+- [ ] Prefer a maintained library to hand-written infrastructure (rate limiting, NMS, settings), unless the PR says why not.
 
 ## Open questions
 
@@ -493,6 +588,8 @@ The Part 1 list applies, plus:
 - [ ] **INT8 for classifiers in serving:** serve FP32 by default (proposed), or offer INT8 as a faster, less accurate option per request?
 - [ ] **Monitoring next to training:** if the full stack doesn't fit in 7.5 GB next to a training run, is a Compose profile for Prometheus and Grafana acceptable?
 - [ ] **Kubernetes:** is a written mapping in I8 enough, or should there be manifests?
+- [ ] **Catalog reads without a key**: `GET` catalog and prediction routes need no API key, so anyone who can reach the API can read the prediction history. Proposed: require a key for `/api/v1/predictions` and leave dataset and model listings open. Folds into G4.
+- [ ] **Dev tools in `requirements.txt`**: `uv export` includes the dev group, so pytest, ruff and fakeredis are in it. Proposed: export with `--no-dev`, and add `requirements-dev.txt` if the brief's reviewers want to run the tests with pip. Folds into I7's check.
 
 ## Human checklist
 
