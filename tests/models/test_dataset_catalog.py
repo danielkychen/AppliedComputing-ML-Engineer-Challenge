@@ -488,7 +488,10 @@ def test_api_disabled_when_database_disabled(
         assert health.json()["database"] == "disabled"
         listed = client.get("/api/v1/catalog/datasets")
         assert listed.status_code == 503
-        assert "database.enabled is false" in listed.json()["detail"]
+        error = listed.json()["error"]
+        assert error["code"] == "service_unavailable"
+        assert "database.enabled is false" in error["message"]
+        assert "request_id" in error
     reset_engine()
 
 
@@ -505,12 +508,14 @@ def test_api_health_unreachable_db(
     reset_engine()
     init_db(load_database_settings())
     with TestClient(app) as client:
-        resp = client.get("/health")
+        resp = client.get("/health", headers={"X-Request-ID": "health-down"})
     reset_engine()
     assert resp.status_code == 503
-    detail = resp.json()["detail"]
-    assert detail["database"] == "unreachable"
-    assert detail["status"] == "degraded"
+    error = resp.json()["error"]
+    assert error["code"] == "service_unavailable"
+    assert error["request_id"] == "health-down"
+    assert "unreachable" in error["message"]
+    assert "degraded" in error["message"]
 
 
 def test_dataset_root_policy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
