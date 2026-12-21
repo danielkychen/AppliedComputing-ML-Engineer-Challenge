@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo requirements check-requirements _requirements-export
+.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo requirements check-requirements _requirements-export
 
 # Linux CPU wheels from uv.lock. pip needs the same index or it looks on PyPI.
 PYTORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
@@ -117,6 +117,10 @@ drift: ## Drift detection vs validate reference (CONFIG=configs/drift/....yml; A
 regression: ## Performance regression vs production_ready (CONFIG=configs/regression/....yml; ALLOW_DIRTY=1 to permit a dirty tree)
 	@if [ -z "$(CONFIG)" ]; then echo "Usage: make regression CONFIG=configs/regression/efficientnet_b0_tiny_imagenet.yml"; exit 1; fi
 	uv run python -m models.regression --config $(CONFIG) $(if $(filter 1 true yes TRUE YES,$(ALLOW_DIRTY)),--allow-dirty,)
+
+serving-bundle: ## Export ONNX serving bundle (MODEL=<name>; VERSION=<n> optional)
+	@if [ -z "$(MODEL)" ]; then echo "Usage: make serving-bundle MODEL=<name> [VERSION=<n>]"; exit 1; fi
+	uv run python -m models.serving_bundle --model $(MODEL) $(if $(VERSION),--version $(VERSION),)
 
 part1: ## End-to-end Part 1 pipeline (MODEL=efficientnet_b0_tiny_imagenet|resnet50_cifar100|yolov8n; DRY_RUN=1; ALLOW_DIRTY=1; SMOKE=1)
 	@if [ -z "$(MODEL)" ]; then echo "Usage: make part1 MODEL=efficientnet_b0_tiny_imagenet"; exit 1; fi

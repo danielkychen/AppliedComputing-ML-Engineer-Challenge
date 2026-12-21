@@ -248,6 +248,10 @@ tiny-imagenet-200.zip
 # Generated Part 1 summaries (`make demo` / `make part1-report`)
 reports/part1/
 
+# Serving bundles are built locally; keep the format README.
+serving/*
+!serving/README.md
+
 # Model weights & training artifacts
 *.pt
 *.pth
