@@ -67,9 +67,7 @@ def test_export_classifier_onnx_uses_dynamic_batch(tmp_path: Path):
 
     import onnxruntime as ort
 
-    session = ort.InferenceSession(
-        str(onnx_path), providers=["CPUExecutionProvider"]
-    )
+    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     dim0 = session.get_inputs()[0].shape[0]
     assert not (isinstance(dim0, int) and dim0 > 0)
 
@@ -89,3 +87,20 @@ def test_run_onnx_batch_helper_pads_and_truncates():
     out = _run_onnx_batch(session, "input", images, static_batch=2)
     assert out.shape == (3, 2)
     assert session.run.call_count == 2
+
+
+def test_run_onnx_batch_splits_dynamic_batches_without_changing_logits():
+    session = MagicMock()
+    session.run.side_effect = lambda _outs, feed: [
+        feed["input"].reshape(feed["input"].shape[0], -1)[:, :2]
+    ]
+    images = np.arange(5 * 2, dtype=np.float32).reshape(5, 2, 1, 1)
+
+    out = _run_onnx_batch(session, "input", images, static_batch=None, max_run_batch=2)
+
+    assert [c.args[1]["input"].shape[0] for c in session.run.call_args_list] == [
+        2,
+        2,
+        1,
+    ]
+    np.testing.assert_array_equal(out, images.reshape(5, 2).astype(np.float64))
