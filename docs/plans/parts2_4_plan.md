@@ -362,7 +362,8 @@ PRs in the same wave touch different files and can run at the same time. Many of
 **Change:**
 
 - `docker/ml-api/Dockerfile`: a builder stage that installs locked dependencies with uv into a virtual environment, and a slim runtime stage that copies that environment, `api/`, and the catalog code the API imports: `models/__init__.py`, `models/db/`, `configs/database.yml`, `alembic.ini` and `alembic/`, as today's Dockerfile does. The project has no build system, so `uv sync` does not install `models/` into the environment.
-- Runtime dependencies are FastAPI, Uvicorn, ONNX Runtime, NumPy, Pillow, SQLModel, psycopg, Redis and prometheus-client; no torch.
+- Runtime dependencies are FastAPI, Uvicorn, python-multipart (uploads), ONNX Runtime, NumPy, Pillow, SQLModel, psycopg, PyYAML and Alembic (both imported by `models.db`), Redis and prometheus-client; no torch.
+- Keep that list as a locked `serve` dependency group in `pyproject.toml`, installed with `uv sync --frozen --only-group serve`, so the image and the lockfile can't drift. The CI smoke test below catches a missing package.
 - Non-root user, read-only root filesystem where possible, a health check on `/health`, and Uvicorn workers from an env var.
 - Bundles are mounted read-only at `SERVING_MODELS_DIR`, not baked in.
 - Keep a root `Dockerfile`, because the brief's layout lists one: make it build this image, and update `make api-up`.
