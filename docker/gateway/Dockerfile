@@ -1,0 +1,15 @@
+# Nginx API gateway. Proxies public traffic to ml-api:8000.
+# TLS termination is a production step (comments in nginx.conf; docs in I8).
+
+FROM nginx:1.27-alpine
+
+# Replace the default config with the gateway config (http-level maps/logs).
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY nginx.conf /etc/nginx/nginx.conf
+
+EXPOSE 80
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
+    CMD wget -q --spider http://127.0.0.1/nginx-health || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]
