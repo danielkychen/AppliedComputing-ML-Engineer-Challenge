@@ -147,6 +147,7 @@ IMAGE_ALLOWED_IMPORTS = frozenset(
         "onnxruntime",
         "numpy",
         "PIL",  # Pillow
+        "cv2",  # opencv-python-headless
         "prometheus_client",
         "pydantic_settings",
         "sqlmodel",
