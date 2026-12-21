@@ -1,0 +1,246 @@
+"""Shared fixtures for unit, integration, end-to-end, and performance tests.
+
+Existing suites under ``tests/models`` and ``tests/api`` keep their own
+fixtures. New layers should use the helpers here: SQLite catalog, fakeredis,
+and a throwaway Postgres database.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import fakeredis
+import pytest
+import yaml
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
+
+from models.db.migrate import upgrade_head_url
+from models.db.session import reset_engine
+from models.db.settings import (
+    ENV_CONFIG_PATH,
+    ENV_DATABASE_ENABLED,
+    ENV_DATABASE_URL,
+    ENV_LOAD_DOTENV,
+    load_database_settings,
+)
+
+_LAYER_MARKERS = {
+    "integration": "integration",
+    "e2e": "e2e",
+    "performance": "performance",
+}
+_POSTGRES_CONNECT_TIMEOUT_S = 2
+_THROWAWAY_DB_PREFIX = "mlops_test_"
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Apply layer markers from the folder a test lives in.
+
+    Args:
+        config: Pytest config (unused; required by the hook signature).
+        items: Collected test items, mutated in place.
+    """
+    del config
+    tests_root = Path(__file__).resolve().parent
+    for item in items:
+        item_path = Path(str(item.path)).resolve()
+        try:
+            relative = item_path.relative_to(tests_root)
+        except ValueError:
+            continue
+        if not relative.parts:
+            continue
+        marker_name = _LAYER_MARKERS.get(relative.parts[0])
+        if marker_name is not None:
+            item.add_marker(getattr(pytest.mark, marker_name))
+
+
+def postgres_url_is_configured() -> bool:
+    """Return whether catalog settings point at an enabled Postgres URL.
+
+    Returns:
+        ``True`` when ``DATABASE_ENABLED`` is true and the URL is PostgreSQL.
+    """
+    settings = load_database_settings()
+    return settings.enabled and settings.url.startswith("postgresql")
+
+
+def require_postgres_url() -> str:
+    """Return the configured Postgres URL, or skip when none is configured.
+
+    Returns:
+        SQLAlchemy URL for the configured Postgres server.
+
+    Raises:
+        pytest.skip.Exception: When Postgres is disabled or the URL is not
+            PostgreSQL.
+    """
+    settings = load_database_settings()
+    if not settings.enabled:
+        pytest.skip("Postgres server is not configured (DATABASE_ENABLED is false)")
+    if not settings.url.startswith("postgresql"):
+        pytest.skip("Postgres server is not configured (catalog URL is not PostgreSQL)")
+    return settings.url
+
+
+def _replace_database(url: str, database: str) -> str:
+    """Return ``url`` with the database name replaced.
+
+    Args:
+        url: SQLAlchemy database URL.
+        database: Database name to put in the URL.
+
+    Returns:
+        URL string including the password.
+    """
+    return make_url(url).set(database=database).render_as_string(hide_password=False)
+
+
+def _postgres_engine(url: str):
+    """Build a short-timeout engine for admin statements.
+
+    Args:
+        url: SQLAlchemy Postgres URL.
+
+    Returns:
+        Engine using AUTOCOMMIT so ``CREATE DATABASE`` can run.
+    """
+    return create_engine(
+        url,
+        isolation_level="AUTOCOMMIT",
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": _POSTGRES_CONNECT_TIMEOUT_S},
+    )
+
+
+def ping_postgres_or_skip(url: str) -> None:
+    """Skip when the configured Postgres server cannot be reached.
+
+    Args:
+        url: SQLAlchemy Postgres URL to probe.
+
+    Raises:
+        pytest.skip.Exception: When the server refuses the connection.
+    """
+    engine = _postgres_engine(url)
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except OperationalError:
+        pytest.skip("Postgres server is not configured or is unreachable")
+    finally:
+        engine.dispose()
+
+
+def _create_database(admin_url: str, db_name: str) -> None:
+    """Create an empty throwaway database.
+
+    Args:
+        admin_url: URL of an existing database on the same server.
+        db_name: New database name (letters, digits, underscore only).
+    """
+    engine = _postgres_engine(admin_url)
+    try:
+        with engine.connect() as connection:
+            connection.execute(text(f'CREATE DATABASE "{db_name}"'))
+    finally:
+        engine.dispose()
+
+
+def _drop_database(admin_url: str, db_name: str) -> None:
+    """Drop a throwaway database, disconnecting leftover sessions.
+
+    Args:
+        admin_url: URL of an existing database on the same server.
+        db_name: Database name to drop.
+    """
+    engine = _postgres_engine(admin_url)
+    try:
+        with engine.connect() as connection:
+            connection.execute(
+                text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
+            )
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def catalog_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Enable an isolated SQLite model/dataset catalog under ``tmp_path``.
+
+    Args:
+        tmp_path: Pytest temp directory for the SQLite file and YAML config.
+        monkeypatch: Pytest monkeypatch used to point catalog settings at SQLite.
+
+    Yields:
+        ``tmp_path`` after the catalog schema is applied.
+    """
+    from models.db.session import init_db
+    from models.db.settings import load_database_settings as load_settings
+
+    db_path = tmp_path / "catalog.db"
+    cfg = tmp_path / "database.yml"
+    cfg.write_text(yaml.safe_dump({"url": f"sqlite:///{db_path}", "enabled": True}))
+    monkeypatch.setenv(ENV_LOAD_DOTENV, "false")
+    monkeypatch.setenv(ENV_CONFIG_PATH, str(cfg))
+    monkeypatch.setenv(ENV_DATABASE_URL, f"sqlite:///{db_path}")
+    monkeypatch.setenv(ENV_DATABASE_ENABLED, "true")
+    reset_engine()
+    init_db(load_settings())
+    yield tmp_path
+    reset_engine()
+
+
+@pytest.fixture
+def fake_redis() -> Iterator[fakeredis.FakeRedis]:
+    """Yield an in-memory Redis client for tests that should not need a server.
+
+    Yields:
+        Connected ``FakeRedis`` instance with decoded string responses.
+    """
+    client = fakeredis.FakeRedis(decode_responses=True)
+    try:
+        yield client
+    finally:
+        client.flushall()
+        client.close()
+
+
+@pytest.fixture
+def postgres_db(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Create a throwaway Postgres database, migrate it, then drop it.
+
+    Skips when no Postgres server is configured or the server is unreachable,
+    so the default unit job and machines without Postgres stay green.
+
+    Args:
+        monkeypatch: Pytest monkeypatch used to point catalog settings at the
+            throwaway database.
+
+    Yields:
+        SQLAlchemy URL of the migrated throwaway database.
+    """
+    monkeypatch.setenv(ENV_LOAD_DOTENV, "false")
+    admin_url = require_postgres_url()
+    ping_postgres_or_skip(admin_url)
+    db_name = f"{_THROWAWAY_DB_PREFIX}{uuid.uuid4().hex}"
+    throwaway_url = _replace_database(admin_url, db_name)
+    created = False
+    try:
+        _create_database(admin_url, db_name)
+        created = True
+        monkeypatch.setenv(ENV_DATABASE_URL, throwaway_url)
+        monkeypatch.setenv(ENV_DATABASE_ENABLED, "true")
+        reset_engine()
+        upgrade_head_url(throwaway_url)
+        yield throwaway_url
+    finally:
+        reset_engine()
+        if created:
+            _drop_database(admin_url, db_name)

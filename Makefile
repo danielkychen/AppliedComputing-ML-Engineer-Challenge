@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo
+.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo
 
 download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
@@ -19,11 +19,23 @@ docstrings: ## Check docstring coverage (interrogate)
 
 COVERAGE_INCLUDE := 'models/*,api/*'
 
-tests: ## Run the pytest suite with coverage
+tests: test-unit ## Run the pytest suite with coverage (unit layer)
+
+test-unit: ## Run unit tests with coverage (same suite as ``make tests``)
 	# Prefer ``coverage run`` over pytest-cov: the pytest-cov plugin can abort
 	# with current torch/triton builds. Measure first-party packages only.
+	# Default pytest addopts skip integration, e2e, and performance markers.
 	uv run coverage run -m pytest tests/ -v
 	uv run coverage report --include=$(COVERAGE_INCLUDE) --show-missing --fail-under=90
+
+test-integration: ## Run tests/integration (needs Postgres/Redis when those tests land)
+	uv run pytest tests/integration -m integration -v
+
+test-e2e: ## Run tests/e2e against the Compose stack
+	uv run pytest tests/e2e -m e2e -v
+
+test-performance: ## Run tests/performance (load and memory)
+	uv run pytest tests/performance -m performance -v
 
 coverage-files: ## Write coverage.xml and htmlcov/ from the last `make tests` run
 	uv run coverage xml --include=$(COVERAGE_INCLUDE) --fail-under=0 -o coverage.xml
