@@ -1,0 +1,407 @@
+"""G5: format fallback, circuit breakers, health report and catalog outages."""
+
+from __future__ import annotations
+
+import dataclasses
+import io
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from prometheus_client import REGISTRY
+
+from api.services.circuit_breaker import BreakerSettings, CircuitBreaker
+from api.services.health_service import build_health_report
+from api.settings import ApiSettings
+from models.db.repositories.predictions import list_predictions
+from models.db.session import get_session, init_db, reset_engine
+from models.db.settings import load_database_settings
+from models.serving_metadata import BUNDLE_INT8_NAME
+from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
+
+# Connection refused at once: nothing listens on port 1.
+UNREACHABLE_REDIS_URL = "redis://127.0.0.1:1/0"
+UNREACHABLE_POSTGRES_URL = "postgresql+psycopg://user:pass@127.0.0.1:1/catalog"
+
+
+class FakeClock:
+    """Monotonic clock the tests move by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FailingSession:
+    """Stand-in ONNX Runtime session whose ``run`` always raises."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def run(self, *_args: object, **_kwargs: object) -> list[object]:
+        self.calls += 1
+        raise RuntimeError("simulated ONNX Runtime failure")
+
+
+def _jpeg_bytes() -> bytes:
+    image = Image.fromarray(np.zeros((48, 48, 3), dtype=np.uint8), mode="RGB")
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _classify(client: TestClient, name: str, **data: str):
+    return client.post(
+        "/api/v1/classify",
+        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        data={"name": name, **data},
+    )
+
+
+def _sample(metric: str, **labels: str) -> float:
+    return REGISTRY.get_sample_value(metric, labels) or 0.0
+
+
+async def _redis_ok(_url: str, **_kwargs: object) -> str:
+    return "ok"
+
+
+def _bundle(
+    tmp_path: Path,
+    name: str,
+    *,
+    default_format: str = "fp32",
+    corrupt_int8: bool = False,
+) -> Path:
+    """Register a catalog row and write one classifier bundle; return its root."""
+    models_dir = tmp_path / "serving" / "models"
+    model_id = register_catalog_for_bundle(
+        name=name,
+        model_type="classification",
+        weights=tmp_path / f"{name}.pt",
+    )
+    bundle_dir = write_bundle(
+        models_dir,
+        name=name,
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=model_id,
+        default_format=default_format,
+    )
+    if corrupt_int8:
+        (bundle_dir / BUNDLE_INT8_NAME).write_bytes(b"not an onnx graph")
+    return models_dir
+
+
+@pytest.fixture
+def start_api(
+    catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[..., TestClient]]:
+    """Return a function that starts the app on a models dir with extra env."""
+    clients: list[TestClient] = []
+
+    def _start(models_dir: Path, **env: str) -> TestClient:
+        monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
+        monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        from api.main import app
+
+        reset_engine()
+        init_db(load_database_settings())
+        client = TestClient(app, headers={"X-API-Key": "test-api-key"})
+        client.__enter__()
+        clients.append(client)
+        return client
+
+    assert catalog_db
+    yield _start
+    for client in clients:
+        client.__exit__(None, None, None)
+    reset_engine()
+
+
+# --- Circuit breaker ---------------------------------------------------------
+
+
+def test_breaker_opens_after_failures_in_window_and_recovers() -> None:
+    clock = FakeClock()
+    breaker = CircuitBreaker(
+        BreakerSettings(failure_threshold=3, window_seconds=10, cooldown_seconds=30),
+        clock=clock,
+    )
+    breaker.record_failure()
+    breaker.record_failure()
+    assert breaker.state == "closed"
+    breaker.record_failure()
+    assert breaker.state == "open"
+    assert not breaker.allow()
+    assert breaker.retry_after_seconds() == 30
+
+    clock.now += 29.5
+    assert breaker.retry_after_seconds() == 1
+    clock.now += 0.5
+    assert breaker.state == "half_open"
+    assert breaker.allow()
+    breaker.record_failure()
+    assert breaker.state == "open", "a failed trial reopens at once"
+
+    clock.now += 30
+    breaker.record_success()
+    assert breaker.state == "closed"
+    assert breaker.retry_after_seconds() == 0
+
+
+def test_breaker_ignores_failures_outside_the_window() -> None:
+    clock = FakeClock()
+    breaker = CircuitBreaker(
+        BreakerSettings(failure_threshold=2, window_seconds=10, cooldown_seconds=5),
+        clock=clock,
+    )
+    breaker.record_failure()
+    clock.now += 11
+    breaker.record_failure()
+    assert breaker.state == "closed"
+    clock.now += 1
+    breaker.record_failure()
+    assert breaker.state == "open"
+
+
+def test_breaker_settings_load_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SERVING_BREAKER_FAILURES", "3")
+    monkeypatch.setenv("SERVING_BREAKER_WINDOW_SECONDS", "20")
+    monkeypatch.setenv("SERVING_BREAKER_COOLDOWN_SECONDS", "7")
+    breaker = ApiSettings().serving.breaker
+    assert breaker == BreakerSettings(
+        failure_threshold=3, window_seconds=20.0, cooldown_seconds=7.0
+    )
+
+    monkeypatch.setenv("SERVING_BREAKER_FAILURES", "0")
+    with pytest.raises(ValueError, match="SERVING_BREAKER_FAILURES"):
+        ApiSettings()
+
+
+# --- Format fallback ---------------------------------------------------------
+
+
+def test_corrupt_int8_falls_back_to_fp32(
+    tmp_path: Path, start_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A corrupt INT8 graph no longer stops startup; FP32 serves, degraded."""
+    name = "g5_corrupt_int8"
+    models_dir = _bundle(tmp_path, name, default_format="int8", corrupt_int8=True)
+    monkeypatch.setattr("api.services.health_service.check_redis", _redis_ok)
+    client = start_api(models_dir)
+    labels = {"model": name, "version": "1", "from_format": "int8", "to_format": "fp32"}
+    before = _sample("model_fallback_total", **labels)
+
+    response = _classify(client, name)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["degraded"] is True
+    assert body["variant"] == "fp32"
+    assert body["prediction"]["format"] == "fp32"
+    assert body["prediction"]["degraded"] is True
+    assert body["prediction_id"] is not None
+    assert _sample("model_fallback_total", **labels) == before + 1
+
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    report = health.json()
+    assert report["status"] == "degraded"
+    [model] = report["models"]
+    assert model["status"] == "degraded"
+    assert model["format"] == "fp32"
+    assert model["default_format"] == "int8"
+    assert "int8 failed to load" in model["reasons"][0]
+    assert any(name in warning for warning in report["warnings"])
+
+
+def test_int8_runtime_failures_fall_back_then_open_its_breaker(
+    tmp_path: Path, start_api
+) -> None:
+    """INT8 errors fall back per request; after N, INT8 is skipped entirely."""
+    name = "g5_int8_runtime"
+    models_dir = _bundle(tmp_path, name, default_format="int8")
+    client = start_api(models_dir, SERVING_BREAKER_FAILURES="2")
+    bundle = client.app.state.model_service.get(task="classification", name=name)
+    failing = FailingSession()
+    bundle.sessions["int8"].session = failing
+
+    for _ in range(3):
+        response = _classify(client, name)
+        assert response.status_code == 200, response.text
+        assert response.json()["degraded"] is True
+        assert response.json()["variant"] == "fp32"
+
+    assert failing.calls == 2, "the open breaker skips INT8 on the third request"
+    assert bundle.breaker_for("int8").state == "open"
+    assert _sample("model_breaker_open", model=name, version="1", format="int8") == 1
+
+
+def test_repeated_failures_open_breaker_and_return_503_with_retry_after(
+    tmp_path: Path, start_api
+) -> None:
+    """FP32 has no fallback: failures answer 503, then the breaker skips it."""
+    name = "g5_fp32_breaker"
+    models_dir = _bundle(tmp_path, name)
+    client = start_api(
+        models_dir,
+        SERVING_BREAKER_FAILURES="2",
+        SERVING_BREAKER_COOLDOWN_SECONDS="45",
+    )
+    bundle = client.app.state.model_service.get(task="classification", name=name)
+    failing = FailingSession()
+    bundle.sessions["fp32"].session = failing
+
+    first = _classify(client, name)
+    assert first.status_code == 503
+    assert first.json()["error"]["code"] == "model_unavailable"
+    assert first.headers["Retry-After"] == "1"
+    second = _classify(client, name)
+    assert second.status_code == 503
+
+    third = _classify(client, name)
+    assert third.status_code == 503
+    assert failing.calls == 2, "an open breaker answers without running"
+    assert 40 <= int(third.headers["Retry-After"]) <= 45
+    assert "circuit breaker open" in third.json()["error"]["message"]
+    assert "request_id" in third.json()["error"]
+
+    health = client.get("/health")
+    assert health.status_code == 503
+    report = health.json()
+    assert report["status"] == "unavailable"
+    [model] = report["models"]
+    assert model["status"] == "unavailable"
+    assert model["format"] is None
+    assert 40 <= model["retry_after_seconds"] <= 45
+
+
+def test_fp32_default_never_falls_back_to_int8(tmp_path: Path, start_api) -> None:
+    name = "g5_no_int8_fallback"
+    models_dir = _bundle(tmp_path, name)
+    client = start_api(models_dir)
+    bundle = client.app.state.model_service.get(task="classification", name=name)
+    bundle.sessions["fp32"].session = FailingSession()
+
+    response = _classify(client, name)
+
+    assert response.status_code == 503
+    assert bundle.fallback_chain() == ["fp32"]
+
+
+# --- Redis and catalog outages ----------------------------------------------
+
+
+def test_health_ok_when_everything_is_reachable(
+    tmp_path: Path, start_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "g5_all_ok"
+    monkeypatch.setattr("api.services.health_service.check_redis", _redis_ok)
+    client = start_api(_bundle(tmp_path, name))
+
+    report = client.get("/api/v1/health").json()
+
+    assert report["status"] == "ok"
+    assert report["database"] == "ok"
+    assert report["redis"] == "ok"
+    assert report["warnings"] == []
+    assert report["models"][0]["status"] == "ok"
+    assert report["models"][0]["format"] == "fp32"
+
+
+def test_redis_down_still_serves_with_warning_in_health(
+    tmp_path: Path, start_api
+) -> None:
+    name = "g5_redis_down"
+    client = start_api(_bundle(tmp_path, name), REDIS_URL=UNREACHABLE_REDIS_URL)
+
+    response = _classify(client, name)
+    assert response.status_code == 200, response.text
+    assert response.json()["degraded"] is False
+
+    health = client.get("/api/v1/health")
+    assert health.status_code == 200
+    report = health.json()
+    assert report["status"] == "degraded"
+    assert report["redis"] == "unreachable"
+    assert report["database"] == "ok"
+    assert report["models"][0]["status"] == "ok"
+    assert any("redis unreachable" in warning for warning in report["warnings"])
+
+
+def test_postgres_down_still_serves_and_health_shows_database_unreachable(
+    tmp_path: Path, start_api
+) -> None:
+    """Catalog rows were cached at startup, so an outage only skips logging."""
+    name = "g5_postgres_down"
+    client = start_api(_bundle(tmp_path, name))
+    app = client.app
+    healthy = app.state.database_settings
+    bundle = app.state.model_service.get(task="classification", name=name)
+    assert bundle.catalog is not None, "startup resolved the catalog row"
+    before = _sample("prediction_log_failures_total", model=name)
+
+    app.state.database_settings = dataclasses.replace(
+        healthy, url=UNREACHABLE_POSTGRES_URL, connect_timeout_s=1
+    )
+    try:
+        response = _classify(
+            client, name, idempotency_key="g5-db-down", request_id="req-db-down"
+        )
+        health = client.get("/api/v1/health")
+    finally:
+        app.state.database_settings = healthy
+        reset_engine()
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["prediction_id"] is None
+    assert body["model_id"] == str(bundle.catalog.id)
+    assert body["request_id"] == "req-db-down"
+    assert body["prediction"]["task"] == "classify"
+    assert _sample("prediction_log_failures_total", model=name) == before + 1
+
+    assert health.status_code == 200
+    report = health.json()
+    assert report["database"] == "unreachable"
+    assert report["status"] == "degraded"
+    assert any("catalog database unreachable" in w for w in report["warnings"])
+
+    with get_session() as session:
+        assert list_predictions(session, model_id=str(bundle.catalog.id)) == []
+
+
+def test_health_report_status_rules() -> None:
+    from api.services.health_service import ModelHealth
+
+    def entry(status: str) -> ModelHealth:
+        return ModelHealth(
+            model="m",
+            version="1",
+            status=status,
+            format=None if status == "unavailable" else "fp32",
+            default_format="fp32",
+            retry_after_seconds=None,
+            reasons=[] if status == "ok" else ["why"],
+        )
+
+    def status_of(**kwargs: object) -> str:
+        defaults = {"database": "ok", "redis": "ok", "models": [entry("ok")]}
+        return build_health_report(**{**defaults, **kwargs}).status
+
+    assert status_of() == "ok"
+    assert status_of(database="disabled") == "ok"
+    assert status_of(models=[]) == "ok"
+    assert status_of(database="unreachable") == "degraded"
+    assert status_of(models=[entry("ok"), entry("unavailable")]) == "degraded"
+    assert status_of(models=[entry("unavailable")]) == "unavailable"

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from api.services.model_service import LoadedBundle, ModelSummary
+from api.services.model_service import CatalogEntry, LoadedBundle, ModelSummary
 from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction
 
@@ -23,11 +23,24 @@ class InferenceResponse(BaseModel):
     )
     alias: str | None = None
     architecture: str
-    variant: str
+    variant: str = Field(description="Model format that answered: fp32 or int8")
+    degraded: bool = Field(
+        default=False,
+        description=(
+            "True when a fallback format answered because the default format "
+            "failed to load, failed at run time or has an open circuit breaker"
+        ),
+    )
     latency_ms: float
     confidence: float | None = None
     prediction: dict[str, Any]
-    prediction_id: UUID
+    prediction_id: UUID | None = Field(
+        default=None,
+        description=(
+            "Stored prediction row id; null when the prediction log write "
+            "failed (for example, the catalog database is unreachable)"
+        ),
+    )
     request_id: str | None = None
 
 
@@ -37,7 +50,7 @@ def response_from_bundle(
     prediction: dict[str, Any],
     confidence: float | None,
     latency_ms: float,
-    prediction_id: UUID,
+    prediction_id: UUID | None,
     request_id: str | None,
     alias: str | None = None,
 ) -> InferenceResponse:
@@ -48,7 +61,8 @@ def response_from_bundle(
         prediction: Task-specific prediction payload.
         confidence: Top confidence, if any.
         latency_ms: Inference latency in milliseconds.
-        prediction_id: Persisted prediction row id.
+        prediction_id: Persisted prediction row id, or ``None`` when the
+            best-effort log write failed.
         request_id: Optional client request id.
         alias: Optional catalog alias when known.
 
@@ -67,6 +81,7 @@ def response_from_bundle(
         alias=alias,
         architecture="onnx",
         variant=fmt,
+        degraded=bool(prediction.get("degraded", False)),
         latency_ms=float(latency_ms),
         confidence=confidence,
         prediction=prediction,
@@ -78,7 +93,7 @@ def response_from_bundle(
 def response_from_replay(
     *,
     row: Prediction,
-    catalog: ModelRecord | None = None,
+    catalog: ModelRecord | CatalogEntry | None = None,
 ) -> InferenceResponse:
     """Build a response from a stored prediction so retries match the DB row.
 
@@ -100,6 +115,7 @@ def response_from_replay(
         alias=catalog.alias if catalog is not None else None,
         architecture="onnx",
         variant=fmt,
+        degraded=bool(prediction.get("degraded", False)),
         latency_ms=float(row.latency_ms or 0.0),
         confidence=row.confidence,
         prediction=prediction,

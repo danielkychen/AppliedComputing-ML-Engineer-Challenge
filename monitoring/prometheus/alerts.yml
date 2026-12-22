@@ -97,25 +97,20 @@ groups:
           description: "The preferred format failed and requests were served by the fallback format in the last 10 minutes."
 
       - alert: ModelBreakerOpen
-        # Stand-in until G5 exports a breaker state metric: G5 returns 503
-        # from the inference routes when a breaker is open and no fallback
-        # is left. A breaker is per model version but http_requests_total has
-        # no model label, so this counts 503s per route instead of using a
-        # share: one model down can be a small share of a route's traffic.
-        # Five 503s in five minutes, held for two minutes, ignores a single
-        # stray 503. Postgres being down also returns 503 until G5 keeps
-        # inference serving without it, so that can fire this too.
-        # Replace this expression with the G5 gauge once it exists.
+        # model_breaker_open is 1 per model version and format while that
+        # format's breaker is open or half-open (G5). Only formats a version
+        # tries are exported (INT8 then FP32, or FP32 alone), so when the
+        # minimum over a version's formats is 1, every format it can use is
+        # open and requests to it get 503. An open INT8 breaker alone, with
+        # FP32 serving, is covered by ModelFallbacks instead.
         expr: |
-          sum by (route) (
-            increase(http_requests_total{route=~"/api/v1/(classify|detect)", status="503"}[5m])
-          ) >= 5
-        for: 2m
+          min by (model, version) (model_breaker_open) == 1
+        for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "{{ $labels.route }} returned {{ $value | humanize }} 503s in 5 minutes (breaker open or model unavailable)"
-          description: "Inference requests on {{ $labels.route }} have kept returning 503 for 2 minutes, so at least one model has no format serving. Check the Inference 503s panel and /api/v1/health."
+          summary: "{{ $labels.model }} {{ $labels.version }} has no format serving (circuit breaker open)"
+          description: "Every format of {{ $labels.model }} {{ $labels.version }} has an open circuit breaker, so its inference requests get 503 with Retry-After. Check /api/v1/health for the reasons."
 
       - alert: BatchQueueBacklog
         expr: max by (queue) (batch_queue_depth) > 50

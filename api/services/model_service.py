@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 import onnxruntime as ort
 
+from api.services.circuit_breaker import BreakerSettings, CircuitBreaker
 from api.services.serving_settings import ServingSettings, load_serving_settings
 from models.serving_metadata import (
     FORMAT_FILENAMES,
@@ -36,9 +38,47 @@ class BundleSession:
     input_name: str
 
 
+@dataclass(frozen=True)
+class CatalogEntry:
+    """Catalog row for a bundle, resolved once at startup (G5).
+
+    Attributes:
+        id: Catalog ``model_id``.
+        name: Catalog model name.
+        alias: Catalog alias at the time the row was resolved.
+    """
+
+    id: uuid.UUID
+    name: str
+    alias: str | None
+
+
+def fallback_chain(default_format: ModelFormat) -> list[ModelFormat]:
+    """Return the formats to try in order: the default, then FP32 after INT8.
+
+    Only INT8 falls back, to FP32. FP32 never falls back to INT8, because
+    INT8 loses 9 to 21 points of top-1 on the classifiers on the target CPU
+    (Part 1 B4), which is a silent accuracy drop rather than a degradation.
+
+    Args:
+        default_format: The bundle's active default format.
+
+    Returns:
+        Formats in the order a request tries them.
+    """
+    if default_format == "int8":
+        return ["int8", "fp32"]
+    return [default_format]
+
+
 @dataclass
 class LoadedBundle:
-    """In-memory serving bundle with sessions for each available format."""
+    """In-memory serving bundle with sessions for each available format.
+
+    ``load_errors`` records formats whose ONNX graph failed to load (or, for
+    the default format, is missing). ``breakers`` holds one circuit breaker
+    per format, and ``catalog`` the catalog row resolved at startup (G5).
+    """
 
     name: str
     version: str
@@ -49,6 +89,30 @@ class LoadedBundle:
     bundle_dir: Path
     default_format: ModelFormat
     sessions: dict[ModelFormat, BundleSession] = field(default_factory=dict)
+    load_errors: dict[ModelFormat, str] = field(default_factory=dict)
+    breaker_settings: BreakerSettings = field(default_factory=BreakerSettings)
+    breakers: dict[ModelFormat, CircuitBreaker] = field(default_factory=dict)
+    catalog: CatalogEntry | None = None
+
+    def fallback_chain(self) -> list[ModelFormat]:
+        """Return the formats a request tries, in order (see :func:`fallback_chain`)."""
+        return fallback_chain(self.default_format)
+
+    def breaker_for(self, fmt: ModelFormat) -> CircuitBreaker:
+        """Return the circuit breaker for ``fmt``, creating it on first use.
+
+        Args:
+            fmt: Model format.
+
+        Returns:
+            The breaker shared by every request to this version and format.
+        """
+        breaker = self.breakers.get(fmt)
+        if breaker is None:
+            breaker = self.breakers.setdefault(
+                fmt, CircuitBreaker(self.breaker_settings)
+            )
+        return breaker
 
     @property
     def input_size(self) -> int:
@@ -526,22 +590,42 @@ def _load_bundle(bundle_dir: Path, *, settings: ServingSettings) -> LoadedBundle
 
     default_format = _resolve_default_format(name, payload, settings)
     sessions: dict[ModelFormat, BundleSession] = {}
+    load_errors: dict[ModelFormat, str] = {}
     for fmt_name, filename in FORMAT_FILENAMES.items():
         onnx_path = bundle_dir / filename
-        if not onnx_path.is_file():
-            continue
         fmt = _as_model_format(fmt_name)
-        sessions[fmt] = _create_session(
-            onnx_path,
-            fmt=fmt,
-            intra_op_num_threads=settings.intra_op_num_threads,
-        )
+        if not onnx_path.is_file():
+            if fmt == default_format:
+                load_errors[fmt] = f"{filename} not found"
+            continue
+        try:
+            sessions[fmt] = _create_session(
+                onnx_path,
+                fmt=fmt,
+                intra_op_num_threads=settings.intra_op_num_threads,
+            )
+        except BadBundleMetadata as exc:
+            # G5: a broken graph disables only its format; the fallback
+            # chain decides below whether the bundle can still serve.
+            load_errors[fmt] = str(exc)
+            logger.warning("Serving bundle %s/%s: %s", name, version, exc)
     if not sessions:
-        raise BadBundleMetadata(f"Bundle {bundle_dir} has no ONNX graphs")
-    if default_format not in sessions:
+        raise BadBundleMetadata(
+            f"Bundle {bundle_dir} has no loadable ONNX graphs; errors={load_errors}"
+        )
+    chain = fallback_chain(default_format)
+    if not any(fmt in sessions for fmt in chain):
         raise BadBundleMetadata(
             f"Bundle {name}/{version} default format {default_format!r} "
-            f"is missing; available={sorted(sessions)}"
+            f"is missing and has no fallback; available={sorted(sessions)}"
+        )
+    if default_format not in sessions:
+        logger.warning(
+            "Serving bundle %s/%s cannot load its default format %s; "
+            "serving the fallback format, marked degraded",
+            name,
+            version,
+            default_format,
         )
 
     return LoadedBundle(
@@ -554,6 +638,8 @@ def _load_bundle(bundle_dir: Path, *, settings: ServingSettings) -> LoadedBundle
         bundle_dir=bundle_dir,
         default_format=default_format,
         sessions=sessions,
+        load_errors=load_errors,
+        breaker_settings=settings.breaker,
     )
 
 

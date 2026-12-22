@@ -27,10 +27,10 @@ Metric names come from `api/middleware/monitoring.py`. `tests/monitoring/test_mo
 | `MLApiHighP95Latency` | p95 latency on `/api/v1/classify` or `/api/v1/detect` is above 1s for 10 minutes | warning |
 | `ModelHighP95InferenceLatency` | p95 model run time for a model, version and format is above 500ms for 10 minutes | warning |
 | `ModelFallbacks` | Any format fallback in the last 10 minutes | warning |
-| `ModelBreakerOpen` | An inference route returns at least 5 503s in 5 minutes, held for 2 minutes | critical |
+| `ModelBreakerOpen` | Every format a model version can use has an open circuit breaker, for 1 minute | critical |
 | `BatchQueueBacklog` | A batch queue stays above 50 jobs for 10 minutes | warning |
 
-`ModelBreakerOpen` uses inference 503s as a stand-in, because no breaker state metric exists yet. G5 returns 503 when a breaker is open and no fallback is left. The rule counts 503s per route rather than using a share, because a breaker is per model version and one model that is down can be a small share of a route's traffic. Until G5 keeps inference serving without Postgres, a database outage can fire it too. When G5 adds a breaker gauge to `api/middleware/monitoring.py`, switch the alert and the "Inference 503s" panel to it.
+`ModelBreakerOpen` reads G5's `model_breaker_open` gauge, which is 1 per model version and format while that breaker is open or half-open. A version tries INT8 then FP32 when its default is INT8, and FP32 alone otherwise; only those formats are exported, so the minimum over a version's formats is 1 exactly when no format can serve and requests get 503. Breakers are per worker, and the gauge merges workers with `livemax`. A Postgres outage no longer returns 503: inference keeps serving and only skips the prediction log, counted by `prediction_log_failures_total`.
 
 The thresholds suit the CPU laptop in the plan. Revisit them with the load-test numbers from H3.
 
@@ -41,7 +41,7 @@ The thresholds suit the CPU laptop in the plan. Revisit them with the load-test 
 - **Overview:** request rate, 5xx ratio, p95 latency on the inference routes, cache hit rate.
 - **Traffic:** requests by route and by status.
 - **Latency:** HTTP p50, p95 and p99 by route; inference p50 and p95 and inference rate by model, version and format.
-- **Errors and fallbacks:** 4xx and 5xx by route, format fallbacks, inference 503s.
+- **Errors and fallbacks:** 4xx and 5xx by route, format fallbacks, open circuit breakers.
 - **Cache, rate limits and queue:** cache hits and misses, rate-limit rejections by tier, batch queue depth.
 
-No code in `api/` calls the fallback, cache, rate-limit or queue helpers yet, so those panels and alerts stay empty until the PRs that call them merge: fallbacks in G5, cache in G10, rate-limit rejections in R4 (today's limiter does not call `inc_rate_limit_rejection`) and queue depth in G11.
+No code in `api/` calls the fallback, cache, rate-limit or queue helpers yet, so those panels and alerts stay empty until the PRs that call them merge: cache in G10, rate-limit rejections in R4 (today's limiter does not call `inc_rate_limit_rejection`) and queue depth in G11.

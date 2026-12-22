@@ -795,7 +795,7 @@
     {
       "type": "timeseries",
       "id": 17,
-      "title": "Inference 503s (breaker open or model unavailable)",
+      "title": "Open circuit breakers",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -808,7 +808,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
+          "unit": "none",
           "min": 0,
           "custom": {
             "drawStyle": "line",
@@ -840,11 +840,11 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (route) (rate(http_requests_total{route=~\"/api/v1/(classify|detect)\", status=\"503\"}[$__rate_interval]))",
-          "legendFormat": "{{route}}"
+          "expr": "max by (model, version, format) (model_breaker_open{model=~\"$model\"})",
+          "legendFormat": "{{model}} {{version}} {{format}}"
         }
       ],
-      "description": "Stand-in for breaker state until G5 exports a breaker metric. Alert ModelBreakerOpen fires when a route returns at least 5 503s in 5 minutes for 2 minutes."
+      "description": "1 while a model version's circuit breaker for that format is open or half-open (G5). Alert ModelBreakerOpen fires when every format of a version is open for 1 minute."
     },
     {
       "type": "row",
