@@ -34,6 +34,7 @@ Examples::
 from __future__ import annotations
 
 import argparse
+import gc
 import io
 import json
 import os
@@ -57,6 +58,7 @@ from PIL import Image  # noqa: E402
 from api.services.inference_service import run_classify, run_detect  # noqa: E402
 from api.services.model_service import ModelService  # noqa: E402
 from api.settings import load_api_settings  # noqa: E402
+from models.optimization.formats import onnx_artifact_files  # noqa: E402
 from models.serving_metadata import METADATA_NAME  # noqa: E402
 from scripts import run_load_test  # noqa: E402
 from tests.performance.load_support import base_image_bytes  # noqa: E402
@@ -153,8 +155,9 @@ def onnx_disk_bytes(path: Path) -> int:
     """Return the size on disk of an ONNX graph and its external-data files.
 
     Large models keep their weights in sidecar files (for example
-    ``model_fp32.onnx.data``) that the graph names in each tensor's
-    ``external_data`` ``location``. Those files are counted once each.
+    ``model_fp32.onnx.data``). The files come from
+    :func:`models.optimization.formats.onnx_artifact_files`, the walker the
+    benchmarks use, so both report the same size.
 
     Args:
         path: The ``.onnx`` graph file.
@@ -162,36 +165,9 @@ def onnx_disk_bytes(path: Path) -> int:
     Returns:
         Bytes of the graph plus every external-data file it references.
     """
-    import onnx
-
-    model = onnx.load(str(path), load_external_data=False)
-    locations: set[str] = set()
-
-    def visit(graph: onnx.GraphProto) -> None:
-        tensors = list(graph.initializer)
-        for node in graph.node:
-            for attr in node.attribute:
-                if attr.HasField("t"):
-                    tensors.append(attr.t)
-                tensors.extend(attr.tensors)
-                if attr.HasField("g"):
-                    visit(attr.g)
-                for subgraph in attr.graphs:
-                    visit(subgraph)
-        for tensor in tensors:
-            if tensor.data_location != onnx.TensorProto.EXTERNAL:
-                continue
-            for entry in tensor.external_data:
-                if entry.key == "location":
-                    locations.add(entry.value)
-
-    visit(model.graph)
-    total = path.stat().st_size
-    for location in sorted(locations):
-        sidecar = path.parent / location
-        if sidecar.is_file():
-            total += sidecar.stat().st_size
-    return total
+    return sum(
+        item.stat().st_size for item in onnx_artifact_files(path) if item.is_file()
+    )
 
 
 def _warm_up(service: ModelService, image: Image.Image, runs: int) -> None:
@@ -229,7 +205,12 @@ def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
     keep_alive: list[ModelService] = []
     rows: list[dict[str, Any]] = []
     graph_paths: list[list[Path]] = []
-    with tempfile.TemporaryDirectory(prefix="profile-models-") as view_root:
+    # ignore_cleanup_errors: a file still mapped by ONNX Runtime cannot be
+    # deleted on Windows; the sessions are released first, but a leftover
+    # temp copy must not fail the profile.
+    with tempfile.TemporaryDirectory(
+        prefix="profile-models-", ignore_cleanup_errors=True
+    ) as view_root:
         for name in model_names(root):
             view = Path(view_root) / name
             view.mkdir()
@@ -265,7 +246,13 @@ def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
                     "traced_mib": _delta(warmed, before, "traced_mib"),
                 }
             )
-    final = measure()
+        # Measure with every model loaded, then close the sessions while the
+        # view still exists: ONNX Runtime maps external-data files, and a
+        # copied (not linked) view could not be removed while they are open.
+        final = measure()
+        keep_alive.clear()
+        service = None  # the loop variable still holds the last model
+        gc.collect()
     for row, paths in zip(rows, graph_paths, strict=True):
         onnx_bytes = sum(onnx_disk_bytes(path) for path in paths)
         row["onnx_bytes"] = onnx_bytes
