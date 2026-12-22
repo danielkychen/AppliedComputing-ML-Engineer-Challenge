@@ -98,7 +98,11 @@ def create_predictions_batch(
     return [_read(row) for row, _created in results]
 
 
-@router.get("", response_model=list[PredictionRead])
+@router.get(
+    "",
+    response_model=list[PredictionRead],
+    dependencies=[Depends(require_api_key)],
+)
 def list_logged_predictions(
     session: DbSession,
     model_id: uuid.UUID | None = Query(default=None),
@@ -108,7 +112,7 @@ def list_logged_predictions(
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ) -> list[PredictionRead]:
-    """List predictions newest-first."""
+    """List predictions newest-first. Requires ``X-API-Key``."""
     try:
         rows = list_predictions(
             session,
@@ -127,12 +131,16 @@ def list_logged_predictions(
     return [_read(r) for r in rows]
 
 
-@router.get("/{prediction_id}", response_model=PredictionRead)
+@router.get(
+    "/{prediction_id}",
+    response_model=PredictionRead,
+    dependencies=[Depends(require_api_key)],
+)
 def get_prediction(
     prediction_id: uuid.UUID,
     session: DbSession,
 ) -> PredictionRead:
-    """Fetch one prediction by id."""
+    """Fetch one prediction by id. Requires ``X-API-Key``."""
     try:
         row = get_prediction_by_id(session, prediction_id)
     except PredictionNotFoundError as exc:

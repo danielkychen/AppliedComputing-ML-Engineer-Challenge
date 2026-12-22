@@ -28,3 +28,11 @@ startup. G2 always writes `default_format: fp32`. Override per model with
 `SERVING_FORMAT_OVERRIDES` (for example `yolov8n=int8`) so YOLO can serve INT8
 without rebuilding the bundle. `SERVING_INTRA_OP_NUM_THREADS` sets ONNX Runtime
 `intra_op_num_threads` (`0` keeps the runtime default).
+
+Several versions of one model can sit side by side under
+`serving/models/<name>/`. `GET /api/v1/models` lists each loaded model with its
+versions, formats, input size, load state and validate metrics. `/classify` and
+`/detect` take optional `model` and `version` form fields; without a version
+they use the one pinned in `SERVING_VERSION_PINS` (for example `resnet50=2`),
+else the newest. The response's `version` field says which version answered.
+An unknown model or version returns 404 listing the loaded choices.

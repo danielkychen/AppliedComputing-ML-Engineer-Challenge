@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 ModelTask = Literal["classification", "object_detection"]
 ModelFormat = Literal["fp32", "int8"]
+LoadState = Literal["loaded", "partial"]
 
 
 @dataclass
@@ -49,6 +50,35 @@ class LoadedBundle:
     default_format: ModelFormat
     sessions: dict[ModelFormat, BundleSession] = field(default_factory=dict)
 
+    @property
+    def input_size(self) -> int:
+        """Return the square model input size from ``metadata.json``."""
+        return int(self.metadata["input_size"])
+
+    @property
+    def declared_formats(self) -> list[str]:
+        """Return the formats ``metadata.json`` lists, in a stable order.
+
+        Bundles written before ``formats`` was recorded fall back to every
+        format the API knows how to load.
+        """
+        raw = self.metadata.get("formats")
+        if isinstance(raw, list):
+            declared = {str(item) for item in raw if str(item) in METADATA_FORMATS}
+            if declared:
+                return sorted(declared)
+        return sorted(FORMAT_FILENAMES)
+
+    @property
+    def load_state(self) -> LoadState:
+        """Return ``loaded`` when every declared format has a session.
+
+        ``partial`` means at least one declared format has no ONNX graph on
+        disk, so only the remaining formats can serve.
+        """
+        missing = set(self.declared_formats) - set(self.sessions)
+        return "partial" if missing else "loaded"
+
     def session_for(self, fmt: ModelFormat | None = None) -> BundleSession:
         """Return the session for ``fmt`` or the bundle's default format.
 
@@ -68,6 +98,54 @@ class LoadedBundle:
                 f"available={sorted(self.sessions)}"
             )
         return self.sessions[key]
+
+
+@dataclass(frozen=True)
+class VersionSummary:
+    """Registry view of one loaded model version.
+
+    Attributes:
+        version: Bundle version string.
+        model_id: Catalog ``model_id`` from ``metadata.json``.
+        formats: Formats declared in ``metadata.json``.
+        loaded_formats: Formats with an ONNX Runtime session.
+        default_format: Format served when a request names none.
+        input_size: Square model input size in pixels.
+        num_classes: Number of class labels.
+        load_state: ``loaded`` or ``partial`` (a declared format is missing).
+        validate_metrics: Validate metrics copied from ``metadata.json``.
+        is_default: Whether this version serves requests without a version.
+    """
+
+    version: str
+    model_id: str
+    formats: list[str]
+    loaded_formats: list[str]
+    default_format: str
+    input_size: int
+    num_classes: int
+    load_state: LoadState
+    validate_metrics: dict[str, Any]
+    is_default: bool
+
+
+@dataclass(frozen=True)
+class ModelSummary:
+    """Registry view of one model name and its loaded versions.
+
+    Attributes:
+        name: Bundle name.
+        task: ``classification`` or ``object_detection``.
+        default_version: Version served when a request names none.
+        pinned_version: Version pinned in ``SERVING_VERSION_PINS``, if any.
+        versions: Loaded versions, oldest first.
+    """
+
+    name: str
+    task: ModelTask
+    default_version: str
+    pinned_version: str | None
+    versions: list[VersionSummary]
 
 
 class ModelServiceError(RuntimeError):
@@ -122,7 +200,8 @@ class ModelService:
 
         Raises:
             BadBundleMetadata: A bundle fails schema or ONNX load.
-            ModelServiceError: Duplicate bundle names for one version.
+            ModelServiceError: Duplicate bundle names for one version, or a
+                version pin names a version that is not loaded.
         """
         resolved = settings or load_serving_settings()
         self._settings = resolved
@@ -155,12 +234,85 @@ class ModelService:
                 "(build with make serving-bundle MODEL=<name>)",
                 root,
             )
+        _check_version_pins(resolved.version_pins, loaded)
         self._bundles = loaded
         logger.info(
             "Loaded %s serving bundle(s) from %s",
             len(loaded),
             root,
         )
+
+    def versions_of(self, name: str) -> list[LoadedBundle]:
+        """Return the loaded versions of ``name``, oldest first.
+
+        Args:
+            name: Bundle name.
+
+        Returns:
+            Loaded bundles for ``name``; empty when none are loaded.
+        """
+        return sorted(
+            (bundle for bundle in self._bundles.values() if bundle.name == name),
+            key=_version_sort_key,
+        )
+
+    def default_version(self, name: str) -> LoadedBundle:
+        """Return the version of ``name`` that serves requests without a version.
+
+        The version pinned in ``SERVING_VERSION_PINS`` wins; otherwise the
+        newest loaded version does.
+
+        Args:
+            name: Bundle name.
+
+        Returns:
+            The default loaded bundle for ``name``.
+
+        Raises:
+            BundleNotFound: No version of ``name`` is loaded.
+        """
+        versions = self.versions_of(name)
+        if not versions:
+            available = sorted({bundle.name for bundle in self._bundles.values()})
+            raise BundleNotFound(
+                f"No loaded bundle named {name!r}; available={available}"
+            )
+        return self._default_among(name, versions)
+
+    def _default_among(self, name: str, bundles: list[LoadedBundle]) -> LoadedBundle:
+        """Return the pinned version of ``name`` in ``bundles``, else the newest."""
+        ordered = sorted(bundles, key=_version_sort_key)
+        pinned = self.settings.version_pins.get(name)
+        if pinned is not None:
+            for bundle in ordered:
+                if bundle.version == pinned:
+                    return bundle
+        return ordered[-1]
+
+    def list_models(self) -> list[ModelSummary]:
+        """Summarise every loaded model and its versions for ``GET /models``.
+
+        Returns:
+            One summary per model name, sorted by name.
+        """
+        summaries: list[ModelSummary] = []
+        names = sorted({bundle.name for bundle in self._bundles.values()})
+        for name in names:
+            versions = self.versions_of(name)
+            default = self.default_version(name)
+            summaries.append(
+                ModelSummary(
+                    name=name,
+                    task=default.task,
+                    default_version=default.version,
+                    pinned_version=self.settings.version_pins.get(name),
+                    versions=[
+                        _summarise_version(bundle, is_default=bundle is default)
+                        for bundle in versions
+                    ],
+                )
+            )
+        return summaries
 
     def get(
         self,
@@ -175,8 +327,9 @@ class ModelService:
         Args:
             task: Required task type (``classification`` or ``object_detection``).
             name: Optional bundle name.
-            version: Optional registry version. Defaults to the newest version
-                for ``name`` when omitted.
+            version: Optional registry version. Defaults to the version
+                pinned in ``SERVING_VERSION_PINS`` for ``name``, else the
+                newest loaded version.
             model_id: Optional catalog ``model_id`` from ``metadata.json``.
 
         Returns:
@@ -195,8 +348,10 @@ class ModelService:
         if model_id_v:
             by_id = [bundle for bundle in candidates if bundle.model_id == model_id_v]
             if not by_id:
+                available = sorted({bundle.name for bundle in candidates})
                 raise BundleNotFound(
-                    f"No loaded {task} bundle with model_id={model_id_v!r}"
+                    f"No loaded {task} bundle with model_id={model_id_v!r}; "
+                    f"available={available}"
                 )
             if name_v:
                 by_id = [bundle for bundle in by_id if bundle.name == name_v]
@@ -221,44 +376,113 @@ class ModelService:
                 raise BundleNotFound(
                     f"No loaded {task} bundle named {name_v!r}; available={available}"
                 )
-            if version_v:
-                match = next(
-                    (bundle for bundle in by_name if bundle.version == version_v),
-                    None,
-                )
-                if match is None:
-                    versions = sorted({bundle.version for bundle in by_name})
-                    raise BundleNotFound(
-                        f"No version {version_v!r} for {name_v!r}; available={versions}"
-                    )
-                return match
-            return _newest_version(by_name)
-
-        if version_v:
-            raise AmbiguousBundleRequest("version requires name or model_id")
+            return self._pick_version(name_v, by_name, version_v)
 
         if not candidates:
             raise BundleNotFound(f"No loaded {task} serving bundles")
         names = sorted({bundle.name for bundle in candidates})
         if len(names) > 1:
+            hint = "name or model_id" if not version_v else "name with version"
             raise AmbiguousBundleRequest(
-                f"Multiple {task} bundles loaded ({names}); pass name or model_id"
+                f"Multiple {task} bundles loaded ({names}); pass {hint}"
             )
-        return _newest_version(
-            [bundle for bundle in candidates if bundle.name == names[0]]
+        only = names[0]
+        return self._pick_version(
+            only,
+            [bundle for bundle in candidates if bundle.name == only],
+            version_v,
         )
 
+    def _pick_version(
+        self,
+        name: str,
+        bundles: list[LoadedBundle],
+        version: str | None,
+    ) -> LoadedBundle:
+        """Return ``version`` of ``name``, or its default when ``version`` is unset.
 
-def _newest_version(bundles: list[LoadedBundle]) -> LoadedBundle:
-    """Pick the newest version string (numeric when possible)."""
+        Raises:
+            BundleNotFound: ``version`` is not loaded; the message lists the
+                loaded versions.
+        """
+        if version is None:
+            return self._default_among(name, bundles)
+        match = next((bundle for bundle in bundles if bundle.version == version), None)
+        if match is None:
+            versions = [
+                bundle.version for bundle in sorted(bundles, key=_version_sort_key)
+            ]
+            raise BundleNotFound(
+                f"No version {version!r} for {name!r}; available={versions}"
+            )
+        return match
 
-    def sort_key(bundle: LoadedBundle) -> tuple[int, str]:
-        try:
-            return (0, f"{int(bundle.version):020d}")
-        except ValueError:
-            return (1, bundle.version)
 
-    return sorted(bundles, key=sort_key)[-1]
+def _version_sort_key(bundle: LoadedBundle) -> tuple[int, int, str]:
+    """Order versions oldest first: numeric versions by value, then others.
+
+    ``make serving-bundle`` writes catalog version numbers, so numeric
+    versions compare as integers (``10`` is newer than ``9``). Non-numeric
+    versions sort after numeric ones, by string.
+    """
+    try:
+        return (0, int(bundle.version), "")
+    except ValueError:
+        return (1, 0, bundle.version)
+
+
+def _summarise_version(bundle: LoadedBundle, *, is_default: bool) -> VersionSummary:
+    """Build the ``GET /models`` view of one loaded bundle."""
+    metrics = bundle.metadata.get("validate_metrics")
+    return VersionSummary(
+        version=bundle.version,
+        model_id=bundle.model_id,
+        formats=bundle.declared_formats,
+        loaded_formats=sorted(bundle.sessions),
+        default_format=bundle.default_format,
+        input_size=bundle.input_size,
+        num_classes=len(bundle.class_labels),
+        load_state=bundle.load_state,
+        validate_metrics=dict(metrics) if isinstance(metrics, dict) else {},
+        is_default=is_default,
+    )
+
+
+def _check_version_pins(
+    pins: dict[str, str],
+    loaded: dict[tuple[str, str], LoadedBundle],
+) -> None:
+    """Fail startup when a pin names a version that is not loaded.
+
+    A pin for a model with no loaded bundle at all only logs a warning, so
+    a shared config can pin models that this instance does not serve.
+
+    Raises:
+        ModelServiceError: A pinned model is loaded but not at that version.
+    """
+    for name, version in sorted(pins.items()):
+        versions = sorted(
+            (
+                bundle
+                for (bundle_name, _), bundle in loaded.items()
+                if bundle_name == name
+            ),
+            key=_version_sort_key,
+        )
+        if not versions:
+            logger.warning(
+                "SERVING_VERSION_PINS pins %s=%s but no %s bundle is loaded",
+                name,
+                version,
+                name,
+            )
+            continue
+        if all(bundle.version != version for bundle in versions):
+            available = [bundle.version for bundle in versions]
+            raise ModelServiceError(
+                f"SERVING_VERSION_PINS pins {name}={version}, but that version is "
+                f"not loaded; available={available}"
+            )
 
 
 def _as_model_task(value: object) -> ModelTask:
