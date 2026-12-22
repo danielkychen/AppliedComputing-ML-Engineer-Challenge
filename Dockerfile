@@ -30,7 +30,8 @@ RUN uv pip install --system --no-cache \
     "psycopg[binary]>=3.2.0" \
     "pyyaml>=6.0" \
     "alembic>=1.11" \
-    "redis>=5.0"
+    "redis>=5.2" \
+    "limits>=5.8.0"
 
 COPY api/ /app/api/
 COPY models/__init__.py /app/models/__init__.py

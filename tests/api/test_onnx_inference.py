@@ -155,7 +155,11 @@ IMAGE_ALLOWED_IMPORTS = frozenset(
         "yaml",  # pyyaml
         "alembic",
         "redis",
+        "limits",
         # Hard transitive imports of the packages above.
+        "deprecated",  # limits
+        "wrapt",  # limits, via deprecated
+        "packaging",  # limits
         "starlette",
         "pydantic",
         "pydantic_core",
