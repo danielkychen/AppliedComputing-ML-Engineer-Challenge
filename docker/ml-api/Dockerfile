@@ -55,8 +55,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UVICORN_WORKERS=1 \
     PORT=8000
 
-# Code stays owned by root, so the app user can read but not change it.
-RUN useradd --system --uid 10001 --no-create-home --home-dir /app \
+# Code stays owned by root, so the app user can read but not change it. The
+# group gets gid 10001 too, so USER 10001:10001 names a real group (Celery in
+# the worker image warns about superuser privileges for an unknown gid).
+RUN groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /app \
         --shell /usr/sbin/nologin appuser \
     && mkdir -p /app/serving/models
 

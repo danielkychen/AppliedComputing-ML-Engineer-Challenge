@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down part1 part1-report demo requirements check-requirements _requirements-export
+.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down worker-image part1 part1-report demo requirements check-requirements _requirements-export
 
 # Linux CPU wheels from uv.lock. pip needs the same index or it looks on PyPI.
 PYTORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
@@ -175,6 +175,10 @@ api-up: ## Build the ml-api image (docker/ml-api) and start it with Compose post
 
 api-down: ## Stop the Compose ml-api service (Postgres left running; use db-down to stop it)
 	docker compose stop api
+
+worker-image: ## Build the ml-api image, then the Celery worker image on top of it (docker/worker)
+	docker build -f docker/ml-api/Dockerfile -t ml-api .
+	docker build -f docker/worker/Dockerfile -t worker .
 
 check-all: ## Run format, lint, docstrings, and tests
 	$(MAKE) format

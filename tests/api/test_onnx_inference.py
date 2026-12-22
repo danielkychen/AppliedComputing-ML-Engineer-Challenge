@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import re
 import shutil
 import subprocess
@@ -139,6 +140,7 @@ def test_yolo_nms_returns_expected_boxes() -> None:
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ML_API_DOCKERFILE = REPO_ROOT / "docker" / "ml-api" / "Dockerfile"
+WORKER_DOCKERFILE = REPO_ROOT / "docker" / "worker" / "Dockerfile"
 SERVE_GROUP = "serve"
 
 
@@ -205,14 +207,63 @@ def serve_group_import_names() -> frozenset[str]:
     return frozenset(imports)
 
 
-def ml_api_image_copies() -> list[str]:
-    """Return the repo paths the ml-api Dockerfile copies into ``/app``."""
+def dockerfile_instructions(path: Path) -> list[tuple[str, str]]:
+    """Return ``(INSTRUCTION, arguments)`` pairs of a Dockerfile.
+
+    Comments and blank lines are dropped and backslash continuations joined,
+    so a multi-line ``RUN`` or ``HEALTHCHECK`` comes back as one entry.
+    """
+    instructions: list[tuple[str, str]] = []
+    pending = ""
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        keyword, _, args = (pending + line).partition(" ")
+        instructions.append((keyword.upper(), " ".join(args.split())))
+        pending = ""
+    return instructions
+
+
+def dockerfile_base_images(path: Path) -> list[str]:
+    """Return each stage's ``FROM`` image with global ``ARG`` defaults expanded."""
+    defaults: dict[str, str] = {}
+    bases: list[str] = []
+    for keyword, args in dockerfile_instructions(path):
+        if keyword == "ARG" and not bases:
+            name, _, value = args.partition("=")
+            defaults[name] = value
+        elif keyword == "FROM":
+            image = args.split()[0]
+            bases.append(re.sub(r"\$\{(\w+)\}", lambda m: defaults[m[1]], image))
+    return bases
+
+
+def dockerfile_installs(path: Path) -> list[str]:
+    """Return the ``RUN`` arguments of a Dockerfile that install packages."""
+    return [
+        args
+        for keyword, args in dockerfile_instructions(path)
+        if keyword == "RUN" and re.search(r"\buv sync\b|\bpip install\b", args)
+    ]
+
+
+def dockerfile_app_copies(path: Path) -> list[str]:
+    """Return the repo paths a Dockerfile copies into ``/app``."""
     copies = []
-    for line in ML_API_DOCKERFILE.read_text().splitlines():
-        match = re.fullmatch(r"COPY (\S+) /app/\S*", line.strip())
-        if match:
+    for keyword, args in dockerfile_instructions(path):
+        match = re.fullmatch(r"(\S+) /app/\S*", args)
+        if keyword == "COPY" and match:
             copies.append(match.group(1).rstrip("/"))
     return copies
+
+
+def ml_api_image_copies() -> list[str]:
+    """Return the repo paths the ml-api Dockerfile copies into ``/app``."""
+    return dockerfile_app_copies(ML_API_DOCKERFILE)
 
 
 # Packages ``api.main`` may import: the locked ``serve`` group that the image
@@ -384,6 +435,42 @@ def test_ml_api_dockerfile_installs_serve_group_and_copies_api_files() -> None:
     )
     # The root Dockerfile builds the same image (``make api-up``, the brief).
     assert (REPO_ROOT / "Dockerfile").resolve() == ML_API_DOCKERFILE.resolve()
+    # I1's BuildKit cache mount, which the worker image reuses through it.
+    (install,) = dockerfile_installs(ML_API_DOCKERFILE)
+    assert install.startswith("--mount=type=cache,target=/root/.cache/uv uv sync")
+    # USER 10001:10001 names a real group (Celery warns on an unknown gid).
+    run_lines = [a for k, a in dockerfile_instructions(ML_API_DOCKERFILE) if k == "RUN"]
+    assert any("groupadd --system --gid 10001 appuser" in a for a in run_lines)
+    assert ("USER", "10001:10001") in dockerfile_instructions(ML_API_DOCKERFILE)
+
+
+def test_worker_dockerfile_reuses_ml_api_image_install_and_copies() -> None:
+    """The worker image starts from ml-api, so it installs and copies the same."""
+    assert dockerfile_base_images(WORKER_DOCKERFILE) == ["ml-api"]
+    own = [keyword for keyword, _ in dockerfile_instructions(WORKER_DOCKERFILE)]
+    assert not {"RUN", "COPY", "ADD"} & set(own)
+    # So the image's one install is ml-api's serve-group sync and its /app files
+    # are ml-api's, which the test above checks and the import test loads
+    # ``api.worker`` from.
+    installs = dockerfile_installs(ML_API_DOCKERFILE) + dockerfile_installs(
+        WORKER_DOCKERFILE
+    )
+    (install,) = installs
+    assert f"uv sync --frozen --only-group {SERVE_GROUP}" in install
+    worker_copies = ml_api_image_copies() + dockerfile_app_copies(WORKER_DOCKERFILE)
+    assert sorted(worker_copies) == sorted(ml_api_image_copies())
+
+
+def test_worker_dockerfile_runs_celery_as_non_root_with_ping_healthcheck() -> None:
+    instructions = dict(dockerfile_instructions(WORKER_DOCKERFILE))
+    assert instructions["USER"] == "10001:10001"
+    entrypoint = json.loads(instructions["ENTRYPOINT"])
+    assert entrypoint[:4] == ["celery", "-A", "api.worker", "worker"]
+    assert json.loads(instructions["CMD"]) == []
+    healthcheck = instructions["HEALTHCHECK"]
+    assert "CMD celery -A api.worker inspect ping" in healthcheck
+    # Pings this container's node (Celery's default name), not any worker.
+    assert '--destination "celery@${HOSTNAME}"' in healthcheck
 
 
 def test_tiny_model_p50_latency_under_one_second(tmp_path: Path) -> None:
