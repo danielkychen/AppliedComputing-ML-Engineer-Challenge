@@ -15,13 +15,13 @@ from fastapi.testclient import TestClient
 from api.services.batch_service import batch_item_idempotency_key
 from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session
+from tests.conftest import wait_for
 from tests.integration.conftest import (
     BATCH_INLINE_MAX_IMAGES,
     CLASSIFIER,
     CeleryWorker,
     RedisKeys,
     random_jpeg,
-    wait_for,
 )
 
 # The worker imports the app and loads ONNX Runtime before its first task.

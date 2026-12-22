@@ -2,19 +2,24 @@
 
 Existing suites under ``tests/models`` and ``tests/api`` keep their own
 fixtures. New layers should use the helpers here: SQLite catalog, fakeredis,
-a throwaway Postgres database, and a real Redis server.
+a throwaway Postgres database, a real Redis server, free ports, and polling
+(``wait_for``, ``wait_for_health``).
 """
 
 from __future__ import annotations
 
 import os
+import socket
+import subprocess
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import fakeredis
 import pytest
 import redis
+import requests
 import yaml
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -39,6 +44,8 @@ _POSTGRES_CONNECT_TIMEOUT_S = 2
 _REDIS_CONNECT_TIMEOUT_S = 2
 ENV_REDIS_URL = "REDIS_URL"
 _THROWAWAY_DB_PREFIX = "mlops_test_"
+_HEALTH_TIMEOUT_S = 90.0
+_HEALTH_REQUEST_TIMEOUT_S = 2.0
 
 
 def pytest_collection_modifyitems(
@@ -63,6 +70,62 @@ def pytest_collection_modifyitems(
         marker_name = _LAYER_MARKERS.get(relative.parts[0])
         if marker_name is not None:
             item.add_marker(getattr(pytest.mark, marker_name))
+
+
+def free_port() -> int:
+    """Return a TCP port that is free on 127.0.0.1 right now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def wait_for(
+    predicate: Callable[[], bool], *, timeout_s: float, interval_s: float = 0.25
+) -> bool:
+    """Poll ``predicate`` until it returns ``True`` or ``timeout_s`` passes.
+
+    Args:
+        predicate: Condition to poll.
+        timeout_s: Seconds to wait in total.
+        interval_s: Seconds between polls.
+
+    Returns:
+        Whether the predicate became true in time.
+    """
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval_s)
+    return predicate()
+
+
+def wait_for_health(
+    url: str,
+    process: subprocess.Popen[bytes] | None = None,
+    *,
+    timeout_s: float = _HEALTH_TIMEOUT_S,
+) -> None:
+    """Poll ``GET {url}/health`` until it answers 200, or fail the test.
+
+    Args:
+        url: Base URL of the API, or of a gateway in front of it.
+        process: The server process, when the test started one; the wait
+            fails fast if it exits.
+        timeout_s: Seconds to wait in total.
+    """
+
+    def healthy() -> bool:
+        if process is not None and process.poll() is not None:
+            pytest.fail(f"API process exited with code {process.returncode}")
+        try:
+            response = requests.get(f"{url}/health", timeout=_HEALTH_REQUEST_TIMEOUT_S)
+        except requests.RequestException:
+            return False
+        return response.status_code == 200
+
+    if not wait_for(healthy, timeout_s=timeout_s):
+        pytest.fail(f"API at {url} did not become healthy in {timeout_s}s")
 
 
 def postgres_url_is_configured() -> bool:
