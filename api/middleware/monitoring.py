@@ -85,12 +85,13 @@ RATE_LIMIT_REJECTIONS_TOTAL = Counter(
     labelnames=("tier",),
 )
 
-# Batch job queue depth (G11). livesum so multi-worker gauges add if needed.
+# Batch job queue depth (G11). Every API process reads the same count from
+# Redis, so the multiprocess merge keeps the latest value instead of a sum.
 BATCH_QUEUE_DEPTH = Gauge(
     "batch_queue_depth",
     "Depth of the batch job queue.",
     labelnames=("queue",),
-    multiprocess_mode="livesum",
+    multiprocess_mode="livemostrecent",
 )
 
 

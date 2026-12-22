@@ -57,6 +57,11 @@ ENV_REDIS_URL = "REDIS_URL"
 ENV_RATE_LIMIT_WINDOW_SECONDS = "RATE_LIMIT_WINDOW_SECONDS"
 ENV_RATE_LIMIT_TIERS = "RATE_LIMIT_TIERS"
 
+ENV_CELERY_BROKER_URL = "CELERY_BROKER_URL"
+ENV_CELERY_RESULT_BACKEND = "CELERY_RESULT_BACKEND"
+ENV_BATCH_INLINE_MAX_IMAGES = "BATCH_INLINE_MAX_IMAGES"
+ENV_BATCH_RESULT_TTL_SECONDS = "BATCH_RESULT_TTL_SECONDS"
+
 DEFAULT_TIER = "free"
 KNOWN_TIERS = frozenset({"free", "pro", "internal"})
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
@@ -75,6 +80,8 @@ _DEFAULT_MAX_IMAGE_SIDE = 4096
 _DEFAULT_MAX_IMAGE_PIXELS = 89_478_485
 _DEFAULT_MAX_BATCH_IMAGES = 100
 _DEFAULT_MAX_BATCH_BYTES = 50 * 1024 * 1024
+_DEFAULT_BATCH_INLINE_MAX_IMAGES = 8
+_DEFAULT_BATCH_RESULT_TTL_SECONDS = 24 * 60 * 60
 
 
 def _blank_to_none(value: Any) -> Any:
@@ -299,8 +306,27 @@ class RateLimitSettings:
     redis_url: str
 
 
+@dataclass(frozen=True)
+class BatchSettings:
+    """Resolved batch-job configuration (G11).
+
+    Attributes:
+        inline_max_images: Batches with at most this many images run inside
+            the request; larger ones go to the Celery worker.
+        result_ttl_seconds: Expiry for stored batch inputs, progress and
+            results in Redis (and for Celery task results).
+        broker_url: Celery broker URL.
+        result_backend: Celery result backend URL.
+    """
+
+    inline_max_images: int
+    result_ttl_seconds: int
+    broker_url: str
+    result_backend: str
+
+
 class ApiSettings(BaseSettings):
-    """Serving, upload, API-key, rate-limit and Redis settings.
+    """Serving, upload, API-key, rate-limit, Redis and batch settings.
 
     Field names map to the historical environment variables
     (``serving_models_dir`` ← ``SERVING_MODELS_DIR``, and so on). Unknown
@@ -335,6 +361,11 @@ class ApiSettings(BaseSettings):
     rate_limit_window_seconds: int = Field(default=DEFAULT_WINDOW_SECONDS)
     rate_limit_tiers: str = Field(default="")
 
+    celery_broker_url: str = Field(default="")
+    celery_result_backend: str = Field(default="")
+    batch_inline_max_images: int = Field(default=_DEFAULT_BATCH_INLINE_MAX_IMAGES)
+    batch_result_ttl_seconds: int = Field(default=_DEFAULT_BATCH_RESULT_TTL_SECONDS)
+
     _format_overrides: dict[str, str] = PrivateAttr(default_factory=dict)
     _version_pins: dict[str, str] = PrivateAttr(default_factory=dict)
     _api_key_store: dict[str, str] = PrivateAttr(default_factory=dict)
@@ -362,6 +393,8 @@ class ApiSettings(BaseSettings):
         "api_keys",
         "api_keys_file",
         "rate_limit_tiers",
+        "celery_broker_url",
+        "celery_result_backend",
         mode="before",
     )
     @classmethod
@@ -472,6 +505,26 @@ class ApiSettings(BaseSettings):
             raise ValueError(f"{ENV_RATE_LIMIT_WINDOW_SECONDS} must be positive")
         return parsed
 
+    @field_validator("batch_inline_max_images", mode="before")
+    @classmethod
+    def _batch_inline_max_images(cls, value: Any) -> int:
+        return _parse_positive_int(
+            ENV_BATCH_INLINE_MAX_IMAGES,
+            value,
+            _DEFAULT_BATCH_INLINE_MAX_IMAGES,
+            strip_comment=True,
+        )
+
+    @field_validator("batch_result_ttl_seconds", mode="before")
+    @classmethod
+    def _batch_result_ttl_seconds(cls, value: Any) -> int:
+        return _parse_positive_int(
+            ENV_BATCH_RESULT_TTL_SECONDS,
+            value,
+            _DEFAULT_BATCH_RESULT_TTL_SECONDS,
+            strip_comment=True,
+        )
+
     @model_validator(mode="after")
     def _parse_derived(self) -> Self:
         """Parse overrides, key sources and tier limits after field validation."""
@@ -527,6 +580,20 @@ class ApiSettings(BaseSettings):
             window_seconds=self.rate_limit_window_seconds,
             tier_limits=dict(self._tier_limits),
             redis_url=self.redis_url,
+        )
+
+    @property
+    def batch(self) -> BatchSettings:
+        """Return batch-job limits and the Celery broker and backend URLs.
+
+        Blank ``CELERY_BROKER_URL`` and ``CELERY_RESULT_BACKEND`` fall back
+        to ``REDIS_URL``.
+        """
+        return BatchSettings(
+            inline_max_images=self.batch_inline_max_images,
+            result_ttl_seconds=self.batch_result_ttl_seconds,
+            broker_url=self.celery_broker_url.strip() or self.redis_url,
+            result_backend=self.celery_result_backend.strip() or self.redis_url,
         )
 
     @property

@@ -7,6 +7,8 @@ requires-python = ">=3.12"
 dependencies = [
     "albumentations>=2.0.8",
     "alembic>=1.20.1",
+    # Plain celery: redis is listed below, and the [redis] extra pins packaging.
+    "celery>=5.5",
     "fastapi>=0.115",
     "limits>=5.8.0",
     "mlflow>=3.18.0",

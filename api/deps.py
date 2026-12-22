@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import HTTPException, Request, status
 from sqlmodel import Session
 
+from api.services.batch_service import BatchJobStore, batch_store_from_settings
 from api.services.model_service import ModelService
 from api.settings import ApiSettings, load_api_settings
 from models.db.session import get_engine
@@ -98,3 +99,20 @@ def get_model_service(request: Request) -> ModelService:
     if service is None:
         raise RuntimeError("ModelService is not loaded on app.state")
     return service
+
+
+def get_batch_store(request: Request) -> BatchJobStore:
+    """Return the Redis batch job store (G11) from app state.
+
+    Args:
+        request: Current request; the store is created at startup.
+
+    Returns:
+        The process ``BatchJobStore``, built from settings when startup did
+        not attach one.
+    """
+    store = getattr(request.app.state, "batch_store", None)
+    if store is None:
+        store = batch_store_from_settings(resolve_api_settings(request.app))
+        request.app.state.batch_store = store
+    return store
