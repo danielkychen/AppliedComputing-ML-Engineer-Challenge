@@ -20,7 +20,7 @@ from typing import Literal
 import redis.asyncio as redis_asyncio
 from redis.exceptions import RedisError
 
-from api.services.fallback import ServingStatus, bundle_status
+from api.services.fallback import ServingStatus, publish_version_state
 from api.services.model_service import ModelService
 from models.db.session import ping_db
 from models.db.settings import DatabaseSettings
@@ -122,6 +122,10 @@ async def check_redis(url: str, *, timeout: float = PING_TIMEOUT_SECONDS) -> Red
 def model_health(service: ModelService | None) -> list[ModelHealth]:
     """Return the serving status of every loaded model version.
 
+    Also refreshes this worker's ``model_version_unavailable`` gauge, so a
+    version whose cool-down has passed stops reading as unavailable even
+    before its next request.
+
     Args:
         service: The model registry, or ``None`` before startup loads it.
 
@@ -132,7 +136,7 @@ def model_health(service: ModelService | None) -> list[ModelHealth]:
         return []
     entries: list[ModelHealth] = []
     for bundle in service.bundles:
-        status = bundle_status(bundle)
+        status = publish_version_state(bundle)
         entries.append(
             ModelHealth(
                 model=bundle.name,

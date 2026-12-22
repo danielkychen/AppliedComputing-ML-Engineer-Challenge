@@ -97,20 +97,21 @@ groups:
           description: "The preferred format failed and requests were served by the fallback format in the last 10 minutes."
 
       - alert: ModelBreakerOpen
-        # model_breaker_open is 1 per model version and format while that
-        # format's breaker is open or half-open (G5). Only formats a version
-        # tries are exported (INT8 then FP32, or FP32 alone), so when the
-        # minimum over a version's formats is 1, every format it can use is
-        # open and requests to it get 503. An open INT8 breaker alone, with
-        # FP32 serving, is covered by ModelFallbacks instead.
+        # model_version_unavailable is 1 in a worker when no format of that
+        # model version can serve there: every format it can use has an
+        # open breaker or failed to load (G5). Breakers are per worker, so
+        # each worker decides this itself and the multiprocess merge keeps
+        # the max: the alert fires when any worker cannot serve the version,
+        # because requests routed to that worker get 503. An open INT8
+        # breaker with FP32 still serving is covered by ModelFallbacks.
         expr: |
-          min by (model, version) (model_breaker_open) == 1
+          max by (model, version) (model_version_unavailable) == 1
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "{{ $labels.model }} {{ $labels.version }} has no format serving (circuit breaker open)"
-          description: "Every format of {{ $labels.model }} {{ $labels.version }} has an open circuit breaker, so its inference requests get 503 with Retry-After. Check /api/v1/health for the reasons."
+          description: "At least one API worker has no format of {{ $labels.model }} {{ $labels.version }} that can serve (circuit breakers open), so requests it receives for that version get 503 with Retry-After. Check /api/v1/health for the reasons."
 
       - alert: BatchQueueBacklog
         expr: max by (queue) (batch_queue_depth) > 50

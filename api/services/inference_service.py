@@ -687,10 +687,23 @@ def _map_letterbox_to_original(
 
 
 def _set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> None:
-    """Record model, version and format on request state for the access log."""
+    """Record model, version and format on request state for the access log.
+
+    The format is the one expected before the run; :func:`_set_access_log_result`
+    replaces it with the format that answered.
+    """
     request.state.model = bundle.name
     request.state.version = bundle.version
     request.state.format = serving_format(bundle)
+
+
+def _set_access_log_result(
+    request: RequestWithState, prediction: dict[str, Any]
+) -> None:
+    """Record the format that answered, and whether it was a fallback (G5)."""
+    if prediction.get("format"):
+        request.state.format = prediction["format"]
+    request.state.degraded = bool(prediction.get("degraded", False))
 
 
 def run_inference(
@@ -754,6 +767,8 @@ def run_inference(
         return response_from_replay(row=row, catalog=catalog)
 
     prediction, confidence, latency_ms = run(bundle, image)
+    if request is not None:
+        _set_access_log_result(request, prediction)
     row, created = log_inference_prediction(
         session,
         bundle=bundle,

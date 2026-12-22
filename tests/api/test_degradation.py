@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -131,47 +132,137 @@ def start_api(
 # --- Circuit breaker ---------------------------------------------------------
 
 
-def test_breaker_opens_after_failures_in_window_and_recovers() -> None:
-    clock = FakeClock()
-    breaker = CircuitBreaker(
-        BreakerSettings(failure_threshold=3, window_seconds=10, cooldown_seconds=30),
+def _breaker(clock: FakeClock, *, threshold: int = 3) -> CircuitBreaker:
+    return CircuitBreaker(
+        BreakerSettings(
+            failure_threshold=threshold, window_seconds=10, cooldown_seconds=30
+        ),
         clock=clock,
     )
-    breaker.record_failure()
-    breaker.record_failure()
+
+
+def _fail(breaker: CircuitBreaker) -> None:
+    ticket = breaker.acquire()
+    assert ticket is not None
+    breaker.record_failure(ticket)
+
+
+def _succeed(breaker: CircuitBreaker) -> None:
+    ticket = breaker.acquire()
+    assert ticket is not None
+    breaker.record_success(ticket)
+
+
+def test_breaker_opens_after_failures_in_window_and_recovers() -> None:
+    clock = FakeClock()
+    breaker = _breaker(clock)
+    _fail(breaker)
+    _fail(breaker)
     assert breaker.state == "closed"
-    breaker.record_failure()
+    _fail(breaker)
     assert breaker.state == "open"
-    assert not breaker.allow()
+    assert breaker.acquire() is None
+    assert not breaker.available
     assert breaker.retry_after_seconds() == 30
 
     clock.now += 29.5
     assert breaker.retry_after_seconds() == 1
     clock.now += 0.5
     assert breaker.state == "half_open"
-    assert breaker.allow()
-    breaker.record_failure()
-    assert breaker.state == "open", "a failed trial reopens at once"
+    probe = breaker.acquire()
+    assert probe is not None and probe.probe
+    breaker.record_failure(probe)
+    assert breaker.state == "open", "a failed probe reopens at once"
 
     clock.now += 30
-    breaker.record_success()
+    _succeed(breaker)
     assert breaker.state == "closed"
     assert breaker.retry_after_seconds() == 0
 
 
 def test_breaker_ignores_failures_outside_the_window() -> None:
     clock = FakeClock()
-    breaker = CircuitBreaker(
-        BreakerSettings(failure_threshold=2, window_seconds=10, cooldown_seconds=5),
-        clock=clock,
-    )
-    breaker.record_failure()
+    breaker = _breaker(clock, threshold=2)
+    _fail(breaker)
     clock.now += 11
-    breaker.record_failure()
+    _fail(breaker)
     assert breaker.state == "closed"
     clock.now += 1
-    breaker.record_failure()
+    _fail(breaker)
     assert breaker.state == "open"
+
+
+def test_intermittent_failures_inside_the_window_open_the_breaker() -> None:
+    """Successes in the closed state do not reset the failure window."""
+    clock = FakeClock()
+    breaker = _breaker(clock)
+    for _ in range(2):
+        _fail(breaker)
+        clock.now += 1
+        _succeed(breaker)
+        _succeed(breaker)
+        clock.now += 1
+    assert breaker.state == "closed"
+    _fail(breaker)
+    assert breaker.state == "open"
+
+
+def test_late_success_does_not_close_a_breaker_that_opened_meanwhile() -> None:
+    clock = FakeClock()
+    breaker = _breaker(clock, threshold=2)
+    slow = breaker.acquire()
+    assert slow is not None
+    _fail(breaker)
+    _fail(breaker)
+    assert breaker.state == "open"
+
+    breaker.record_success(slow)
+    assert breaker.state == "open"
+    assert breaker.retry_after_seconds() == 30
+
+    # A late failure from before the opening does not count twice either.
+    clock.now += 30
+    breaker.record_failure(slow)
+    assert breaker.state == "half_open"
+
+
+def test_only_one_half_open_probe_runs_at_a_time() -> None:
+    clock = FakeClock()
+    breaker = _breaker(clock, threshold=1)
+    _fail(breaker)
+    clock.now += 30
+
+    probe = breaker.acquire()
+    assert probe is not None and probe.probe
+    assert breaker.acquire() is None, "others wait until the probe reports"
+    assert not breaker.available
+    assert breaker.retry_after_seconds() == 1
+
+    breaker.record_success(probe)
+    assert breaker.state == "closed"
+    assert breaker.available
+    first = breaker.acquire()
+    second = breaker.acquire()
+    assert first is not None and second is not None
+    assert not first.probe and not second.probe
+
+
+def test_a_probe_that_never_reports_is_given_up_after_a_cooldown() -> None:
+    clock = FakeClock()
+    breaker = _breaker(clock, threshold=1)
+    _fail(breaker)
+    clock.now += 30
+    lost = breaker.acquire()
+    assert lost is not None and lost.probe
+
+    clock.now += 30
+    replacement = breaker.acquire()
+    assert replacement is not None and replacement.probe
+    breaker.record_success(replacement)
+    assert breaker.state == "closed"
+
+    breaker.record_failure(lost)
+    assert breaker.state == "closed", "the abandoned probe is from an old generation"
 
 
 def test_breaker_settings_load_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,6 +336,70 @@ def test_int8_runtime_failures_fall_back_then_open_its_breaker(
     assert failing.calls == 2, "the open breaker skips INT8 on the third request"
     assert bundle.breaker_for("int8").state == "open"
     assert _sample("model_breaker_open", model=name, version="1", format="int8") == 1
+
+
+def test_access_log_names_the_format_that_answered(
+    tmp_path: Path, start_api
+) -> None:
+    """After an INT8 failure the access line says fp32 and degraded, not int8."""
+    from api.utils.logging import ACCESS_LOGGER_NAME
+
+    name = "g5_access_log"
+    client = start_api(_bundle(tmp_path, name, default_format="int8"))
+    bundle = client.app.state.model_service.get(task="classification", name=name)
+    bundle.sessions["int8"].session = FailingSession()
+
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    collect = _Collect()
+    logger = logging.getLogger(ACCESS_LOGGER_NAME)
+    saved = (logger.level, logger.disabled)
+    logger.disabled = False
+    logger.setLevel(logging.INFO)
+    logger.addHandler(collect)
+    try:
+        response = _classify(client, name)
+    finally:
+        logger.removeHandler(collect)
+        logger.setLevel(saved[0])
+        logger.disabled = saved[1]
+
+    assert response.status_code == 200, response.text
+    [record] = [r for r in records if getattr(r, "path", None) == "/api/v1/classify"]
+    assert record.model == name
+    assert record.format == "fp32"
+    assert record.degraded is True
+
+
+def test_version_unavailable_gauge_is_decided_per_worker(
+    tmp_path: Path, start_api
+) -> None:
+    """The gauge is 1 only when every format this worker can use is open."""
+    name = "g5_version_gauge"
+    client = start_api(
+        _bundle(tmp_path, name, default_format="int8"), SERVING_BREAKER_FAILURES="1"
+    )
+    bundle = client.app.state.model_service.get(task="classification", name=name)
+    labels = {"model": name, "version": "1"}
+
+    bundle.sessions["int8"].session = FailingSession()
+    assert _classify(client, name).status_code == 200
+    assert bundle.breaker_for("int8").state == "open"
+    assert _sample("model_breaker_open", format="int8", **labels) == 1
+    assert _sample("model_version_unavailable", **labels) == 0, "fp32 still serves"
+
+    bundle.sessions["fp32"].session = FailingSession()
+    assert _classify(client, name).status_code == 503
+    assert _sample("model_version_unavailable", **labels) == 1
+
+    for fmt in ("int8", "fp32"):
+        bundle.breakers[fmt] = CircuitBreaker(bundle.breaker_settings)
+    client.get("/api/v1/health")
+    assert _sample("model_version_unavailable", **labels) == 0, "health refreshes it"
 
 
 def test_repeated_failures_open_breaker_and_return_503_with_retry_after(

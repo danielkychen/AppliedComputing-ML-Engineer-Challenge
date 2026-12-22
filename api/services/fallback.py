@@ -24,6 +24,7 @@ from api.middleware.monitoring import (
     inc_fallback,
     observe_inference_duration,
     set_breaker_open,
+    set_model_version_unavailable,
 )
 from api.services.model_service import BundleSession, LoadedBundle, ModelFormat
 
@@ -86,10 +87,13 @@ def bundle_status(bundle: LoadedBundle) -> BundleStatus:
             reasons.append(f"{fmt} failed to load: {error}")
             continue
         breaker = bundle.breaker_for(fmt)
-        if not breaker.allow():
+        if not breaker.available:
             seconds = breaker.retry_after_seconds()
             retry_after.append(seconds)
-            reasons.append(f"{fmt} circuit breaker open for {seconds}s")
+            if breaker.state == "open":
+                reasons.append(f"{fmt} circuit breaker open for {seconds}s")
+            else:
+                reasons.append(f"{fmt} circuit breaker half-open, probe in flight")
             continue
         status: ServingStatus = "ok" if fmt == bundle.default_format else "degraded"
         return BundleStatus(
@@ -144,13 +148,14 @@ def run_with_fallback(bundle: LoadedBundle, tensor: np.ndarray) -> SessionRun:
         if session_wrap is None:
             continue
         breaker = bundle.breaker_for(fmt)
-        if not breaker.allow():
+        ticket = breaker.acquire()
+        if ticket is None:
             continue
         started = time.perf_counter()
         try:
             outputs = session_wrap.session.run(None, {session_wrap.input_name: tensor})
         except Exception as exc:  # noqa: BLE001 — any ORT failure trips the breaker
-            breaker.record_failure()
+            breaker.record_failure(ticket)
             _publish_breaker(bundle, fmt)
             logger.warning(
                 "ONNX Runtime run failed for %s/%s %s (breaker %s): %s",
@@ -162,8 +167,9 @@ def run_with_fallback(bundle: LoadedBundle, tensor: np.ndarray) -> SessionRun:
             )
             continue
         latency_ms = (time.perf_counter() - started) * 1000.0
-        breaker.record_success()
+        breaker.record_success(ticket)
         _publish_breaker(bundle, fmt)
+        publish_version_state(bundle)
         observe_inference_duration(
             model=bundle.name,
             version=bundle.version,
@@ -185,13 +191,35 @@ def run_with_fallback(bundle: LoadedBundle, tensor: np.ndarray) -> SessionRun:
             degraded=degraded,
         )
 
-    status = bundle_status(bundle)
+    status = publish_version_state(bundle)
     retry_after = status.retry_after_seconds or 1
     detail = "; ".join(status.reasons) or "every format failed on this request"
     raise ModelUnavailable(
         f"{bundle.name}/{bundle.version} cannot serve right now ({detail})",
         headers={"Retry-After": str(retry_after)},
     )
+
+
+def publish_version_state(bundle: LoadedBundle) -> BundleStatus:
+    """Set ``model_version_unavailable`` for ``bundle`` from this worker's breakers.
+
+    Availability is decided here, inside the worker, because breakers are
+    per process: merging per-format gauges across workers could show a
+    version as down when each worker still has a format that serves.
+
+    Args:
+        bundle: Loaded serving bundle.
+
+    Returns:
+        The bundle's current status.
+    """
+    status = bundle_status(bundle)
+    set_model_version_unavailable(
+        model=bundle.name,
+        version=bundle.version,
+        unavailable=status.status == "unavailable",
+    )
+    return status
 
 
 def _publish_breaker(bundle: LoadedBundle, fmt: ModelFormat) -> None:

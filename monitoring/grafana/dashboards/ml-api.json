@@ -795,7 +795,7 @@
     {
       "type": "timeseries",
       "id": 17,
-      "title": "Open circuit breakers",
+      "title": "Unavailable versions and open circuit breakers",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -840,11 +840,20 @@
             "uid": "${datasource}"
           },
           "refId": "A",
+          "expr": "max by (model, version) (model_version_unavailable{model=~\"$model\"})",
+          "legendFormat": "{{model}} {{version}} unavailable"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
           "expr": "max by (model, version, format) (model_breaker_open{model=~\"$model\"})",
-          "legendFormat": "{{model}} {{version}} {{format}}"
+          "legendFormat": "{{model}} {{version}} {{format}} breaker"
         }
       ],
-      "description": "1 while a model version's circuit breaker for that format is open or half-open (G5). Alert ModelBreakerOpen fires when every format of a version is open for 1 minute."
+      "description": "Unavailable: 1 when an API worker has no format of the version that can serve (G5); alert ModelBreakerOpen fires on it after 1 minute. Breaker: 1 while that format's circuit breaker is open or half-open in some worker."
     },
     {
       "type": "row",
