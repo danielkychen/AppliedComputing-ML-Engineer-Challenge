@@ -14,8 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-COMPOSE_FILE = REPO_ROOT / "docker-compose.yml"
+from tests.api.compose_helpers import COMPOSE_FILE, REPO_ROOT
+
 _PROBE_TIMEOUT_S = 30
 _DOWN_TIMEOUT_S = 300
 _LOG_TAIL_LINES = 200
