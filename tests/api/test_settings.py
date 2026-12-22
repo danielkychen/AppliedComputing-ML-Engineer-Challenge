@@ -135,6 +135,13 @@ def test_settings_read_unchanged_env_names(
         (ENV_API_KEYS, "not-a-hash:free", "API_KEYS"),
         (ENV_CACHE_TTL_SECONDS, "0", "CACHE_TTL_SECONDS"),
         (ENV_CACHE_ENABLED, "maybe", "cache_enabled"),
+        (ENV_MAX_IMAGE_BYTES, "lots  # per environment", "API_MAX_IMAGE_BYTES"),
+        (ENV_FORMAT_OVERRIDES, "tiny=fp16", "SERVING_FORMAT_OVERRIDES"),
+        (ENV_RATE_LIMIT_TIERS, "free", "tier:limit"),
+        (ENV_RATE_LIMIT_TIERS, "free:lots", "'free' must be positive"),
+        (ENV_RATE_LIMIT_TIERS, "free:0", "'free' must be positive"),
+        (ENV_API_KEYS, "entry-without-tier", "Invalid API key entry"),
+        (ENV_API_KEYS, f"{'a' * 64}:gold", "Unknown API key tier 'gold'"),
     ],
 )
 def test_invalid_settings_raise_clear_error(
@@ -147,6 +154,43 @@ def test_invalid_settings_raise_clear_error(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=match):
         load_api_settings()
+
+
+def test_blank_and_comment_only_values_use_defaults(
+    clear_api_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``KEY=`` or ``KEY=  # note`` lines in ``.env`` keep the default."""
+    for name in (
+        ENV_MODELS_DIR,
+        ENV_INTRA_OP_THREADS,
+        ENV_REDIS_URL,
+        ENV_RATE_LIMIT_WINDOW_SECONDS,
+    ):
+        monkeypatch.setenv(name, "  ")
+    monkeypatch.setenv(ENV_MAX_IMAGE_BYTES, "# set per environment")
+    monkeypatch.setenv(ENV_RATE_LIMIT_TIERS, "free:5,,pro:50")
+
+    settings = load_api_settings()
+
+    assert settings.serving.models_dir == Path("serving/models")
+    assert settings.serving.intra_op_num_threads == 0
+    assert settings.rate_limit.redis_url == "redis://localhost:6379/0"
+    assert settings.rate_limit.window_seconds == 60
+    assert settings.upload_limits.max_image_bytes == 5 * 1024 * 1024
+    assert settings.rate_limit.tier_limits == {
+        "free": 5,
+        "pro": 50,
+        "internal": 6000,
+    }
+
+
+@pytest.mark.parametrize(
+    "field", ["serving_intra_op_num_threads", "rate_limit_window_seconds"]
+)
+def test_booleans_are_not_accepted_as_integers(clear_api_env: None, field: str) -> None:
+    """``True`` is an ``int`` in Python; a test override must not read it as 1."""
+    with pytest.raises(ValueError, match="integer"):
+        ApiSettings(**{field: True})
 
 
 def test_missing_api_keys_file_fails_at_load(
@@ -166,7 +210,9 @@ def test_invalid_settings_fail_at_startup_not_first_request(
     from api.main import app
 
     monkeypatch.setenv(ENV_RATE_LIMIT_WINDOW_SECONDS, "-5")
-    with pytest.raises(Exception, match="RATE_LIMIT_WINDOW_SECONDS|Invalid API settings"):
+    with pytest.raises(
+        Exception, match="RATE_LIMIT_WINDOW_SECONDS|Invalid API settings"
+    ):
         with TestClient(app):
             pass
 

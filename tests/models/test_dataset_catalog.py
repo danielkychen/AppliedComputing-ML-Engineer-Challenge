@@ -430,6 +430,29 @@ def test_api_conflict_and_not_found(api_client: TestClient, catalog_db: Path) ->
     assert missing.status_code == 404
 
 
+def test_api_register_rejects_missing_root_and_wrong_hash(
+    api_client: TestClient, catalog_db: Path
+) -> None:
+    root = catalog_db / "api_root3"
+    payload = {
+        "slug": "tiny_imagenet",
+        "display_name": "Tiny",
+        "format": "tiny_imagenet",
+        "root_uri": str(root),
+        "num_classes": 200,
+    }
+    missing = api_client.post("/api/v1/catalog/datasets", json=payload)
+    assert missing.status_code == 422
+    assert "not found" in missing.json()["error"]["message"]
+
+    root.mkdir()
+    wrong_hash = api_client.post(
+        "/api/v1/catalog/datasets", json={**payload, "content_hash": "0" * 64}
+    )
+    assert wrong_hash.status_code == 422
+    assert api_client.get("/api/v1/catalog/datasets").json() == []
+
+
 async def _redis_ok(_url: str, **_kwargs: object) -> str:
     return "ok"
 

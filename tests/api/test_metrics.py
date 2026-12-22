@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -156,6 +157,40 @@ def test_metrics_catalog_slug_uses_template_route(api_client: TestClient) -> Non
     assert 'route="/api/v1/catalog/datasets/by-slug/{slug}"' in text
     assert 'route="/api/v1/{slug}/datasets/by-slug/catalog"' not in text
     assert 'route="/api/v1/catalog/datasets/by-slug/catalog"' not in text
+
+
+@pytest.mark.parametrize(
+    ("template", "path", "label"),
+    [
+        (
+            "/datasets/{dataset_id}",
+            "/api/v1/catalog/datasets/abc",
+            "/api/v1/catalog/datasets/{dataset_id}",
+        ),
+        ("/models", "/api/v1/models/", "/api/v1/models/"),
+        ("/datasets/{dataset_id}", "/api/v1/models/abc", "/api/v1/models/abc"),
+        ("/a/b/c/{d}", "/a/b", "/a/b"),
+        (None, "/raw/path", "/raw/path"),
+        ("/models", "", "unmatched"),
+    ],
+    ids=[
+        "template",
+        "trailing-slash",
+        "mismatch",
+        "too-short",
+        "no-template",
+        "no-path",
+    ],
+)
+def test_route_label_uses_templates_and_falls_back_to_the_path(
+    template: str | None, path: str, label: str
+) -> None:
+    """IDs collapse into ``{name}``; paths that do not fit keep their own label."""
+    scope = {
+        "route": SimpleNamespace(path_format=template, path=template),
+        "path": path,
+    }
+    assert monitoring_mod._route_label(scope) == label
 
 
 def test_render_metrics_multiprocess_mode(

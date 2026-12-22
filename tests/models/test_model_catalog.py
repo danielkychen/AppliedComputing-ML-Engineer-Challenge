@@ -251,6 +251,9 @@ def test_api_models_list_alias_retire(api_client: TestClient, catalog_db: Path) 
     listed = api_client.get("/api/v1/catalog/models")
     assert listed.status_code == 200
     assert len(listed.json()) == 1
+    by_id = api_client.get(f"/api/v1/catalog/models/{row.id}")
+    assert by_id.status_code == 200
+    assert by_id.json()["name"] == "api_model"
 
     blocked = api_client.post(
         f"/api/v1/catalog/models/{row.id}/alias",

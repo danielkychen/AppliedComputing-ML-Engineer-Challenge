@@ -6,7 +6,9 @@ server is needed.
 
 from __future__ import annotations
 
+import dataclasses
 import io
+import logging
 import uuid
 import zipfile
 from collections.abc import Callable, Iterator
@@ -15,6 +17,7 @@ from unittest import mock
 
 import fakeredis
 import pytest
+import redis
 from celery.exceptions import Retry
 from fastapi.testclient import TestClient
 from kombu.exceptions import OperationalError
@@ -26,6 +29,8 @@ from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
 from tests.api.bundle_fixtures import (
+    encode_jpeg,
+    fixed_rgb_image,
     register_catalog_for_bundle,
     solid_jpeg,
     write_bundle,
@@ -294,6 +299,7 @@ def test_zip_archive_is_expanded_into_images(client: TestClient) -> None:
             archive.writestr(f"photos/p{i}.jpg", solid_jpeg(value=i))
         archive.writestr("photos/", b"")
         archive.writestr("__MACOSX/photos/._p0.jpg", b"meta")
+        archive.writestr("photos/.DS_Store", b"finder")
         archive.writestr("notes.txt", b"hello")
     response = client.post(
         "/api/v1/batch",
@@ -355,6 +361,26 @@ def test_zip_cannot_expand_past_byte_limit(make_client: ClientFactory) -> None:
         data={"task": "classify", "name": "tiny_classifier"},
     )
     assert response.status_code == 413
+
+
+def test_zip_larger_than_remaining_budget_is_rejected(
+    make_client: ClientFactory,
+) -> None:
+    image = solid_jpeg()
+    client = make_client(API_MAX_BATCH_BYTES=str(len(image) + 100))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("more.jpg", image)
+    response = client.post(
+        "/api/v1/batch",
+        files=[
+            ("files", ("first.jpg", image, "image/jpeg")),
+            ("files", ("more.zip", buf.getvalue(), "application/zip")),
+        ],
+        data={"task": "classify", "name": "tiny_classifier"},
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
 
 
 def test_batch_requires_images(client: TestClient) -> None:
@@ -435,6 +461,55 @@ def test_broker_down_discards_the_job(
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "batch_unavailable"
     assert fakeredis.FakeRedis(server=redis_server).keys("batch:*") == []
+
+
+def test_broker_down_with_redis_gone_still_returns_503(
+    client: TestClient,
+    redis_server: fakeredis.FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The job cannot be discarded either; the client still gets a clean 503."""
+    from api.worker import run_batch_job
+
+    def broker_and_redis_down(*_args: object, **_kwargs: object) -> None:
+        redis_server.connected = False
+        raise OperationalError("broker down")
+
+    monkeypatch.setattr(
+        run_batch_job, "apply_async", mock.Mock(side_effect=broker_and_redis_down)
+    )
+    response = client.post(
+        "/api/v1/batch",
+        files=_files(3),
+        data={"task": "classify", "name": "tiny_classifier"},
+    )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "batch_unavailable"
+
+
+def test_redis_lost_after_enqueue_still_accepts_the_job(
+    client: TestClient,
+    redis_server: fakeredis.FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The job is queued, so the client gets its id even if Redis then fails."""
+    from api.worker import run_batch_job
+
+    def enqueue_then_lose_redis(*_args: object, **_kwargs: object) -> None:
+        redis_server.connected = False
+
+    monkeypatch.setattr(
+        run_batch_job, "apply_async", mock.Mock(side_effect=enqueue_then_lose_redis)
+    )
+    response = client.post(
+        "/api/v1/batch",
+        files=_files(3),
+        data={"task": "classify", "name": "tiny_classifier"},
+    )
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert (body["status"], body["total"], body["processed"]) == ("queued", 3, 0)
+    assert response.headers["location"].endswith(f"/api/v1/batch/{body['job_id']}")
 
 
 def test_batch_settings_defaults_and_overrides(
@@ -747,3 +822,138 @@ def test_unavailable_model_fails_items_not_the_worker_job(
     assert job["status"] == "completed"
     assert (job["succeeded"], job["failed"]) == (0, 3)
     assert {item["error"]["code"] for item in job["items"]} == {"model_unavailable"}
+
+
+# --- worker edge cases -------------------------------------------------------
+
+
+def test_worker_skips_an_unknown_or_expired_job(client: TestClient) -> None:
+    from api.worker import run_batch_job
+
+    summary = run_batch_job.apply(args=["no-such-job"]).get()
+    assert summary == {"job_id": "no-such-job", "status": "missing"}
+
+
+def test_expired_image_fails_only_its_item(
+    client: TestClient,
+    redis_server: fakeredis.FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api.worker import run_batch_job
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    fakeredis.FakeRedis(server=redis_server).hdel(f"batch:job:{job_id}:inputs", "1")
+
+    run_batch_job.apply(args=[job_id]).get()
+    job = client.get(f"/api/v1/batch/{job_id}").json()
+    assert (job["status"], job["succeeded"], job["failed"]) == ("completed", 2, 1)
+    assert job["items"][1]["error"]["code"] == "input_expired"
+    assert len(_batch_rows(job_id)) == 2
+
+
+def test_worker_without_catalog_fails_the_job(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api import worker
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    resources = worker.get_worker_resources()
+    no_catalog = dataclasses.replace(
+        resources,
+        database_settings=dataclasses.replace(
+            resources.database_settings, enabled=False
+        ),
+    )
+    monkeypatch.setattr(worker, "get_worker_resources", lambda: no_catalog)
+
+    assert worker.run_batch_job.apply(args=[job_id]).get()["status"] == "failed"
+    job = client.get(f"/api/v1/batch/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["error"] == "Catalog database is disabled"
+    assert job["items"] == []
+
+
+def test_store_failure_mid_job_marks_it_failed_and_reraises(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Celery records the error; clients polling the job see it failed."""
+    from api.worker import run_batch_job
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    monkeypatch.setattr(
+        batch_service.BatchJobStore,
+        "record_item",
+        mock.Mock(side_effect=redis.ConnectionError("redis write failed")),
+    )
+
+    with pytest.raises(redis.ConnectionError, match="redis write failed"):
+        run_batch_job.apply(args=[job_id], throw=True)
+    job = client.get(f"/api/v1/batch/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["error"] == "Batch job failed; see worker logs"
+
+
+def test_last_retry_logs_when_the_job_cannot_be_marked_failed(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from api import worker
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    monkeypatch.setattr(
+        worker, "get_worker_resources", mock.Mock(side_effect=RuntimeError("no ORT"))
+    )
+    monkeypatch.setattr(
+        worker, "load_api_settings", mock.Mock(side_effect=ValueError("bad env"))
+    )
+
+    with caplog.at_level(logging.ERROR, logger=worker.logger.name):
+        result = worker.run_batch_job.apply(
+            args=[job_id], retries=worker.STARTUP_MAX_RETRIES, throw=False
+        )
+    assert isinstance(result.result, RuntimeError)
+    assert f"Could not mark batch job {job_id} failed" in caplog.text
+    assert client.get(f"/api/v1/batch/{job_id}").json()["status"] == "queued"
+
+
+def test_unexpected_item_error_is_reported_without_details(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        batch_service,
+        "run_inference",
+        mock.Mock(side_effect=RuntimeError("secret /srv/models path")),
+    )
+    with caplog.at_level(logging.ERROR, logger=batch_service.logger.name):
+        response = client.post(
+            "/api/v1/batch",
+            files=_files(2),
+            data={"task": "classify", "name": "tiny_classifier"},
+        )
+
+    assert response.status_code == 200, response.text
+    errors = [item["error"] for item in response.json()["items"]]
+    assert (
+        errors
+        == [{"code": "internal_error", "message": "An unexpected error occurred"}] * 2
+    )
+    assert "secret" not in response.text
+    assert "secret /srv/models path" in caplog.text
+
+
+def test_greyscale_batch_image_is_converted_and_classified(
+    client: TestClient,
+) -> None:
+    grey = encode_jpeg(fixed_rgb_image().convert("L"))
+    response = client.post(
+        "/api/v1/batch",
+        files=[("files", ("grey.jpg", grey, "image/jpeg"))],
+        data={"task": "classify", "name": "tiny_classifier"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["succeeded"] == 1

@@ -568,6 +568,39 @@ def test_postgres_down_still_serves_and_health_shows_database_unreachable(
         assert list_predictions(session, model_id=str(bundle.catalog.id)) == []
 
 
+def test_catalog_down_before_row_is_cached_serves_unlogged_then_recovers(
+    tmp_path: Path, start_api
+) -> None:
+    """A row startup could not read is retried on later requests."""
+    name = "g5_catalog_cold"
+    client = start_api(_bundle(tmp_path, name))
+    app = client.app
+    healthy = app.state.database_settings
+    bundle = app.state.model_service.get(task="classification", name=name)
+    bundle.catalog = None  # as if the catalog was down at startup
+    before = _sample("prediction_log_failures_total", model=name)
+
+    app.state.database_settings = dataclasses.replace(
+        healthy, url=UNREACHABLE_POSTGRES_URL, connect_timeout_s=1
+    )
+    try:
+        outage = _classify(client, name, idempotency_key="g5-cold-1")
+    finally:
+        app.state.database_settings = healthy
+        reset_engine()
+
+    assert outage.status_code == 200, outage.text
+    assert outage.json()["prediction_id"] is None
+    assert outage.json()["alias"] is None
+    assert _sample("prediction_log_failures_total", model=name) == before + 1
+
+    recovered = _classify(client, name, idempotency_key="g5-cold-2")
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["prediction_id"] is not None
+    assert recovered.json()["alias"] == "production_ready"
+    assert bundle.catalog is not None
+
+
 def test_health_report_status_rules() -> None:
     from api.services.health_service import ModelHealth
 

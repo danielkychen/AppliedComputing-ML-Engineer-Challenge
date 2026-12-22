@@ -44,6 +44,11 @@ docstrings: ## Check docstring coverage (interrogate)
 	uv run interrogate models api
 
 COVERAGE_INCLUDE := 'models/*,api/*'
+# Minimum line coverage for each gate. coverage.py's ``fail_under`` is one
+# number for the whole report, so the api/ gate (H5) is a second report on
+# the same data, filtered with --include.
+COVERAGE_MIN := 90
+API_COVERAGE_MIN := 90
 
 tests: test-unit ## Run the pytest suite with coverage (unit layer)
 
@@ -52,7 +57,9 @@ test-unit: ## Run unit tests with coverage (same suite as ``make tests``)
 	# with current torch/triton builds. Measure first-party packages only.
 	# Default pytest addopts skip integration, e2e, and performance markers.
 	uv run coverage run -m pytest tests/ -v
-	uv run coverage report --include=$(COVERAGE_INCLUDE) --show-missing --fail-under=90
+	uv run coverage report --include=$(COVERAGE_INCLUDE) --show-missing --fail-under=$(COVERAGE_MIN)
+	@echo "api/ line coverage (must be >= $(API_COVERAGE_MIN)%):"
+	uv run coverage report --include='api/*' --format=total --precision=2 --fail-under=$(API_COVERAGE_MIN)
 
 # Loads .env when present (DATABASE_URL, REDIS_URL, ...); variables already set
 # in the shell win. Tests skip when Postgres or Redis is unreachable.

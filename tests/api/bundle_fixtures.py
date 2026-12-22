@@ -83,8 +83,13 @@ def write_bundle(
     fp32_model: nn.Module | None = None,
     int8_model: nn.Module | None = None,
     validate_metrics: dict | None = None,
+    metadata_overrides: dict | None = None,
 ) -> Path:
-    """Write a complete serving bundle under ``root/name/version``."""
+    """Write a complete serving bundle under ``root/name/version``.
+
+    ``metadata_overrides`` replaces top-level ``metadata.json`` keys after the
+    defaults are built, for tests of malformed or older bundles.
+    """
     bundle_dir = root / name / version
     bundle_dir.mkdir(parents=True, exist_ok=True)
     resolved_id = model_id or str(uuid.uuid4())
@@ -128,6 +133,7 @@ def write_bundle(
         "optimize_run_id": str(uuid.uuid4()),
         "validate_metrics": validate_metrics or {},
     }
+    metadata.update(metadata_overrides or {})
     (bundle_dir / METADATA_NAME).write_text(json.dumps(metadata, indent=2))
     return bundle_dir
 
