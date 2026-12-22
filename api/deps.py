@@ -1,4 +1,4 @@
-"""FastAPI dependencies for settings, database sessions and the model registry."""
+"""FastAPI dependencies for settings, database sessions, models and the cache."""
 
 from __future__ import annotations
 
@@ -6,10 +6,13 @@ from collections.abc import Iterator
 from typing import Any
 
 from fastapi import HTTPException, Request, status
+from redis.asyncio import ConnectionPool
 from sqlmodel import Session
 
 from api.services.batch_service import BatchJobStore, batch_store_from_settings
+from api.services.cache_service import ResultCache
 from api.services.model_service import ModelService
+from api.services.redis_pool import create_redis_pool
 from api.settings import ApiSettings, load_api_settings
 from models.db.session import get_engine
 from models.db.settings import DatabaseSettings, load_database_settings
@@ -116,3 +119,37 @@ def get_batch_store(request: Request) -> BatchJobStore:
         store = batch_store_from_settings(resolve_api_settings(request.app))
         request.app.state.batch_store = store
     return store
+
+
+def get_result_cache(request: Request) -> ResultCache:
+    """Return the process result cache from app state (G10).
+
+    Args:
+        request: Current request; the lifespan stores the cache on
+            ``app.state``.
+
+    Returns:
+        The startup cache, or a disabled one when startup attached none.
+    """
+    cache = getattr(request.app.state, "result_cache", None)
+    if cache is None:
+        return ResultCache.disabled()
+    return cache
+
+
+def get_redis_pool(request: Request) -> ConnectionPool:
+    """Return the API's shared async Redis pool (G10).
+
+    Args:
+        request: Current request; the lifespan stores the pool on
+            ``app.state``.
+
+    Returns:
+        The startup pool, created from ``REDIS_URL`` and stored when startup
+        attached none.
+    """
+    pool = getattr(request.app.state, "redis_pool", None)
+    if pool is None:
+        pool = create_redis_pool(resolve_api_settings(request.app).redis_url)
+        request.app.state.redis_pool = pool
+    return pool

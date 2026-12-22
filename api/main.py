@@ -18,8 +18,10 @@ from api.routers import health as health_routes
 from api.routers import models as models_routes
 from api.routers import predictions as predictions_routes
 from api.services.batch_service import batch_store_from_settings
+from api.services.cache_service import ResultCache
 from api.services.inference_service import resolve_catalog_rows
 from api.services.model_service import ModelService
+from api.services.redis_pool import create_redis_pool
 from api.settings import load_api_settings
 from api.utils.logging import setup_logging
 from api.utils.validators import configure_pillow_limits
@@ -31,7 +33,7 @@ API_V1_PREFIX = "/api/v1"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize settings, catalog schema, ONNX bundles, and JSON logging."""
+    """Initialize settings, catalog schema, ONNX bundles, Redis and logging."""
     database_settings = load_database_settings()
     api_settings = load_api_settings()
     app.state.database_settings = database_settings
@@ -48,11 +50,16 @@ async def lifespan(app: FastAPI):
             resolve_catalog_rows(session, service.bundles)
     app.state.model_service = service
     app.state.batch_store = batch_store_from_settings(api_settings)
+    # One Redis pool for the rate limiter and the result cache (G10).
+    redis_pool = create_redis_pool(api_settings.redis_url)
+    app.state.redis_pool = redis_pool
+    app.state.result_cache = ResultCache.from_settings(api_settings.cache, redis_pool)
     # Configure after migrations so Alembic ``fileConfig`` cannot disable
     # ``api.access``, and after pytest capture has replaced ``sys.stdout``.
     setup_logging()
     yield
     mark_worker_dead()
+    await redis_pool.disconnect()
 
 
 app = FastAPI(

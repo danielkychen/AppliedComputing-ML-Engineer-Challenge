@@ -5,7 +5,9 @@ Each valid API key (SHA-256 of the plaintext ``X-API-Key``, see
 Redis through ``limits``' async moving window on the redis-py asyncio client,
 so a slow Redis never blocks the event loop. When Redis is unreachable, the
 limiter logs one warning per outage, counts in process memory, and retries
-Redis every ``REDIS_RETRY_SECONDS``.
+Redis every ``REDIS_RETRY_SECONDS``. The Redis connections come from the
+pool on ``app.state.redis_pool`` (:mod:`api.services.redis_pool`), which the
+result cache (G10) shares.
 
 The in-memory fallback is per process: with N Uvicorn workers each worker
 counts separately, so a key can make up to N times its limit until Redis is
@@ -19,13 +21,14 @@ import math
 import time
 from dataclasses import dataclass
 
-# limits imports redis-py lazily; import it here so an image without it fails
-# at startup rather than on the first keyed request.
-import redis.asyncio  # noqa: F401
 from limits import RateLimitItem, RateLimitItemPerSecond
 from limits.aio.storage import MemoryStorage, RedisStorage, Storage
 from limits.aio.strategies import MovingWindowRateLimiter
 from limits.errors import StorageError
+
+# limits imports redis-py lazily; importing it here also makes an image
+# without it fail at startup rather than on the first keyed request.
+from redis.asyncio import ConnectionPool
 from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -35,11 +38,10 @@ from api.deps import resolve_api_settings
 from api.exceptions import error_body, resolve_request_id
 from api.middleware.auth import API_KEY_HEADER, resolve_api_key
 from api.middleware.monitoring import inc_rate_limit_rejection
+from api.services.redis_pool import REDIS_RETRY_SECONDS, REDIS_TIMEOUT_SECONDS
 from api.settings import RateLimitSettings
 
 EXEMPT_PATHS = frozenset({"/health", "/api/v1/health", "/metrics", "/api/v1/metrics"})
-REDIS_RETRY_SECONDS = 5.0
-REDIS_TIMEOUT_SECONDS = 0.25
 
 _logger = logging.getLogger(__name__)
 
@@ -82,17 +84,34 @@ class TieredRateLimiter:
     Args:
         settings: Rate-limit settings from :mod:`api.settings`.
         storage: Storage to use instead of Redis at ``settings.redis_url``.
+        connection_pool: Shared async Redis pool from
+            :func:`api.services.redis_pool.create_redis_pool`. Without one,
+            the storage opens its own connections to ``settings.redis_url``.
 
     Attributes:
         settings: The settings this limiter was built from.
+        connection_pool: The shared pool passed in, if any.
         redis_available: ``False`` while Redis is failing. The middleware
             stores the limiter on ``app.state.rate_limiter`` so G5's health
             check can report this.
     """
 
-    def __init__(self, settings: RateLimitSettings, storage: Storage | None = None):
+    def __init__(
+        self,
+        settings: RateLimitSettings,
+        storage: Storage | None = None,
+        *,
+        connection_pool: ConnectionPool | None = None,
+    ):
         """Build the Redis (or ``storage``) and in-memory limiters."""
-        if storage is None:
+        if storage is None and connection_pool is not None:
+            storage = RedisStorage(
+                f"async+{settings.redis_url}",
+                implementation="redispy",
+                wrap_exceptions=True,
+                connection_pool=connection_pool,
+            )
+        elif storage is None:
             storage = RedisStorage(
                 f"async+{settings.redis_url}",
                 implementation="redispy",
@@ -101,6 +120,7 @@ class TieredRateLimiter:
                 socket_timeout=REDIS_TIMEOUT_SECONDS,
             )
         self.settings = settings
+        self.connection_pool = connection_pool
         self.redis_available = True
         self._retry_at = 0.0
         self._redis = MovingWindowRateLimiter(storage)
@@ -195,9 +215,17 @@ class RateLimitMiddleware:
         if identity is None:
             await self.app(scope, receive, send)
             return
-        # Settings are loaded per lifespan; rebuild the limiter when they change.
-        if self._limiter is None or self._limiter.settings != settings.rate_limit:
-            self._limiter = TieredRateLimiter(settings.rate_limit, self._storage)
+        # Settings and the Redis pool are created per lifespan; rebuild the
+        # limiter when either changes.
+        pool = getattr(scope["app"].state, "redis_pool", None)
+        if (
+            self._limiter is None
+            or self._limiter.settings != settings.rate_limit
+            or self._limiter.connection_pool is not pool
+        ):
+            self._limiter = TieredRateLimiter(
+                settings.rate_limit, self._storage, connection_pool=pool
+            )
             scope["app"].state.rate_limiter = self._limiter
 
         request.state.api_key = identity

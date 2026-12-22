@@ -7,9 +7,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from sqlmodel import Session
 
-from api.deps import get_db_session, get_model_service, get_settings
+from api.deps import (
+    get_db_session,
+    get_model_service,
+    get_result_cache,
+    get_settings,
+)
 from api.middleware.auth import require_api_key
 from api.models.responses import InferenceResponse
+from api.services.cache_service import ResultCache
 from api.services.inference_service import merge_model_name, run_classify, run_inference
 from api.services.model_service import ModelService
 from api.settings import ApiSettings
@@ -19,6 +25,7 @@ router = APIRouter(tags=["inference"])
 DbSession = Annotated[Session, Depends(get_db_session)]
 ServingRegistry = Annotated[ModelService, Depends(get_model_service)]
 ApiSettingsDep = Annotated[ApiSettings, Depends(get_settings)]
+ResultCacheDep = Annotated[ResultCache, Depends(get_result_cache)]
 
 
 @router.post(
@@ -32,6 +39,7 @@ def classify_image(
     session: DbSession,
     service: ServingRegistry,
     settings: ApiSettingsDep,
+    cache: ResultCacheDep,
     file: Annotated[UploadFile, File(description="RGB image to classify")],
     model_id: Annotated[
         str | None,
@@ -58,7 +66,8 @@ def classify_image(
     idempotency_key: Annotated[str | None, Form()] = None,
 ) -> InferenceResponse:
     """Classify an image with a loaded ONNX classifier bundle."""
-    image, _raw, _ctype = read_image_upload(file, limits=settings.upload_limits)
+    image, raw, _ctype = read_image_upload(file, limits=settings.upload_limits)
+    options = {"top_k": top_k}
     return run_inference(
         request=request,
         session=session,
@@ -70,5 +79,6 @@ def classify_image(
         version=version,
         request_id=request_id,
         idempotency_key=idempotency_key,
-        run=lambda bundle, rgb: run_classify(bundle, rgb, top_k=top_k),
+        run=lambda bundle, rgb: run_classify(bundle, rgb, **options),
+        cache=cache.for_upload(raw, options=options),
     )

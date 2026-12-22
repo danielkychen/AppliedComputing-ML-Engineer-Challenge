@@ -42,6 +42,13 @@ class InferenceResponse(BaseModel):
         ),
     )
     request_id: str | None = None
+    cached: bool = Field(
+        default=False,
+        description=(
+            "True when the prediction came from the result cache and no "
+            "inference ran; latency_ms is then the original inference latency"
+        ),
+    )
 
 
 def response_from_bundle(
@@ -53,6 +60,7 @@ def response_from_bundle(
     prediction_id: UUID | None,
     request_id: str | None,
     alias: str | None = None,
+    cached: bool = False,
 ) -> InferenceResponse:
     """Build an inference response from an ONNX serving bundle.
 
@@ -65,6 +73,7 @@ def response_from_bundle(
             best-effort log write failed.
         request_id: Optional client request id.
         alias: Optional catalog alias when known.
+        cached: Whether the prediction came from the result cache.
 
     Returns:
         Serialisable inference response.
@@ -87,6 +96,7 @@ def response_from_bundle(
         prediction=prediction,
         prediction_id=prediction_id,
         request_id=request_id,
+        cached=cached,
     )
 
 
@@ -162,6 +172,10 @@ class ModelListResponse(BaseModel):
     """JSON body returned by ``GET /api/v1/models``."""
 
     models: list[ModelInfo]
+    cached: bool = Field(
+        default=False,
+        description="True when the list came from the metadata cache",
+    )
 
 
 def model_list_response(summaries: list[ModelSummary]) -> ModelListResponse:

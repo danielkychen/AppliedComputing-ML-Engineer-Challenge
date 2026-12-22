@@ -916,8 +916,8 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (result) (rate(cache_requests_total[$__rate_interval]))",
-          "legendFormat": "{{result}}"
+          "expr": "sum by (cache, result) (rate(cache_requests_total[$__rate_interval]))",
+          "legendFormat": "{{cache}} {{result}}"
         }
       ]
     },

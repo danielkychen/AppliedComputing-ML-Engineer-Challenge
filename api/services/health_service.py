@@ -96,19 +96,20 @@ def check_database(settings: DatabaseSettings) -> DatabaseState:
     return "ok"
 
 
-async def check_redis(url: str, *, timeout: float = PING_TIMEOUT_SECONDS) -> RedisState:
+async def check_redis(
+    pool: redis_asyncio.ConnectionPool, *, timeout: float = PING_TIMEOUT_SECONDS
+) -> RedisState:
     """Ping Redis with a short timeout.
 
     Args:
-        url: Redis URL from ``REDIS_URL``.
-        timeout: Connect, read and overall timeout in seconds.
+        pool: The API's shared Redis pool (``app.state.redis_pool``, G10), so
+            the health check opens no connections of its own.
+        timeout: Overall timeout in seconds.
 
     Returns:
         ``ok`` or ``unreachable``.
     """
-    client = redis_asyncio.Redis.from_url(
-        url, socket_connect_timeout=timeout, socket_timeout=timeout
-    )
+    client = redis_asyncio.Redis(connection_pool=pool)
     try:
         await asyncio.wait_for(client.ping(), timeout=timeout)
     except (RedisError, OSError, TimeoutError) as exc:

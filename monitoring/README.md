@@ -42,6 +42,6 @@ The thresholds suit the CPU laptop in the plan. Revisit them with the load-test 
 - **Traffic:** requests by route and by status.
 - **Latency:** HTTP p50, p95 and p99 by route; inference p50 and p95 and inference rate by model, version and format.
 - **Errors and fallbacks:** 4xx and 5xx by route, format fallbacks, unavailable versions and open circuit breakers.
-- **Cache, rate limits and queue:** cache hits and misses, rate-limit rejections by tier, batch queue depth.
+- **Cache, rate limits and queue:** cache hits and misses by cache (`result` or `models`), rate-limit rejections by tier, batch queue depth.
 
-No code in `api/` calls the fallback, cache, rate-limit or queue helpers yet, so those panels and alerts stay empty until the PRs that call them merge: cache in G10, rate-limit rejections in R4 (today's limiter does not call `inc_rate_limit_rejection`) and queue depth in G11.
+The cache panels count only lookups that Redis answered, so they stay flat while Redis is down.

@@ -100,8 +100,8 @@ PREDICTION_LOG_FAILURES_TOTAL = Counter(
 # Result / metadata cache (G10).
 CACHE_REQUESTS_TOTAL = Counter(
     "cache_requests_total",
-    "Cache lookups by outcome.",
-    labelnames=("result",),  # hit | miss
+    "Cache lookups by cache and outcome.",
+    labelnames=("cache", "result"),  # cache: result | models; result: hit | miss
 )
 
 # Tiered rate limiting (G9).
@@ -204,14 +204,24 @@ def inc_prediction_log_failure(*, model: str) -> None:
     PREDICTION_LOG_FAILURES_TOTAL.labels(model=model).inc()
 
 
-def record_cache_hit() -> None:
-    """Record a cache hit for the result or metadata cache (G10)."""
-    CACHE_REQUESTS_TOTAL.labels(result="hit").inc()
+def record_cache_hit(*, cache: str = "result") -> None:
+    """Record a cache hit for the result or metadata cache (G10).
+
+    Args:
+        cache: ``result`` for inference results, ``models`` for the
+            ``GET /api/v1/models`` list.
+    """
+    CACHE_REQUESTS_TOTAL.labels(cache=cache, result="hit").inc()
 
 
-def record_cache_miss() -> None:
-    """Record a cache miss for the result or metadata cache (G10)."""
-    CACHE_REQUESTS_TOTAL.labels(result="miss").inc()
+def record_cache_miss(*, cache: str = "result") -> None:
+    """Record a cache miss for the result or metadata cache (G10).
+
+    Args:
+        cache: ``result`` for inference results, ``models`` for the
+            ``GET /api/v1/models`` list.
+    """
+    CACHE_REQUESTS_TOTAL.labels(cache=cache, result="miss").inc()
 
 
 def inc_rate_limit_rejection(*, tier: str) -> None:

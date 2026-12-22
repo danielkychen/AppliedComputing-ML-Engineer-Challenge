@@ -13,15 +13,15 @@ from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response, status
+from redis.asyncio import ConnectionPool
 
-from api.deps import get_database_settings, get_settings
+from api.deps import get_database_settings, get_redis_pool
 from api.models.schemas import HealthResponse, ModelHealthInfo
 from api.services import health_service
-from api.settings import ApiSettings
 from models.db.settings import DatabaseSettings
 
 router = APIRouter(tags=["health"])
-ApiSettingsDep = Annotated[ApiSettings, Depends(get_settings)]
+RedisPoolDep = Annotated[ConnectionPool, Depends(get_redis_pool)]
 DatabaseSettingsDep = Annotated[DatabaseSettings, Depends(get_database_settings)]
 
 
@@ -33,17 +33,17 @@ DatabaseSettingsDep = Annotated[DatabaseSettings, Depends(get_database_settings)
 async def health(
     request: Request,
     response: Response,
-    settings: ApiSettingsDep,
+    redis_pool: RedisPoolDep,
     database_settings: DatabaseSettingsDep,
 ) -> HealthResponse:
     """Report model, catalog database and Redis health.
 
     The database ping runs in a worker thread and the Redis ping uses the
-    async client, both at the same time.
+    shared async pool, both at the same time.
     """
     database, redis = await asyncio.gather(
         asyncio.to_thread(health_service.check_database, database_settings),
-        health_service.check_redis(settings.redis_url),
+        health_service.check_redis(redis_pool),
     )
     report = health_service.build_health_report(
         database=database,
