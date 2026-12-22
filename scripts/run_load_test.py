@@ -43,6 +43,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.docker_peak_memory import DockerMemorySampler  # noqa: E402
 from tests.performance.load_support import (  # noqa: E402
+    BATCH_PATH,
     DEFAULT_TARGET_URL,
     ENV_CACHE_SUMMARY,
     ENV_IMAGE_MODE,
@@ -63,7 +64,6 @@ PHASE_OUTPUT_SUFFIXES = (
     "_cache.json",
     "_docker.json",
 )
-BATCH_PATH = "/api/v1/batch"
 
 
 @dataclass

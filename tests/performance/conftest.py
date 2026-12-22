@@ -32,6 +32,8 @@ SMOKE_API_KEY = "load-smoke-key"
 # High enough that a smoke run never sees 429s, whatever the key's tier.
 SMOKE_RATE_LIMIT_TIERS = "free:1000000,pro:1000000,internal:1000000"
 _STARTUP_TIMEOUT_S = 90.0
+# Each endpoint and model gets this many requests per phase.
+SMOKE_SEQUENCE_ROUNDS = 2
 
 
 def free_port() -> int:
@@ -117,6 +119,10 @@ def smoke_env(
     monkeypatch.setenv("REDIS_URL", tcp_redis_url)
     monkeypatch.setenv("CACHE_ENABLED", "true")
     monkeypatch.setenv("MLFLOW_DISABLE_AGENT_HINT", "1")
+    # Fixed request order over every model, ending the run when done, so
+    # coverage and cache hits do not depend on random task picks.
+    monkeypatch.setenv("LOAD_SEQUENTIAL", "1")
+    monkeypatch.setenv("LOAD_SEQUENCE_ROUNDS", str(SMOKE_SEQUENCE_ROUNDS))
     return dict(os.environ)
 
 

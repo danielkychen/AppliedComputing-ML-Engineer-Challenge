@@ -188,7 +188,7 @@ Run between Part 1 training runs: the load test uses both CPU cores. Every comma
 
 Other settings: `LOAD_TARGET_URL` (default `http://localhost:8000`), `LOAD_PHASES` (default `repeat,unique`), `LOAD_SPAWN_RATE`, `LOAD_RESULTS_DIR`, and for the Locust file `LOAD_IMAGE_SIDE`, `LOAD_BATCH_SIZE` and `LOAD_WAIT_SECONDS` (see `tests/performance/load_support.py`).
 
-The smoke version of this run (one user, a few seconds, tiny ONNX bundles, no real models) is part of the performance tests:
+The smoke version of this run is part of the performance tests. It uses tiny ONNX bundles, no real models, and the test-only `LOAD_SEQUENTIAL=1` mode: one user sends classify, detect and batch over every model in a fixed order, twice per phase, then the run ends. Real runs keep the weighted random mix.
 
 ```bash
 make test-performance

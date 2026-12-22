@@ -179,7 +179,7 @@ make test-performance
 | End-to-end | `tests/e2e` | `e2e` | `make test-e2e` |
 | Performance | `tests/performance` | `performance` | `make test-performance` |
 
-The performance layer holds the H3 load-test tooling: `tests/performance/locustfile.py` (run by `make load-test`) and a smoke run of it, one user for a few seconds against tiny ONNX bundles. The report, with the exact commands for a full run, is [`benchmarks/api_load_test.md`](benchmarks/api_load_test.md).
+The performance layer holds the H3 load-test tooling: `tests/performance/locustfile.py` (run by `make load-test`) and a smoke run of it against tiny ONNX bundles: one user sends a fixed classify, detect and batch sequence over every model twice (`LOAD_SEQUENTIAL=1`), so its coverage and cache-hit checks are exact. The report, with the exact commands for a full run, is [`benchmarks/api_load_test.md`](benchmarks/api_load_test.md).
 
 Shared fixtures in `tests/conftest.py` provide a SQLite catalog (`catalog_db`), a fakeredis client (`fake_redis`), and a Postgres fixture (`postgres_db`) that creates a throwaway database, runs Alembic migrations, and drops it afterwards. `postgres_db` skips when no Postgres server is configured (`DATABASE_ENABLED=false`, a non-Postgres URL, or an unreachable server), so the default CI job stays green without Postgres. If a server is reachable but rejects the session (bad credentials or a missing catalog database), the fixture fails instead of skipping.
 

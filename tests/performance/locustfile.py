@@ -8,6 +8,8 @@ see :mod:`tests.performance.load_support`.
 Each simulated user loops over three weighted tasks: classify (6), detect (3)
 and an inline batch of ``LOAD_BATCH_SIZE`` classify images (1). Requests are
 named by endpoint and model, so the Locust tables show latency per model.
+For smoke tests, ``LOAD_SEQUENTIAL=1`` swaps in a user that sends a fixed
+sequence over every model and then ends the run.
 
 The cache effect is measured two ways and written to ``LOAD_CACHE_SUMMARY``
 when the run stops:
@@ -28,7 +30,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import gevent
 from locust import HttpUser, constant, events, task
+from locust.exception import StopUser
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -36,6 +40,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tests.performance.load_support import (  # noqa: E402
+    BATCH_PATH,
+    CLASSIFY_PATH,
+    DETECT_PATH,
     METRICS_PATH,
     MODELS_PATH,
     ImageSource,
@@ -44,6 +51,8 @@ from tests.performance.load_support import (  # noqa: E402
     cache_delta,
     load_config,
     models_by_task,
+    request_name,
+    sequential_plan,
 )
 
 CONFIG: LoadConfig = load_config()
@@ -129,16 +138,12 @@ def _on_test_stop(environment: Any, **_kwargs: Any) -> None:
     _logger.info("cache summary: %s", text)
 
 
-class ApiUser(HttpUser):
-    """Simulated client calling classify, detect and batch in a closed loop."""
+class _ApiClient(HttpUser):
+    """Shared request code for both user classes (never spawned itself)."""
 
+    abstract = True
     host = CONFIG.target_url
     wait_time = constant(CONFIG.wait_seconds)
-
-    def on_start(self) -> None:
-        """Give each user its own rotation through the models of each task."""
-        self._classify_models = itertools.cycle(_MODELS["classification"] or (None,))
-        self._detect_models = itertools.cycle(_MODELS["object_detection"] or (None,))
 
     def _post(
         self,
@@ -165,7 +170,7 @@ class ApiUser(HttpUser):
             except ValueError:
                 response.failure("response is not JSON")
                 return
-            if path.endswith("/batch"):
+            if path == BATCH_PATH:
                 if body.get("status") != "completed" or body.get("failed"):
                     response.failure(f"batch not completed: {body.get('status')}")
                     return
@@ -184,29 +189,76 @@ class ApiUser(HttpUser):
         """Return one multipart image part."""
         return field, ("load.jpg", IMAGES.next(), "image/jpeg")
 
+    def send(self, path: str, model: str | None) -> None:
+        """POST one request for ``path`` (classify, detect or batch)."""
+        data = {"model": model} if model else {}
+        if path == BATCH_PATH:
+            data["task"] = "classify"
+            files = [self._image_part("files") for _ in range(CONFIG.batch_size)]
+        else:
+            files = [self._image_part()]
+        self._post(path, name=request_name(path, model), files=files, data=data)
+
+
+class ApiUser(_ApiClient):
+    """Simulated client calling classify, detect and batch in a closed loop.
+
+    Tasks are weighted 6:3:1 and picked at random; each task rotates through
+    the models for its endpoint. Disabled when ``LOAD_SEQUENTIAL`` is set.
+    """
+
+    abstract = CONFIG.sequential
+
+    def on_start(self) -> None:
+        """Give each user its own rotation through the models of each task."""
+        self._classify_models = itertools.cycle(_MODELS["classification"] or (None,))
+        self._detect_models = itertools.cycle(_MODELS["object_detection"] or (None,))
+
     @task(6)
     def classify(self) -> None:
         """POST one image to ``/api/v1/classify``."""
-        model = next(self._classify_models)
-        data = {"model": model} if model else {}
-        name = f"/api/v1/classify [{model}]" if model else "/api/v1/classify"
-        self._post("/api/v1/classify", name=name, files=[self._image_part()], data=data)
+        self.send(CLASSIFY_PATH, next(self._classify_models))
 
     @task(3)
     def detect(self) -> None:
         """POST one image to ``/api/v1/detect``."""
-        model = next(self._detect_models)
-        data = {"model": model} if model else {}
-        name = f"/api/v1/detect [{model}]" if model else "/api/v1/detect"
-        self._post("/api/v1/detect", name=name, files=[self._image_part()], data=data)
+        self.send(DETECT_PATH, next(self._detect_models))
 
     @task(1)
     def batch(self) -> None:
         """POST an inline batch of classify images to ``/api/v1/batch``."""
-        model = next(self._classify_models)
-        data = {"task": "classify"}
-        if model:
-            data["model"] = model
-        name = f"/api/v1/batch [{model}]" if model else "/api/v1/batch"
-        files = [self._image_part("files") for _ in range(CONFIG.batch_size)]
-        self._post("/api/v1/batch", name=name, files=files, data=data)
+        self.send(BATCH_PATH, next(self._classify_models))
+
+
+class SequentialApiUser(_ApiClient):
+    """Test-only user that sends :func:`sequential_plan` once, then stops.
+
+    Enabled by ``LOAD_SEQUENTIAL=1`` (with one user), so a short smoke run
+    covers every endpoint and model a known number of times. When the plan
+    is done it stops itself and quits the runner, which fires ``test_stop``
+    (the cache summary) and writes the stats.
+    """
+
+    abstract = not CONFIG.sequential
+
+    def on_start(self) -> None:
+        """Build this user's fixed request sequence."""
+        self._plan = iter(
+            sequential_plan(
+                _MODELS["classification"],
+                _MODELS["object_detection"],
+                CONFIG.sequence_rounds,
+            )
+        )
+
+    @task
+    def step(self) -> None:
+        """Send the next planned request, or end the run when none are left."""
+        planned = next(self._plan, None)
+        if planned is None:
+            # Quit from another greenlet: stopping the runner kills every
+            # user greenlet, and calling it from this one would kill the
+            # call half-way, before test_stop fires and stats are written.
+            gevent.spawn(self.environment.runner.quit)
+            raise StopUser()
+        self.send(*planned)

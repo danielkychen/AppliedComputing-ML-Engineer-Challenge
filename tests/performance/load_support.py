@@ -23,6 +23,12 @@ Environment variables (all optional):
   ``BATCH_INLINE_MAX_IMAGES`` so batches run inline and need no worker.
 * ``LOAD_WAIT_SECONDS``: think time between a user's requests.
 * ``LOAD_CACHE_SUMMARY``: path of the JSON cache summary written at the end.
+* ``LOAD_SEQUENTIAL``: test-only. ``1`` replaces the weighted random tasks
+  with a fixed sequence (see :func:`sequential_plan`) that ends the run once
+  done, so a short smoke run covers every endpoint and model. Use it with
+  one user; real runs keep the weighted mix.
+* ``LOAD_SEQUENCE_ROUNDS``: how many times the fixed sequence repeats
+  (default 2, so the second request per model can hit the cache).
 """
 
 from __future__ import annotations
@@ -52,10 +58,18 @@ ENV_DETECT_MODELS = "LOAD_DETECT_MODELS"
 ENV_BATCH_SIZE = "LOAD_BATCH_SIZE"
 ENV_WAIT_SECONDS = "LOAD_WAIT_SECONDS"
 ENV_CACHE_SUMMARY = "LOAD_CACHE_SUMMARY"
+ENV_SEQUENTIAL = "LOAD_SEQUENTIAL"
+ENV_SEQUENCE_ROUNDS = "LOAD_SEQUENCE_ROUNDS"
 
 DEFAULT_TARGET_URL = "http://localhost:8000"
 DEFAULT_IMAGE_SIDE = 224
 DEFAULT_BATCH_SIZE = 4
+DEFAULT_SEQUENCE_ROUNDS = 2
+CLASSIFY_PATH = "/api/v1/classify"
+DETECT_PATH = "/api/v1/detect"
+BATCH_PATH = "/api/v1/batch"
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
 METRICS_PATH = "/api/v1/metrics"
 MODELS_PATH = "/api/v1/models"
 CACHE_METRIC = "cache_requests_total"
@@ -79,6 +93,8 @@ class LoadConfig:
         batch_size: Images per ``/batch`` request.
         wait_seconds: Think time between a user's requests.
         cache_summary_path: Where the cache summary JSON goes, or ``None``.
+        sequential: Run the fixed sequence instead of weighted tasks.
+        sequence_rounds: Repeats of the fixed sequence.
     """
 
     target_url: str
@@ -90,6 +106,8 @@ class LoadConfig:
     batch_size: int
     wait_seconds: float
     cache_summary_path: str | None
+    sequential: bool = False
+    sequence_rounds: int = DEFAULT_SEQUENCE_ROUNDS
 
     @property
     def headers(self) -> dict[str, str]:
@@ -121,6 +139,16 @@ def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
     if value < 1:
         raise ValueError(f"{name} must be a positive integer, got {raw!r}")
     return value
+
+
+def _flag(env: Mapping[str, str], name: str) -> bool:
+    """Parse a boolean env value; unset or blank is ``False``."""
+    raw = (_text(env, name) or "false").lower()
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    raise ValueError(f"{name} must be a boolean (1/0, true/false), got {raw!r}")
 
 
 def resolve_api_key(env: Mapping[str, str]) -> str | None:
@@ -181,7 +209,46 @@ def load_config(env: Mapping[str, str] | None = None) -> LoadConfig:
         batch_size=_positive_int(source, ENV_BATCH_SIZE, DEFAULT_BATCH_SIZE),
         wait_seconds=wait_seconds,
         cache_summary_path=_text(source, ENV_CACHE_SUMMARY),
+        sequential=_flag(source, ENV_SEQUENTIAL),
+        sequence_rounds=_positive_int(
+            source, ENV_SEQUENCE_ROUNDS, DEFAULT_SEQUENCE_ROUNDS
+        ),
     )
+
+
+def request_name(path: str, model: str | None) -> str:
+    """Return the Locust request name: the path, plus the model if any."""
+    return f"{path} [{model}]" if model else path
+
+
+def sequential_plan(
+    classifiers: tuple[str | None, ...],
+    detectors: tuple[str | None, ...],
+    rounds: int = DEFAULT_SEQUENCE_ROUNDS,
+) -> list[tuple[str, str | None]]:
+    """Return the fixed ``(path, model)`` sequence for ``LOAD_SEQUENTIAL``.
+
+    Each round classifies with every classifier, detects with every
+    detector, then sends one batch per classifier. With the same image and
+    ``rounds >= 2``, every classify and detect request after the first
+    round should be a cache hit.
+
+    Args:
+        classifiers: Classifier names; ``(None,)`` lets the API pick.
+        detectors: Detector names; ``(None,)`` lets the API pick.
+        rounds: Times the sequence repeats.
+
+    Returns:
+        Requests in order.
+    """
+    classifiers = classifiers or (None,)
+    detectors = detectors or (None,)
+    one_round = (
+        [(CLASSIFY_PATH, model) for model in classifiers]
+        + [(DETECT_PATH, model) for model in detectors]
+        + [(BATCH_PATH, model) for model in classifiers]
+    )
+    return one_round * rounds
 
 
 def base_image_bytes(side: int = DEFAULT_IMAGE_SIDE) -> bytes:

@@ -18,6 +18,8 @@ from tests.performance.load_support import (
     cache_delta,
     load_config,
     models_by_task,
+    request_name,
+    sequential_plan,
     unique_image_bytes,
 )
 
@@ -174,3 +176,49 @@ def test_api_key_fallback_tolerates_server_only_settings(
     monkeypatch.setenv("API_KEYS_FILE", "/run/secrets/only-in-container")
 
     assert load_support.resolve_api_key({}) is None
+
+
+def test_sequential_plan_cycles_every_endpoint_and_model() -> None:
+    plan = sequential_plan(("clf_a", "clf_b"), ("det",), rounds=2)
+
+    one_round = [
+        ("/api/v1/classify", "clf_a"),
+        ("/api/v1/classify", "clf_b"),
+        ("/api/v1/detect", "det"),
+        ("/api/v1/batch", "clf_a"),
+        ("/api/v1/batch", "clf_b"),
+    ]
+    assert plan == one_round * 2
+    assert sequential_plan((), (), rounds=1) == [
+        ("/api/v1/classify", None),
+        ("/api/v1/detect", None),
+        ("/api/v1/batch", None),
+    ]
+
+
+def test_request_name_adds_model() -> None:
+    assert request_name("/api/v1/detect", "yolov8n") == "/api/v1/detect [yolov8n]"
+    assert request_name("/api/v1/detect", None) == "/api/v1/detect"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, False), ("", False), ("0", False), ("1", True), ("TRUE", True)],
+)
+def test_load_config_sequential_flag(raw: str | None, expected: bool) -> None:
+    env = {} if raw is None else {"LOAD_SEQUENTIAL": raw}
+
+    config = load_config({**env, "LOAD_API_KEY": "k"})
+
+    assert config.sequential is expected
+    assert config.sequence_rounds == load_support.DEFAULT_SEQUENCE_ROUNDS
+
+
+def test_load_config_sequence_rounds_and_bad_flag() -> None:
+    config = load_config({"LOAD_SEQUENCE_ROUNDS": "3", "LOAD_API_KEY": "k"})
+
+    assert config.sequence_rounds == 3
+    with pytest.raises(ValueError):
+        load_config({"LOAD_SEQUENTIAL": "maybe", "LOAD_API_KEY": "k"})
+    with pytest.raises(ValueError):
+        load_config({"LOAD_SEQUENCE_ROUNDS": "0", "LOAD_API_KEY": "k"})
