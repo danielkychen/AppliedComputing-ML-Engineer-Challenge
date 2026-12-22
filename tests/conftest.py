@@ -235,8 +235,8 @@ def fake_redis() -> Iterator[fakeredis.FakeRedis]:
 
 
 @pytest.fixture
-def postgres_db(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """Create a throwaway Postgres database, migrate it, then drop it.
+def empty_postgres_db(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Create an empty throwaway Postgres database, then drop it.
 
     Skips when no Postgres server is configured or the server is unreachable,
     so the default unit job and machines without Postgres stay green.
@@ -246,7 +246,7 @@ def postgres_db(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
             throwaway database.
 
     Yields:
-        SQLAlchemy URL of the migrated throwaway database.
+        SQLAlchemy URL of the empty, unmigrated throwaway database.
     """
     monkeypatch.setenv(ENV_LOAD_DOTENV, "false")
     admin_url = require_postgres_url()
@@ -260,9 +260,23 @@ def postgres_db(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
         monkeypatch.setenv(ENV_DATABASE_URL, throwaway_url)
         monkeypatch.setenv(ENV_DATABASE_ENABLED, "true")
         reset_engine()
-        upgrade_head_url(throwaway_url)
         yield throwaway_url
     finally:
         reset_engine()
         if created:
             _drop_database(admin_url, db_name)
+
+
+@pytest.fixture
+def postgres_db(empty_postgres_db: str) -> str:
+    """Create a throwaway Postgres database and migrate it to head.
+
+    Args:
+        empty_postgres_db: URL of an empty throwaway database (dropped after
+            the test).
+
+    Returns:
+        SQLAlchemy URL of the migrated throwaway database.
+    """
+    upgrade_head_url(empty_postgres_db)
+    return empty_postgres_db
