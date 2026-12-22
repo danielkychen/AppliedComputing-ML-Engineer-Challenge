@@ -192,9 +192,21 @@ api-down: ## Stop the Compose API stack (Postgres left running; use db-down to s
 
 # Production stack (I6): docker-compose.prod.yml over docker-compose.yml, as
 # the separate Compose project `ml-prod`. Secrets are read from SECRETS_DIR
-# (see .env.example).
-COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
+# (see .env.example). The project is passed with -p, which beats a
+# COMPOSE_PROJECT_NAME in the shell or .env (that would beat the file's own
+# `name:`), so these targets never act on the local stack or its pgdata.
+PROD_PROJECT ?= ml-prod
+COMPOSE_PROD := docker compose -p $(PROD_PROJECT) -f docker-compose.yml -f docker-compose.prod.yml
 BUNDLES_COPY_IMAGE ?= busybox:1.37
+# Copy into a staging directory on the volume first, so a failed copy leaves
+# the current bundles in place; only then swap the old entries for the new
+# ones, which are renames within one volume.
+BUNDLES_REPLACE := set -e; staging=/bundles/.incoming; \
+	find /bundles -mindepth 1 -maxdepth 1 -name .incoming -exec rm -rf {} +; \
+	mkdir "$$staging"; cp -a /src/. "$$staging"/; \
+	find /bundles -mindepth 1 -maxdepth 1 ! -name .incoming -exec rm -rf {} +; \
+	find "$$staging" -mindepth 1 -maxdepth 1 -exec mv {} /bundles/ \; ; \
+	rmdir "$$staging"
 # Both names come from Compose itself, so the shell, .env and the defaults
 # resolve exactly as they do for `prod-up` and `api-up`: the volume from the
 # production config, the source from the local stack's bundle mount.
@@ -212,7 +224,7 @@ prod-bundles: ## Replace the contents of the production bundles volume (SERVING_
 		--mount type=bind,src="$$src",dst=/src,readonly \
 		--mount type=volume,src="$$volume",dst=/bundles \
 		$(BUNDLES_COPY_IMAGE) \
-		sh -c 'find /bundles -mindepth 1 -delete && cp -a /src/. /bundles/'
+		sh -c '$(BUNDLES_REPLACE)'
 
 prod-up: ## Build and start the production stack (2 ml-api and 2 worker replicas) and wait until healthy; COMPOSE_PROFILES=monitoring adds Prometheus + Grafana
 	$(COMPOSE_PROD) up -d --build --wait

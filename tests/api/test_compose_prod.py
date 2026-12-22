@@ -241,3 +241,18 @@ def test_no_secret_values_in_the_environment(
         for key, value in service.get("environment", {}).items():
             if any(word in key for word in ("PASSWORD", "API_KEY", "SECRET")):
                 assert not value or value.startswith(f"{_SECRETS_DIR}/"), (name, key)
+
+
+def test_make_targets_pin_the_production_project() -> None:
+    """``make prod-*`` passes ``-p``, which beats ``COMPOSE_PROJECT_NAME``.
+
+    Compose ranks ``COMPOSE_PROJECT_NAME`` from the shell or ``.env`` above the
+    file's ``name:``, so without ``-p`` the targets could act on the local
+    stack and its ``pgdata`` volume.
+    """
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    line = next(
+        row for row in makefile.splitlines() if row.startswith("COMPOSE_PROD :=")
+    )
+    assert " -p $(PROD_PROJECT) " in line
+    assert "PROD_PROJECT ?= ml-prod" in makefile
