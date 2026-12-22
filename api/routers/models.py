@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends
 
 from api.deps import get_model_service, get_result_cache
 from api.models.responses import ModelListResponse
+from api.openapi import RATE_LIMITED, error_responses
 from api.services.cache_service import ResultCache
 from api.services.model_service import ModelService
 
@@ -21,7 +22,11 @@ ServingRegistry = Annotated[ModelService, Depends(get_model_service)]
 ResultCacheDep = Annotated[ResultCache, Depends(get_result_cache)]
 
 
-@router.get("/models", response_model=ModelListResponse)
+@router.get(
+    "/models",
+    response_model=ModelListResponse,
+    responses=error_responses(RATE_LIMITED),
+)
 async def list_serving_models(
     service: ServingRegistry, cache: ResultCacheDep
 ) -> ModelListResponse:

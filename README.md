@@ -128,6 +128,8 @@ make dataset-seed
 | `make job-list` | List catalog optimize/validate/A-B/drift/regression runs |
 | `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
 | `make api-down` | Stop the Compose stack except Postgres |
+| `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
+| `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
 | `make tests` | Run the unit pytest suite with coverage for `models` and `api` |
 | `make test-unit` | Same unit suite as `make tests` |
@@ -574,6 +576,8 @@ uv run python -m models.model_cli card --id <model_uuid>
 Known limits always include slower CPU INT8 and TensorRT skipped without GPU; head-only fine-tune is noted when `freeze.backbone` was set.
 
 ### Inference (`/api/v1/classify`, `/api/v1/detect`)
+
+> **The current API guide is [`docs/api/README.md`](docs/api/README.md)**: endpoints with `curl` examples through the gateway, API key tiers and rate limits, error codes, batch jobs, caching, fallbacks and model versions, plus the OpenAPI spec and a Postman collection. The notes below predate it.
 
 Thin image inference on the catalog API. Defaults to the unique active `production_ready` model of the matching type; pass form fields `model_id` or `name` (+ optional `alias`) to override. Uploads must be JPEG/PNG/WebP/BMP and ≤ 5 MiB. Each call uses `load_model` and writes a `predictions` row. Requires `X-API-Key` (same gate as other mutating routes). No auth tiers, rate-limit matrix, or Celery workers in this path.
 

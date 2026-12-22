@@ -29,6 +29,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from api.models.examples import METRICS_TEXT
+
 # Paths that must stay open for probes/scrapers and should not inflate traffic.
 _SKIP_PATHS = frozenset({"/api/v1/metrics", "/metrics"})
 
@@ -267,7 +269,11 @@ def render_metrics() -> tuple[bytes, str]:
 
 
 async def metrics_endpoint(_request: Request) -> Response:
-    """Serve Prometheus scrape output at ``GET /api/v1/metrics``."""
+    """Serve Prometheus scrape output at ``GET /api/v1/metrics``.
+
+    Needs no API key. The gateway answers 403 on this path, so only services
+    inside the Compose network (Prometheus) can scrape it.
+    """
     body, content_type = render_metrics()
     return Response(content=body, media_type=content_type)
 
@@ -376,6 +382,26 @@ def attach_metrics(app: Any, *, path: str = "/api/v1/metrics") -> None:
         include_in_schema=True,
         tags=["monitoring"],
         name="metrics",
+        # No media type on the class: the 200 declares text/plain below, and
+        # the app-wide JSON 500 keeps application/json.
+        response_class=Response,
+        responses={
+            200: {
+                "description": "Prometheus text exposition format",
+                "content": {
+                    "text/plain": {
+                        "schema": {"type": "string"},
+                        "example": METRICS_TEXT,
+                    }
+                },
+            },
+            403: {
+                "description": (
+                    "Sent by the gateway (I3): the path is blocked from outside; "
+                    "Prometheus scrapes ml-api directly inside the Compose network"
+                )
+            },
+        },
     )
 
 

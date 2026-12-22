@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from api.models import examples
 from api.models.responses import InferenceResponse
 
 BatchTask = Literal["classify", "detect"]
@@ -38,6 +39,10 @@ class BatchJobResponse(BaseModel):
     batches return it with ``status="queued"`` and no items; poll
     ``GET /api/v1/batch/{job_id}`` for progress and results.
     """
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [examples.BATCH_INLINE_RESPONSE]}
+    )
 
     job_id: str
     status: BatchJobStatus

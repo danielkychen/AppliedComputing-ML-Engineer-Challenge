@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down load-test profile-memory profile-memory-serve profile-memory-native worker-image part1 part1-report demo requirements check-requirements _requirements-export
+.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down openapi postman load-test profile-memory profile-memory-serve profile-memory-native worker-image part1 part1-report demo requirements check-requirements _requirements-export
 
 # Linux CPU wheels from uv.lock. pip needs the same index or it looks on PyPI.
 PYTORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
@@ -171,6 +171,14 @@ job-list: ## List catalog later-job runs (optimize/validate/A-B/drift/regression
 
 api-dev: ## Run catalog API locally (uvicorn; expects Postgres on DATABASE_URL)
 	uv run uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
+
+# G13: docs/api/openapi.json comes from app.openapi(); the Postman collection
+# comes from that file. tests/api/test_api_docs.py fails when either is stale.
+openapi: ## Write docs/api/openapi.json from the FastAPI app
+	uv run python -m scripts.export_openapi
+
+postman: openapi ## Refresh openapi.json, then write docs/api/postman_collection.json from it
+	uv run python -m scripts.export_postman
 
 # Services of the API stack (I4). Postgres is left out of api-down because
 # Part 1 training shares it; db-down stops it.

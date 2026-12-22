@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Request, UploadFile, status
 from sqlmodel import Session
 
 from api.deps import (
@@ -14,7 +14,23 @@ from api.deps import (
     get_settings,
 )
 from api.middleware.auth import require_api_key
+from api.models import examples
+from api.models.forms import (
+    ConfField,
+    DetectorNameField,
+    IdempotencyKeyField,
+    IouField,
+    LegacyNameField,
+    ModelIdField,
+    RequestIdField,
+    VersionField,
+)
 from api.models.responses import InferenceResponse
+from api.openapi import (
+    INFERENCE_ERRORS,
+    error_responses,
+    json_examples,
+)
 from api.services.cache_service import ResultCache
 from api.services.inference_service import merge_model_name, run_detect, run_inference
 from api.services.model_service import ModelService
@@ -33,6 +49,21 @@ ResultCacheDep = Annotated[ResultCache, Depends(get_result_cache)]
     response_model=InferenceResponse,
     status_code=status.HTTP_200_OK,
     dependencies=[Depends(require_api_key)],
+    responses={
+        status.HTTP_200_OK: json_examples(
+            {
+                "default_format": (
+                    "The default format answered",
+                    examples.DETECT_RESPONSE,
+                ),
+                "fallback": (
+                    "INT8 failed, so FP32 answered (G5)",
+                    examples.DETECT_DEGRADED_RESPONSE,
+                ),
+            }
+        ),
+        **error_responses(*INFERENCE_ERRORS),
+    },
 )
 def detect_image(
     request: Request,
@@ -41,38 +72,23 @@ def detect_image(
     settings: ApiSettingsDep,
     cache: ResultCacheDep,
     file: Annotated[UploadFile, File(description="RGB image for detection")],
-    model_id: Annotated[
-        str | None,
-        Form(description="Optional catalog model UUID from bundle metadata"),
-    ] = None,
-    model: Annotated[
-        str | None,
-        Form(description="Serving model name, as listed by GET /api/v1/models"),
-    ] = None,
-    name: Annotated[
-        str | None,
-        Form(description="Older alias for model"),
-    ] = None,
-    version: Annotated[
-        str | None,
-        Form(
-            description=(
-                "Serving model version; defaults to the pinned version, else the newest"
-            )
-        ),
-    ] = None,
-    conf: Annotated[
-        float,
-        Form(ge=0.0, le=1.0, description="YOLO confidence threshold"),
-    ] = 0.25,
-    iou: Annotated[
-        float,
-        Form(ge=0.0, le=1.0, description="YOLO NMS IoU threshold"),
-    ] = 0.45,
-    request_id: Annotated[str | None, Form()] = None,
-    idempotency_key: Annotated[str | None, Form()] = None,
+    model_id: ModelIdField = None,
+    model: DetectorNameField = None,
+    name: LegacyNameField = None,
+    version: VersionField = None,
+    conf: ConfField = 0.25,
+    iou: IouField = 0.45,
+    request_id: RequestIdField = None,
+    idempotency_key: IdempotencyKeyField = None,
 ) -> InferenceResponse:
-    """Detect objects with a loaded ONNX YOLO bundle."""
+    """Detect objects with a loaded ONNX YOLO bundle.
+
+    Pick the model with ``model`` (required when several are loaded) and
+    optionally ``version``. The response names the version and format that
+    answered; ``cached`` is true for a result-cache hit and ``degraded`` when
+    a fallback format answered. A retry with the same ``idempotency_key`` or
+    ``request_id`` replays the stored prediction.
+    """
     image, raw, _ctype = read_image_upload(file, limits=settings.upload_limits)
     options = {"conf": conf, "iou": iou}
     return run_inference(
