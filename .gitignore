@@ -289,3 +289,6 @@ grafana/data/
 tmp/
 temp/
 *.tmp
+
+# Docker secrets for docker-compose.prod.yml (I6)
+/secrets/

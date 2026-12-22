@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from sqlalchemy.engine import make_url
 
 _DEFAULT_CONFIG_PATH = Path("configs/database.yml")
 _DEFAULT_URL = "postgresql+psycopg://mlops:mlops@localhost:5432/mlops"
@@ -17,6 +18,7 @@ _DEFAULT_POOL_PRE_PING = True
 _DEFAULT_CONNECT_TIMEOUT_S = 5
 
 ENV_DATABASE_URL = "DATABASE_URL"
+ENV_DATABASE_PASSWORD_FILE = "DATABASE_PASSWORD_FILE"
 ENV_DATABASE_ENABLED = "DATABASE_ENABLED"
 ENV_CONFIG_PATH = "DATABASE_CONFIG_PATH"
 ENV_LOAD_DOTENV = "DATABASE_LOAD_DOTENV"
@@ -101,6 +103,34 @@ def _absolutize_sqlite_url(url: str, *, base: Path) -> str:
     return f"sqlite:///{(base / db_path).resolve()}"
 
 
+def _apply_password_file(url: str) -> str:
+    """Set the URL's password from ``DATABASE_PASSWORD_FILE`` when it is set.
+
+    The production Compose file (I6) mounts the Postgres password as a Docker
+    secret and passes a password-less ``DATABASE_URL``, so the password never
+    sits in the environment. One trailing newline is stripped, as editors and
+    ``echo`` add one.
+
+    Args:
+        url: Database URL, usually without a password.
+
+    Returns:
+        ``url`` with the file's password, or ``url`` unchanged when the
+        variable is unset or blank.
+
+    Raises:
+        FileNotFoundError: The variable names a file that does not exist.
+    """
+    file_path = (os.environ.get(ENV_DATABASE_PASSWORD_FILE) or "").strip()
+    if not file_path:
+        return url
+    path = Path(file_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"{ENV_DATABASE_PASSWORD_FILE} not found: {path}")
+    password = path.read_text().removesuffix("\n").removesuffix("\r")
+    return make_url(url).set(password=password).render_as_string(hide_password=False)
+
+
 def _resolve_config_path(
     config_path: str | Path | None,
 ) -> tuple[Path, bool]:
@@ -127,6 +157,8 @@ def load_database_settings(
     """Load settings from YAML, then apply environment overrides.
 
     Resolution order (highest wins): environment variables → YAML → defaults.
+    ``DATABASE_PASSWORD_FILE``, when set, replaces the URL's password with the
+    file's contents.
     A repo-root ``.env`` file is applied first for keys not already set in the
     process environment (so Compose / shell exports still win).
 
@@ -162,7 +194,7 @@ def load_database_settings(
     )
 
     url = str(os.environ.get(ENV_DATABASE_URL) or raw.get("url") or _DEFAULT_URL)
-    url = _absolutize_sqlite_url(url, base=root)
+    url = _absolutize_sqlite_url(_apply_password_file(url), base=root)
 
     pool_size = int(raw.get("pool_size", _DEFAULT_POOL_SIZE))
     max_overflow = int(raw.get("max_overflow", _DEFAULT_MAX_OVERFLOW))

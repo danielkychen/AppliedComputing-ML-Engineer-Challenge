@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down load-test profile-memory profile-memory-serve profile-memory-native worker-image part1 part1-report demo requirements check-requirements _requirements-export
+.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down prod-bundles prod-up prod-down load-test profile-memory profile-memory-serve profile-memory-native worker-image part1 part1-report demo requirements check-requirements _requirements-export
 
 # Linux CPU wheels from uv.lock. pip needs the same index or it looks on PyPI.
 PYTORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
@@ -181,6 +181,29 @@ api-up: ## Build and start the Compose stack (gateway, ml-api, worker, redis, po
 
 api-down: ## Stop the Compose API stack (Postgres left running; use db-down to stop it)
 	docker compose stop $(API_STACK_SERVICES)
+
+# Production stack (I6): docker-compose.prod.yml over docker-compose.yml, as
+# the separate Compose project `ml-prod`. Secrets are read from SECRETS_DIR
+# (see .env.example).
+COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
+SERVING_BUNDLES_VOLUME ?= ml-serving-bundles
+SERVING_MODELS_HOST_DIR ?= serving/models
+BUNDLES_COPY_IMAGE ?= busybox:1.37
+
+# --mount (unlike -v) fails on a missing source instead of emptying the volume.
+prod-bundles: ## Replace the contents of the production bundles volume (SERVING_BUNDLES_VOLUME) with SERVING_MODELS_HOST_DIR
+	docker volume create $(SERVING_BUNDLES_VOLUME)
+	docker run --rm \
+		--mount type=bind,src="$(abspath $(SERVING_MODELS_HOST_DIR))",dst=/src,readonly \
+		--mount type=volume,src=$(SERVING_BUNDLES_VOLUME),dst=/bundles \
+		$(BUNDLES_COPY_IMAGE) \
+		sh -c 'find /bundles -mindepth 1 -delete && cp -a /src/. /bundles/'
+
+prod-up: ## Build and start the production stack (2 ml-api and 2 worker replicas) and wait until healthy; COMPOSE_PROFILES=monitoring adds Prometheus + Grafana
+	$(COMPOSE_PROD) up -d --build --wait
+
+prod-down: ## Stop and remove the production stack's containers (volumes kept)
+	$(COMPOSE_PROD) --profile monitoring down
 
 worker-image: ## Build the ml-api image, then the Celery worker image on top of it (docker/worker)
 	docker build -f docker/ml-api/Dockerfile -t ml-api .

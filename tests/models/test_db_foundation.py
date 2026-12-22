@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 from sqlalchemy import MetaData, inspect
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.pool import NullPool, StaticPool
 from sqlmodel import Field, Session, SQLModel, select
 
@@ -22,6 +22,7 @@ from models.db.session import (
 from models.db.settings import (
     ENV_CONFIG_PATH,
     ENV_DATABASE_ENABLED,
+    ENV_DATABASE_PASSWORD_FILE,
     ENV_DATABASE_URL,
     ENV_LOAD_DOTENV,
     default_config_path,
@@ -142,6 +143,53 @@ def test_env_overrides_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     settings = load_database_settings()
     assert settings.enabled is False
     assert settings.url.endswith("override.db") or "override.db" in settings.url
+
+
+def test_password_file_sets_url_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # I6: Compose passes a password-less URL and the password as a secret file.
+    secret = tmp_path / "postgres_password"
+    secret.write_text("s3cr:t/@pw\n")
+    monkeypatch.setenv(ENV_DATABASE_URL, "postgresql+psycopg://mlops@postgres:5432/db")
+    monkeypatch.setenv(ENV_DATABASE_PASSWORD_FILE, str(secret))
+
+    url = make_url(load_database_settings().url)
+    assert url.password == "s3cr:t/@pw"
+    assert (url.username, url.host, url.port, url.database) == (
+        "mlops",
+        "postgres",
+        5432,
+        "db",
+    )
+
+
+def test_password_file_replaces_url_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = tmp_path / "postgres_password"
+    secret.write_text("from-file")
+    monkeypatch.setenv(ENV_DATABASE_URL, "postgresql+psycopg://u:old@db:5432/x")
+    monkeypatch.setenv(ENV_DATABASE_PASSWORD_FILE, str(secret))
+
+    assert make_url(load_database_settings().url).password == "from-file"
+
+
+def test_blank_password_file_keeps_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_DATABASE_URL, "postgresql+psycopg://u:pw@db:5432/x")
+    monkeypatch.setenv(ENV_DATABASE_PASSWORD_FILE, " ")
+
+    assert load_database_settings().url == "postgresql+psycopg://u:pw@db:5432/x"
+
+
+def test_missing_password_file_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_DATABASE_URL, "postgresql+psycopg://u@db:5432/x")
+    monkeypatch.setenv(ENV_DATABASE_PASSWORD_FILE, str(tmp_path / "absent"))
+
+    with pytest.raises(FileNotFoundError, match=ENV_DATABASE_PASSWORD_FILE):
+        load_database_settings()
 
 
 def test_dotenv_fills_unset_keys(
