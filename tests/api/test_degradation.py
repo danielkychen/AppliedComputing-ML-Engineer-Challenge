@@ -265,6 +265,46 @@ def test_a_probe_that_never_reports_is_given_up_after_a_cooldown() -> None:
     assert breaker.state == "closed", "the abandoned probe is from an old generation"
 
 
+def _half_open_with_replaced_probe(clock: FakeClock):
+    """Open, wait out the cool-down, take probe A, let it time out, take probe B."""
+    breaker = _breaker(clock, threshold=1)
+    _fail(breaker)
+    clock.now += 30
+    probe_a = breaker.acquire()
+    assert probe_a is not None and probe_a.probe
+    clock.now += 30
+    probe_b = breaker.acquire()
+    assert probe_b is not None and probe_b.probe
+    assert probe_b.probe_id != probe_a.probe_id
+    assert probe_b.generation == probe_a.generation
+    return breaker, probe_a, probe_b
+
+
+def test_late_failure_from_an_abandoned_probe_is_ignored() -> None:
+    clock = FakeClock()
+    breaker, probe_a, probe_b = _half_open_with_replaced_probe(clock)
+
+    breaker.record_failure(probe_a)
+
+    assert breaker.state == "half_open"
+    assert breaker.acquire() is None, "probe B is still the active probe"
+    breaker.record_success(probe_b)
+    assert breaker.state == "closed"
+
+
+def test_late_success_from_an_abandoned_probe_is_ignored() -> None:
+    clock = FakeClock()
+    breaker, probe_a, probe_b = _half_open_with_replaced_probe(clock)
+
+    breaker.record_success(probe_a)
+
+    assert breaker.state == "half_open"
+    assert breaker.acquire() is None, "probe B is still the active probe"
+    breaker.record_failure(probe_b)
+    assert breaker.state == "open"
+    assert breaker.retry_after_seconds() == 30
+
+
 def test_breaker_settings_load_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SERVING_BREAKER_FAILURES", "3")
     monkeypatch.setenv("SERVING_BREAKER_WINDOW_SECONDS", "20")

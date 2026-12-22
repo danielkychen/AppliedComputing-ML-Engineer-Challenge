@@ -17,6 +17,9 @@ Each permission is a :class:`BreakerTicket` carrying the breaker's
 reported with a ticket from an older generation is ignored, so a slow run
 that finishes after the breaker opened can neither close it nor count twice,
 and a probe given up on cannot reopen a breaker that has since closed.
+Each probe ticket also carries its own probe id, and only the current
+probe's result counts: once an abandoned probe is replaced, its late result
+is ignored and the replacement decides.
 
 Hand-written rather than ``pybreaker``: that library counts consecutive
 failures, not failures in a time window, and adding it would mean a new
@@ -58,10 +61,12 @@ class BreakerTicket:
     Attributes:
         generation: Breaker generation when the ticket was issued.
         probe: Whether this run is the half-open probe.
+        probe_id: Identity of the probe (0 for ordinary runs).
     """
 
     generation: int
     probe: bool
+    probe_id: int = 0
 
 
 class CircuitBreaker:
@@ -85,6 +90,8 @@ class CircuitBreaker:
         self._failures: deque[float] = deque()
         self._opened_at: float | None = None
         self._probe_started_at: float | None = None
+        self._probe_counter = 0
+        self._current_probe: int | None = None
         self._generation = 0
 
     def _state_at(self, now: float) -> BreakerState:
@@ -101,11 +108,22 @@ class CircuitBreaker:
             return False
         return now - self._probe_started_at < self.settings.cooldown_seconds
 
+    def _is_current(self, ticket: BreakerTicket) -> bool:
+        """Return whether ``ticket``'s result still counts; caller holds the lock.
+
+        Every ticket must be from the current generation; a probe ticket must
+        also be the probe handed out last, not one that was given up on.
+        """
+        if ticket.generation != self._generation:
+            return False
+        return not ticket.probe or ticket.probe_id == self._current_probe
+
     def _open(self, now: float) -> None:
         """Open for a cool-down and start a new generation; caller holds the lock."""
         self._failures.clear()
         self._opened_at = now
         self._probe_started_at = None
+        self._current_probe = None
         self._generation += 1
 
     @property
@@ -139,7 +157,11 @@ class CircuitBreaker:
             if state == "open" or self._probe_busy(now):
                 return None
             self._probe_started_at = now
-            return BreakerTicket(generation=self._generation, probe=True)
+            self._probe_counter += 1
+            self._current_probe = self._probe_counter
+            return BreakerTicket(
+                generation=self._generation, probe=True, probe_id=self._probe_counter
+            )
 
     def retry_after_seconds(self) -> int:
         """Return whole seconds until the breaker may let a request through.
@@ -165,11 +187,12 @@ class CircuitBreaker:
             ticket: The ticket :meth:`acquire` returned for this run.
         """
         with self._lock:
-            if ticket.generation != self._generation or not ticket.probe:
+            if not ticket.probe or not self._is_current(ticket):
                 return
             self._failures.clear()
             self._opened_at = None
             self._probe_started_at = None
+            self._current_probe = None
             self._generation += 1
 
     def record_failure(self, ticket: BreakerTicket) -> None:
@@ -179,7 +202,7 @@ class CircuitBreaker:
             ticket: The ticket :meth:`acquire` returned for this run.
         """
         with self._lock:
-            if ticket.generation != self._generation:
+            if not self._is_current(ticket):
                 return
             now = self._clock()
             if ticket.probe:
