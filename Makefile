@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down worker-image part1 part1-report demo requirements check-requirements _requirements-export
+.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down load-test profile-memory profile-memory-serve profile-memory-native worker-image part1 part1-report demo requirements check-requirements _requirements-export
 
 # Linux CPU wheels from uv.lock. pip needs the same index or it looks on PyPI.
 PYTORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
@@ -54,8 +54,10 @@ test-unit: ## Run unit tests with coverage (same suite as ``make tests``)
 	uv run coverage run -m pytest tests/ -v
 	uv run coverage report --include=$(COVERAGE_INCLUDE) --show-missing --fail-under=90
 
-test-integration: ## Run tests/integration (needs Postgres/Redis when those tests land)
-	uv run pytest tests/integration -m integration -v
+# Loads .env when present (DATABASE_URL, REDIS_URL, ...); variables already set
+# in the shell win. Tests skip when Postgres or Redis is unreachable.
+test-integration: ## Run integration tests against real Postgres and Redis (env from .env)
+	uv run $(if $(wildcard .env),--env-file .env,) pytest -m integration -v
 
 test-e2e: ## Run tests/e2e against the Compose stack
 	uv run pytest tests/e2e -m e2e -v
@@ -183,6 +185,40 @@ api-down: ## Stop the Compose API stack (Postgres left running; use db-down to s
 worker-image: ## Build the ml-api image, then the Celery worker image on top of it (docker/worker)
 	docker build -f docker/ml-api/Dockerfile -t ml-api .
 	docker build -f docker/worker/Dockerfile -t worker .
+
+# --- H3: load tests and memory profiling (results under benchmarks/load/) ---
+LOAD_USERS ?= 4
+LOAD_DURATION ?= 60s
+LOAD_SPAWN_RATE ?= $(LOAD_USERS)
+LOAD_TARGET_URL ?= http://localhost:8000
+LOAD_PHASES ?= repeat,unique
+LOAD_RESULTS_DIR ?= benchmarks/load
+# Container to sample with docker stats during the run (blank: none).
+LOAD_CONTAINER ?=
+PROFILE_PORT ?= 8001
+
+load-test: ## Locust headless per cache phase (LOAD_USERS, LOAD_DURATION, LOAD_TARGET_URL, LOAD_API_KEY, LOAD_CONTAINER)
+	uv run python scripts/run_load_test.py \
+		--users $(LOAD_USERS) --spawn-rate $(LOAD_SPAWN_RATE) --duration $(LOAD_DURATION) \
+		--target-url $(LOAD_TARGET_URL) --phases $(LOAD_PHASES) --results-dir $(LOAD_RESULTS_DIR) \
+		$(if $(LOAD_CONTAINER),--container $(LOAD_CONTAINER),)
+
+profile-memory: ## tracemalloc + RSS per serving model while bundles load (SERVING_MODELS_DIR)
+	uv run python scripts/profile_api_memory.py load --output $(LOAD_RESULTS_DIR)/memory_load.json
+
+profile-memory-serve: ## Run the API in-process with tracemalloc and load-test it (PROFILE_PORT, LOAD_USERS, LOAD_DURATION)
+	uv run python scripts/profile_api_memory.py serve --port $(PROFILE_PORT) \
+		--users $(LOAD_USERS) --duration $(LOAD_DURATION) --phases $(LOAD_PHASES) \
+		--results-dir $(LOAD_RESULTS_DIR) --output $(LOAD_RESULTS_DIR)/memory_serve.json
+
+profile-memory-native: ## Same as profile-memory-serve under memray (native allocations); writes a flame graph
+	@mkdir -p $(LOAD_RESULTS_DIR)
+	uv run memray run --native --force -o $(LOAD_RESULTS_DIR)/memray_serve.bin \
+		scripts/profile_api_memory.py serve --no-tracemalloc --port $(PROFILE_PORT) \
+		--users $(LOAD_USERS) --duration $(LOAD_DURATION) --phases $(LOAD_PHASES) \
+		--results-dir $(LOAD_RESULTS_DIR) --output $(LOAD_RESULTS_DIR)/memory_serve_native.json
+	uv run memray stats $(LOAD_RESULTS_DIR)/memray_serve.bin > $(LOAD_RESULTS_DIR)/memray_stats.txt
+	uv run memray flamegraph --force -o $(LOAD_RESULTS_DIR)/memray_flamegraph.html $(LOAD_RESULTS_DIR)/memray_serve.bin
 
 check-all: ## Run format, lint, docstrings, and tests
 	$(MAKE) format

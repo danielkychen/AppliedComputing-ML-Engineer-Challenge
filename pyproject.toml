@@ -37,6 +37,10 @@ dependencies = [
 dev = [
     "fakeredis[lua]>=2.42.0",
     "interrogate>=1.7",
+    # H3 load tests (make load-test) and native memory profiling. memray ships
+    # Linux and macOS wheels only; tracemalloc covers Windows.
+    "locust>=2.48",
+    "memray>=1.21; sys_platform != 'win32'",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.8",
