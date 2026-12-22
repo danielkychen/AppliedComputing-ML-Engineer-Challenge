@@ -136,10 +136,16 @@ Run between Part 1 training runs: the load test uses both CPU cores. Every comma
    make serving-bundle MODEL=<model name>
    ```
 
-3. Start Postgres, Redis and the API container with the load-test override. `.env` must set `API_KEY`. The override raises the rate limits and names the container `ml-api-load`:
+3. Start Postgres, Redis and the API container with the load-test override. `.env` must set `API_KEY`. The override publishes ml-api on port 8000 (the gateway is not started, because it blocks `/api/v1/metrics`), publishes Redis for the host-side profiler, raises the rate limits and names the container `ml-api-load`:
+
+   If the full stack is running (`make api-up`), stop it first: the gateway holds port 8000, and the gateway and worker would take CPU from the measurement. `make api-down` keeps Postgres running. The override never starts the gateway or worker.
 
    ```bash
-   docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml up -d --build --wait api redis
+   make api-down
+   ```
+
+   ```bash
+   docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml up -d --build --wait ml-api redis
    ```
 
 4. Check that every model loaded:
@@ -159,7 +165,7 @@ Run between Part 1 training runs: the load test uses both CPU cores. Every comma
 6. Stop the API container (the next steps run the API on the host) and keep Redis and Postgres up:
 
    ```bash
-   docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml stop api
+   docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml stop ml-api
    ```
 
 7. Memory per model while bundles load:
@@ -183,7 +189,7 @@ Run between Part 1 training runs: the load test uses both CPU cores. Every comma
 10. Stop the load-test services:
 
     ```bash
-    docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml stop api redis
+    docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml stop ml-api redis
     ```
 
 Other settings: `LOAD_TARGET_URL` (default `http://localhost:8000`), `LOAD_PHASES` (default `repeat,unique`), `LOAD_SPAWN_RATE`, `LOAD_RESULTS_DIR`, and for the Locust file `LOAD_IMAGE_SIDE`, `LOAD_BATCH_SIZE` and `LOAD_WAIT_SECONDS` (see `tests/performance/load_support.py`).

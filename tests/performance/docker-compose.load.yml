@@ -1,35 +1,34 @@
-# H3 load-test override for docker-compose.yml. Adds Redis (result cache and
-# shared rate limits) and gives the api container a fixed name for
-# `docker stats`. Use it between Part 1 training runs:
+# H3 load-test override for the I4 stack in docker-compose.yml. Redis, the
+# result cache and REDIS_URL already come from the base file; this override
+# only adds what a load test needs. Use it between Part 1 training runs:
 #
 #   docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml \
-#     up -d --build --wait api redis
+#     up -d --build --wait ml-api redis
 #   make load-test LOAD_CONTAINER=ml-api-load
 #
-# The full stack in I4 supersedes this file.
+# The gateway and worker do not run: the load test measures the API itself and
+# reads /api/v1/metrics, which the gateway blocks, so ml-api is published on
+# the gateway's usual port instead. Stop a running stack first (`make
+# api-down`, which keeps Postgres); the profile below keeps this override from
+# starting the gateway or worker even on a plain `up`.
 services:
+  gateway:
+    profiles: ["full-stack"]
+
+  worker:
+    profiles: ["full-stack"]
+
   redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       # Published so `make profile-memory-serve` on the host can use it too.
       - "${LOAD_REDIS_PORT:-6379}:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
 
-  api:
+  ml-api:
+    # A fixed name for `docker stats` (LOAD_CONTAINER).
     container_name: ml-api-load
+    ports:
+      - "${LOAD_API_PORT:-8000}:8000"
     environment:
-      REDIS_URL: redis://redis:6379/0
-      CACHE_ENABLED: "true"
       # Lift the per-tier caps so the load test measures inference, not 429s.
       # The limiter still runs (in Redis); only the limits change.
       RATE_LIMIT_TIERS: ${LOAD_RATE_LIMIT_TIERS:-free:1000000,pro:1000000,internal:1000000}
-      SERVING_FORMAT_OVERRIDES: ${SERVING_FORMAT_OVERRIDES:-}
-      SERVING_INTRA_OP_NUM_THREADS: ${SERVING_INTRA_OP_NUM_THREADS:-0}
-    depends_on:
-      redis:
-        condition: service_healthy

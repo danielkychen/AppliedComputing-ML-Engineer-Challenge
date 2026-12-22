@@ -1,17 +1,197 @@
-# Local service stack. Secrets and connection strings come from the environment
-# (see `.env.example`); do not bake credentials into images.
+# Local service stack (I4): gateway -> ml-api, a Celery worker, Redis, Postgres,
+# and Prometheus + Grafana behind the `monitoring` profile.
+#
+#   docker compose up -d --build --wait                        # API stack
+#   docker compose --profile monitoring up -d --build --wait   # plus monitoring
+#
+# Every setting comes from `.env` (copy `.env.example`); the defaults below
+# apply when a variable is unset or blank. No secrets live in this file.
+#
+# Only the gateway is published for API traffic. Two other host ports exist on
+# purpose: Postgres keeps its Part 1 port so training on the host can reach
+# the catalog, and Grafana binds to 127.0.0.1 only. Everything else talks on
+# the internal `backend` network by service name.
+#
+# gateway, ml-api and worker use the HEALTHCHECK in their own Dockerfiles
+# (/nginx-health, /health and `celery inspect ping`), so Compose does not
+# repeat them; the official images get one here.
+#
+# Resource limits suit a 2-core, 7.5 GB laptop that may be training at the
+# same time; raise them in `.env` on a bigger machine. Monitoring sits behind
+# a profile so the default stack stays small next to a training run.
+#
+# The `postgres` service name, image, credentials and `pgdata` volume are what
+# `make db-up` and Part 1 training use: keep them unchanged.
+
+# Settings shared by ml-api and the worker (api/settings.py and models/db).
+# In-network hostnames (`postgres`, `redis`) replace the localhost URLs that
+# host-side tools read from `.env`.
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}:${POSTGRES_PASSWORD:-mlops}@postgres:5432/${POSTGRES_DB:-mlops}
+  DATABASE_ENABLED: ${DATABASE_ENABLED:-true}
+  DATABASE_LOAD_DOTENV: "false"
+  DATASETS_ROOT: ${DATASETS_ROOT:-/app/datasets}
+  DATASETS_ALLOW_ANY_ROOT: ${DATASETS_ALLOW_ANY_ROOT:-false}
+  # Auth (G9). API_KEYS_FILE is not passed: a host path does not exist in the
+  # container (I6 moves keys to Docker secrets).
+  API_KEY: ${API_KEY:-}
+  API_KEYS: ${API_KEYS:-}
+  API_KEY_DEFAULT_TIER: ${API_KEY_DEFAULT_TIER:-}
+  # Redis: rate limits (R4), cache (G10), batch job store and Celery (G11).
+  # Blank Celery URLs fall back to REDIS_URL.
+  REDIS_URL: ${STACK_REDIS_URL:-redis://redis:6379/0}
+  CELERY_BROKER_URL: ${STACK_CELERY_BROKER_URL:-}
+  CELERY_RESULT_BACKEND: ${STACK_CELERY_RESULT_BACKEND:-}
+  RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-}
+  RATE_LIMIT_TIERS: ${RATE_LIMIT_TIERS:-}
+  CACHE_ENABLED: ${CACHE_ENABLED:-}
+  CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-}
+  BATCH_INLINE_MAX_IMAGES: ${BATCH_INLINE_MAX_IMAGES:-}
+  BATCH_RESULT_TTL_SECONDS: ${BATCH_RESULT_TTL_SECONDS:-}
+  # Serving (G3-G5). Bundles are mounted at the image's SERVING_MODELS_DIR.
+  # One ONNX Runtime thread by default, to match the 1-CPU limit below.
+  SERVING_INTRA_OP_NUM_THREADS: ${SERVING_INTRA_OP_NUM_THREADS:-1}
+  SERVING_FORMAT_OVERRIDES: ${SERVING_FORMAT_OVERRIDES:-}
+  SERVING_VERSION_PINS: ${SERVING_VERSION_PINS:-}
+  SERVING_BREAKER_FAILURES: ${SERVING_BREAKER_FAILURES:-}
+  SERVING_BREAKER_WINDOW_SECONDS: ${SERVING_BREAKER_WINDOW_SECONDS:-}
+  SERVING_BREAKER_COOLDOWN_SECONDS: ${SERVING_BREAKER_COOLDOWN_SECONDS:-}
+  # Upload limits (G12).
+  API_MAX_IMAGE_BYTES: ${API_MAX_IMAGE_BYTES:-}
+  API_MIN_IMAGE_SIDE: ${API_MIN_IMAGE_SIDE:-}
+  API_MAX_IMAGE_SIDE: ${API_MAX_IMAGE_SIDE:-}
+  API_MAX_IMAGE_PIXELS: ${API_MAX_IMAGE_PIXELS:-}
+  API_MAX_BATCH_IMAGES: ${API_MAX_BATCH_IMAGES:-}
+  API_MAX_BATCH_BYTES: ${API_MAX_BATCH_BYTES:-}
+
+x-bundles: &bundles ${SERVING_MODELS_HOST_DIR:-./serving/models}:/app/serving/models:ro
 
 services:
+  gateway:
+    restart: unless-stopped
+    build:
+      context: docker/gateway
+    read_only: true
+    tmpfs:
+      # nginx buffers request bodies over its in-memory buffer here, and tmpfs
+      # pages count against the memory limit. The size cap (four 32m uploads,
+      # nginx's client_max_body_size) makes a burst fail one request with an
+      # error instead of OOM-killing the only public entry point; keep
+      # GATEWAY_MEMORY above it.
+      - /var/cache/nginx:size=128m
+      - /var/run
+      - /tmp
+    ports:
+      - "${GATEWAY_PORT:-8000}:80"
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      ml-api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "${GATEWAY_CPUS:-0.25}"
+          memory: ${GATEWAY_MEMORY:-192M}
+
+  ml-api:
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: docker/ml-api/Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - *bundles
+    environment:
+      <<: *app-env
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "${ML_API_CPUS:-1.0}"
+          memory: ${ML_API_MEMORY:-1536M}
+
+  worker:
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: docker/worker/Dockerfile
+      # FROM ml-api in docker/worker/Dockerfile resolves to this service's
+      # freshly built image, so the worker never runs stale code.
+      additional_contexts:
+        ml-api: "service:ml-api"
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - *bundles
+    environment:
+      <<: *app-env
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "${WORKER_CPUS:-1.0}"
+          memory: ${WORKER_MEMORY:-1024M}
+
+  redis:
+    restart: unless-stopped
+    image: redis:7.4.10-alpine
+    # AOF keeps queued batch jobs across restarts. volatile-lru evicts only
+    # keys with a TTL (cache entries, batch results), never the Celery queue.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-192mb}
+      - --maxmemory-policy
+      - volatile-lru
+    volumes:
+      - redisdata:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "${REDIS_CPUS:-0.25}"
+          memory: ${REDIS_MEMORY:-256M}
+
   postgres:
+    restart: unless-stopped
     image: postgres:16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-mlops}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mlops}
       POSTGRES_DB: ${POSTGRES_DB:-mlops}
     ports:
+      # Published for Part 1 training and host tools (make db-init, api-dev).
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
     healthcheck:
       test:
         [
@@ -21,48 +201,90 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "${POSTGRES_CPUS:-1.0}"
+          memory: ${POSTGRES_MEMORY:-512M}
 
-  api:
-    build:
-      context: .
-      dockerfile: docker/ml-api/Dockerfile
+  prometheus:
+    restart: unless-stopped
+    image: prom/prometheus:v3.5.0
+    profiles: ["monitoring"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-7d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-1GB}
     read_only: true
-    tmpfs:
-      - /tmp
     volumes:
-      - ${SERVING_MODELS_HOST_DIR:-./serving/models}:/app/serving/models:ro
-    ports:
-      - "${API_PORT:-8000}:8000"
-    environment:
-      # In-compose hostname is `postgres` (not localhost).
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}:${POSTGRES_PASSWORD:-mlops}@postgres:5432/${POSTGRES_DB:-mlops}
-      DATABASE_ENABLED: ${DATABASE_ENABLED:-true}
-      DATABASE_LOAD_DOTENV: "false"
-      API_KEY: ${API_KEY:-}
-      DATASETS_ROOT: ${DATASETS_ROOT:-/app/datasets}
-      DATASETS_ALLOW_ANY_ROOT: ${DATASETS_ALLOW_ANY_ROOT:-false}
-      API_MAX_IMAGE_BYTES: ${API_MAX_IMAGE_BYTES:-5242880}
-      API_MIN_IMAGE_SIDE: ${API_MIN_IMAGE_SIDE:-16}
-      API_MAX_IMAGE_SIDE: ${API_MAX_IMAGE_SIDE:-4096}
-      API_MAX_IMAGE_PIXELS: ${API_MAX_IMAGE_PIXELS:-89478485}
-      API_MAX_BATCH_IMAGES: ${API_MAX_BATCH_IMAGES:-100}
-      API_MAX_BATCH_BYTES: ${API_MAX_BATCH_BYTES:-52428800}
-      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheusdata:/prometheus
+    networks:
+      - backend
     depends_on:
-      postgres:
+      ml-api:
         condition: service_healthy
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)",
-        ]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
       interval: 10s
       timeout: 3s
       retries: 5
       start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "${PROMETHEUS_CPUS:-0.5}"
+          memory: ${PROMETHEUS_MEMORY:-512M}
+
+  grafana:
+    restart: unless-stopped
+    image: grafana/grafana:12.4.2
+    profiles: ["monitoring"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      # Blank keeps Grafana's own first-login default, which it asks to change.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Local convenience: view dashboards without logging in.
+      GF_AUTH_ANONYMOUS_ENABLED: ${GRAFANA_ANONYMOUS_ENABLED:-true}
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${GRAFANA_CPUS:-0.5}"
+          memory: ${GRAFANA_MEMORY:-384M}
+
+networks:
+  # Published ports live here: the gateway (and Grafana on loopback).
+  frontend:
+  # Service-to-service traffic. `internal` is not set because Postgres keeps
+  # its published port for host-side training.
+  backend:
 
 volumes:
   pgdata:
+  redisdata:
+  prometheusdata:
+  grafanadata:

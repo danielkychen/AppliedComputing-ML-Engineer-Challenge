@@ -1,0 +1,275 @@
+"""Checks for the full local Compose stack in ``docker-compose.yml`` (I4).
+
+These read the file as YAML, so they run without Docker. They cover the parts
+of the plan that ``docker compose config`` does not: every service has a
+health check and resource limits, only the gateway is published for API
+traffic, ml-api and the worker receive every API setting, and every variable
+the file reads is documented in ``.env.example``. The last test runs
+``docker compose config`` itself when the Docker CLI is installed.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from api.settings import ApiSettings
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_COMPOSE_FILE = _REPO_ROOT / "docker-compose.yml"
+_ENV_EXAMPLE = _REPO_ROOT / ".env.example"
+_LOAD_OVERRIDE = _REPO_ROOT / "tests" / "performance" / "docker-compose.load.yml"
+_CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
+_DASHBOARD_PROVIDERS = (
+    _REPO_ROOT / "monitoring" / "grafana" / "provisioning" / "dashboards"
+)
+
+_CORE_SERVICES = {"gateway", "ml-api", "worker", "redis", "postgres"}
+_MONITORING_SERVICES = {"prometheus", "grafana"}
+_APP_SERVICES = ("ml-api", "worker")
+# Built here; their Dockerfiles carry the HEALTHCHECK.
+_BUILT_DOCKERFILES = {
+    "gateway": _REPO_ROOT / "docker" / "gateway" / "Dockerfile",
+    "ml-api": _REPO_ROOT / "docker" / "ml-api" / "Dockerfile",
+    "worker": _REPO_ROOT / "docker" / "worker" / "Dockerfile",
+}
+# API settings Compose deliberately does not pass: the image sets the bundle
+# directory, and a host key-file path does not exist in the container.
+_SETTINGS_NOT_PASSED = {"SERVING_MODELS_DIR", "API_KEYS_FILE"}
+# Variables Compose itself defines, not the stack.
+_COMPOSE_BUILTINS = {"HOSTNAME"}
+
+_VAR_RE = re.compile(r"\$\{([A-Z0-9_]+)(?::?-[^}]*)?\}")
+_ENV_EXAMPLE_KEY_RE = re.compile(r"^#?\s*([A-Z][A-Z0-9_]*)=", re.MULTILINE)
+
+
+@pytest.fixture(scope="module")
+def compose() -> dict[str, Any]:
+    """Return ``docker-compose.yml`` parsed, with YAML anchors merged."""
+    return yaml.safe_load(_COMPOSE_FILE.read_text())
+
+
+@pytest.fixture(scope="module")
+def services(compose: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return the ``services`` mapping."""
+    return compose["services"]
+
+
+def test_stack_has_the_plan_services(services: dict[str, dict[str, Any]]) -> None:
+    """The brief's seven services exist; the old ``api`` name is gone."""
+    assert set(services) == _CORE_SERVICES | _MONITORING_SERVICES
+
+
+def test_monitoring_is_behind_a_profile(services: dict[str, dict[str, Any]]) -> None:
+    """Prometheus and Grafana need the profile; the API stack starts without."""
+    for name in _MONITORING_SERVICES:
+        assert services[name]["profiles"] == ["monitoring"]
+    for name in _CORE_SERVICES:
+        assert "profiles" not in services[name]
+
+
+def test_every_service_has_a_health_check(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """Built images use their Dockerfile HEALTHCHECK; the rest define one here."""
+    for name, service in services.items():
+        if name in _BUILT_DOCKERFILES:
+            assert "HEALTHCHECK" in _BUILT_DOCKERFILES[name].read_text(), name
+            assert "healthcheck" not in service, f"{name} repeats its HEALTHCHECK"
+        else:
+            assert service["healthcheck"]["test"], name
+
+
+def test_every_service_has_cpu_and_memory_limits(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """Each service sets ``deploy.resources.limits`` from an env variable."""
+    for name, service in services.items():
+        limits = service["deploy"]["resources"]["limits"]
+        assert _VAR_RE.search(str(limits["cpus"])), name
+        assert _VAR_RE.search(str(limits["memory"])), name
+
+
+def test_every_service_restarts_unless_stopped(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    for name, service in services.items():
+        assert service.get("restart") == "unless-stopped", name
+
+
+def test_gateway_body_buffer_fits_its_memory_limit(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    # nginx buffers large uploads to /var/cache/nginx (tmpfs, counted against
+    # the cgroup), so the tmpfs must be capped below the memory limit.
+    gateway = services["gateway"]
+    cache = next(t for t in gateway["tmpfs"] if t.startswith("/var/cache/nginx"))
+    size = re.search(r"size=(\d+)m", cache)
+    assert size, cache
+    limit = str(gateway["deploy"]["resources"]["limits"]["memory"])
+    memory = re.search(r":-(\d+)M}", limit)
+    assert memory
+    assert int(size.group(1)) < int(memory.group(1))
+
+
+def test_dependencies_wait_for_health(services: dict[str, dict[str, Any]]) -> None:
+    """Every ``depends_on`` entry waits for ``service_healthy``."""
+    for name, service in services.items():
+        for dependency, spec in service.get("depends_on", {}).items():
+            assert spec == {"condition": "service_healthy"}, (name, dependency)
+    assert set(services["gateway"]["depends_on"]) == {"ml-api"}
+    for name in _APP_SERVICES:
+        assert set(services[name]["depends_on"]) == {"postgres", "redis"}
+
+
+def test_only_the_gateway_is_public(services: dict[str, dict[str, Any]]) -> None:
+    """The gateway is the API entry point; Postgres keeps its Part 1 port and
+    Grafana listens on loopback only."""
+    published = {name for name, service in services.items() if "ports" in service}
+    assert published == {"gateway", "postgres", "grafana"}
+    assert services["gateway"]["ports"] == ["${GATEWAY_PORT:-8000}:80"]
+    assert all(p.startswith("127.0.0.1:") for p in services["grafana"]["ports"])
+
+
+def test_networks(compose: dict[str, Any]) -> None:
+    """The gateway bridges ``frontend`` and ``backend``; the app stays inside."""
+    services = compose["services"]
+    assert set(compose["networks"]) == {"frontend", "backend"}
+    assert services["gateway"]["networks"] == ["frontend", "backend"]
+    for name in ("ml-api", "worker", "redis", "postgres", "prometheus"):
+        assert services[name]["networks"] == ["backend"], name
+
+
+def test_postgres_is_unchanged_for_part1(services: dict[str, dict[str, Any]]) -> None:
+    """``make db-up`` and Part 1 training keep their image, port and data."""
+    postgres = services["postgres"]
+    assert postgres["image"] == "postgres:16"
+    assert postgres["ports"] == ["${POSTGRES_PORT:-5432}:5432"]
+    assert postgres["volumes"] == ["pgdata:/var/lib/postgresql/data"]
+    assert postgres["environment"] == {
+        "POSTGRES_USER": "${POSTGRES_USER:-mlops}",
+        "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-mlops}",
+        "POSTGRES_DB": "${POSTGRES_DB:-mlops}",
+    }
+
+
+def test_named_volumes(compose: dict[str, Any]) -> None:
+    """Stateful services keep data in named volumes."""
+    assert set(compose["volumes"]) == {
+        "pgdata",
+        "redisdata",
+        "prometheusdata",
+        "grafanadata",
+    }
+
+
+def test_official_images_are_pinned(services: dict[str, dict[str, Any]]) -> None:
+    """Pulled images carry an exact version; Prometheus matches CI's promtool."""
+    for name in ("redis", "postgres", "prometheus", "grafana"):
+        image = services[name]["image"]
+        repository, _, tag = image.rpartition(":")
+        assert repository and tag and tag != "latest", image
+    ci = yaml.safe_load(_CI_WORKFLOW.read_text())
+    ci_images = {
+        job.get("env", {}).get("PROMETHEUS_IMAGE") for job in ci["jobs"].values()
+    } - {None}
+    assert ci_images == {services["prometheus"]["image"]}
+
+
+def test_app_services_get_every_api_setting(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """ml-api and the worker share one environment covering ``ApiSettings``."""
+    expected = {name.upper() for name in ApiSettings.model_fields}
+    expected -= _SETTINGS_NOT_PASSED
+    ml_api_env = services["ml-api"]["environment"]
+    worker_env = services["worker"]["environment"]
+    assert expected <= set(worker_env)
+    assert set(ml_api_env) - set(worker_env) == {"UVICORN_WORKERS"}
+    assert ml_api_env.items() >= worker_env.items()
+    for env in (ml_api_env, worker_env):
+        assert env["REDIS_URL"] == "${STACK_REDIS_URL:-redis://redis:6379/0}"
+        assert env["DATABASE_LOAD_DOTENV"] == "false"
+
+
+def test_bundles_are_mounted_read_only(services: dict[str, dict[str, Any]]) -> None:
+    """Both app services see the same bundles, read-only, at the image path."""
+    for name in _APP_SERVICES:
+        service = services[name]
+        assert service["volumes"] == [
+            "${SERVING_MODELS_HOST_DIR:-./serving/models}:/app/serving/models:ro"
+        ]
+        assert service["read_only"] is True
+
+
+def test_worker_builds_from_the_ml_api_service(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """The worker image starts from the ml-api image Compose just built."""
+    build = services["worker"]["build"]
+    assert build["dockerfile"] == "docker/worker/Dockerfile"
+    assert build["additional_contexts"] == {"ml-api": "service:ml-api"}
+
+
+def test_grafana_mounts_match_provisioning(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """Grafana's dashboard mount is where the I5 provider looks."""
+    provider = yaml.safe_load((_DASHBOARD_PROVIDERS / "dashboards.yml").read_text())
+    path = provider["providers"][0]["options"]["path"]
+    assert (
+        f"./monitoring/grafana/dashboards:{path}:ro" in services["grafana"]["volumes"]
+    )
+
+
+def test_load_test_override_targets_stack_services(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    # H3's override must name services that exist here: an override for a
+    # renamed service silently adds a broken one instead of changing ml-api.
+    override = yaml.safe_load(_LOAD_OVERRIDE.read_text())["services"]
+    assert set(override) <= set(services), set(override) - set(services)
+    assert override["ml-api"]["container_name"] == "ml-api-load"
+    assert "RATE_LIMIT_TIERS" in override["ml-api"]["environment"]
+    # ml-api takes the gateway's port and the measurement needs the CPU, so
+    # the override must never start the gateway or the worker.
+    for name in ("gateway", "worker"):
+        assert override[name]["profiles"], name
+
+
+def test_every_variable_is_documented_in_env_example() -> None:
+    """Each ``${VAR}`` the stack reads appears in ``.env.example``."""
+    used = set(_VAR_RE.findall(_COMPOSE_FILE.read_text())) - _COMPOSE_BUILTINS
+    documented = set(_ENV_EXAMPLE_KEY_RE.findall(_ENV_EXAMPLE.read_text()))
+    assert sorted(used - documented) == []
+
+
+def test_no_literal_secrets(services: dict[str, dict[str, Any]]) -> None:
+    """Password and key values come from the environment, never the file."""
+    for name, service in services.items():
+        env = service.get("environment", {})
+        for key, value in env.items():
+            if any(word in key for word in ("PASSWORD", "API_KEY", "SECRET")):
+                assert str(value).startswith("${"), (name, key)
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI not found")
+def test_docker_compose_config_passes() -> None:
+    """``docker compose config`` accepts the file, with and without monitoring."""
+    for extra in ([], ["--profile", "monitoring"]):
+        result = subprocess.run(
+            ["docker", "compose", *extra, "config", "--quiet"],
+            cwd=_REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if "is not a docker command" in result.stderr:
+            pytest.skip("Docker Compose plugin not installed")
+        assert result.returncode == 0, result.stderr
