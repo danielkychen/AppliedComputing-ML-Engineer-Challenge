@@ -194,13 +194,19 @@ def register_catalog_dataset(
         return str(row.id)
 
 
-def ensure_default_dataset_roots(base: Path | None = None) -> None:
-    """Create shipped dataset roots so seed hashes real on-disk trees."""
+def ensure_default_dataset_roots(base: Path) -> None:
+    """Create shipped dataset roots so seed hashes real on-disk trees.
+
+    Args:
+        base: Directory to create the roots under, normally a test's tmp dir.
+            Required so tests never write ``datasets/`` into the checkout,
+            where the dataset tests would mistake the empty roots for real
+            downloads on the next run.
+    """
     from models.data.datasets import DEFAULT_DATASET_ROOTS
 
-    root = base if base is not None else Path.cwd()
     for key in ("cifar100", "tiny_imagenet", "coco_sample"):
-        path = (root / DEFAULT_DATASET_ROOTS[key]).resolve()
+        path = (base / DEFAULT_DATASET_ROOTS[key]).resolve()
         path.mkdir(parents=True, exist_ok=True)
         if key == "coco_sample":
             data_yaml = path / "data.yaml"
