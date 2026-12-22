@@ -13,6 +13,31 @@ groups:
           summary: "ml-api instance {{ $labels.instance }} is not answering scrapes"
           description: "Prometheus has failed to scrape /api/v1/metrics on {{ $labels.instance }} for 1 minute."
 
+      # A stopped container drops out of DNS, so its target disappears and
+      # its up series goes stale instead of reading 0. These two rules cover
+      # that case, which MLApiDown cannot see.
+      - alert: MLApiNoHealthyInstance
+        expr: absent(up{job="ml-api"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No ml-api instance is answering scrapes"
+          description: "Prometheus has found no healthy ml-api target for 1 minute: every replica is down or gone from DNS."
+
+      - alert: MLApiInstanceLost
+        # Also fires for up to an hour after an intended scale-down.
+        expr: |
+          count(up{job="ml-api"})
+          <
+          max_over_time(count(up{job="ml-api"})[1h:1m])
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ml-api has {{ $value }} targets, fewer than earlier in the last hour"
+          description: "An ml-api replica has disappeared from DNS discovery. Check whether a container stopped, or ignore this after an intended scale-down."
+
       - alert: MLApiHighErrorRate
         # Needs some traffic, so one failed request out of two does not page.
         expr: |
@@ -74,17 +99,29 @@ groups:
       - alert: ModelBreakerOpen
         # Stand-in until G5 exports a breaker state metric: G5 returns 503
         # from the inference routes when a breaker is open and no fallback
-        # is left. Replace this expression with that gauge once it exists.
+        # is left, so most requests on the route fail. A share threshold plus
+        # a minimum count keeps one transient 503 from firing this.
+        # Replace this expression with that gauge once it exists.
         expr: |
+          (
+            sum by (route) (
+              rate(http_requests_total{route=~"/api/v1/(classify|detect)", status="503"}[5m])
+            )
+            /
+            sum by (route) (
+              rate(http_requests_total{route=~"/api/v1/(classify|detect)"}[5m])
+            )
+          ) > 0.5
+          and
           sum by (route) (
-            rate(http_requests_total{route=~"/api/v1/(classify|detect)", status="503"}[5m])
-          ) > 0
+            increase(http_requests_total{route=~"/api/v1/(classify|detect)", status="503"}[5m])
+          ) >= 5
         for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "{{ $labels.route }} is returning 503 (breaker open or model unavailable)"
-          description: "Inference requests on {{ $labels.route }} have been answered with 503 for 2 minutes, which means no model format is serving."
+          summary: "{{ $labels.route }} answers {{ $value | humanizePercentage }} of requests with 503 (breaker open or model unavailable)"
+          description: "More than half of the inference requests on {{ $labels.route }} have been answered with 503 for 2 minutes, which means no model format is serving."
 
       - alert: BatchQueueBacklog
         expr: max by (queue) (batch_queue_depth) > 50

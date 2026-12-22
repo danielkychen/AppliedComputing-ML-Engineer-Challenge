@@ -212,6 +212,12 @@ def _dashboard_queries(dashboard: dict[str, Any]) -> list[tuple[str, str]]:
             ["grouping label 'tier' is not on any queried metric"],
         ),
         ("max by (queue) (batch_queue_depth) > 50", []),
+        ('absent(up{job="ml-api"} == 1)', []),
+        ('count(up) < max_over_time(count(up{job="ml-api"})[1h:1m])', []),
+        (
+            "max_over_time(count(http_requests_totl)[1h:1m])",
+            ["unknown metric 'http_requests_totl'"],
+        ),
     ],
 )
 def test_reference_checker(expr: str, expected: list[str]) -> None:
@@ -237,6 +243,9 @@ def test_prometheus_rule_files_exist() -> None:
 def test_alert_rules_cover_required_signals() -> None:
     names = {rule["alert"] for rule in _alert_rules()}
     assert {
+        "MLApiDown",
+        "MLApiNoHealthyInstance",
+        "MLApiInstanceLost",
         "MLApiHighErrorRate",
         "MLApiHighP95Latency",
         "ModelFallbacks",

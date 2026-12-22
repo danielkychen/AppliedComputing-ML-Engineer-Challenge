@@ -12,7 +12,7 @@ Prometheus scrape config, alert rules and Grafana provisioning for the ML API (P
 | `grafana/provisioning/dashboards/dashboards.yml` | File provider that loads dashboards into the "ML API" folder | `/etc/grafana/provisioning/dashboards` |
 | `grafana/dashboards/ml-api.json` | The "ML API overview" dashboard | `/var/lib/grafana/dashboards` |
 
-The `ml-api` job finds its targets by DNS, so each replica in the production file (I6) is scraped as its own instance. Queries sum across instances.
+The `ml-api` job finds its targets by DNS, so each replica in the production file (I6) is scraped as its own instance. Queries sum across instances. A stopped container leaves DNS and its `up` series goes stale rather than reading 0, so `MLApiDown` alone misses it; `MLApiNoHealthyInstance` and `MLApiInstanceLost` cover that case.
 
 Metric names come from `api/middleware/monitoring.py`. `tests/monitoring/test_monitoring_stack.py` fails if a dashboard query or alert uses a metric or label that module does not define. CI runs `promtool check config` and `promtool check rules` with the `prom/prometheus:v3.5.0` image.
 
@@ -21,11 +21,13 @@ Metric names come from `api/middleware/monitoring.py`. `tests/monitoring/test_mo
 | Alert | Fires when | Severity |
 | --- | --- | --- |
 | `MLApiDown` | An `ml-api` target fails scrapes for 1 minute | critical |
+| `MLApiNoHealthyInstance` | No `ml-api` target answers scrapes for 1 minute, including when every replica has left DNS | critical |
+| `MLApiInstanceLost` | Fewer `ml-api` targets than at any point in the last hour, for 5 minutes (also fires after an intended scale-down) | warning |
 | `MLApiHighErrorRate` | More than 5% of requests return 5xx for 5 minutes, with at least 0.1 req/s of traffic | critical |
 | `MLApiHighP95Latency` | p95 latency on `/api/v1/classify` or `/api/v1/detect` is above 1s for 10 minutes | warning |
 | `ModelHighP95InferenceLatency` | p95 model run time for a model, version and format is above 500ms for 10 minutes | warning |
 | `ModelFallbacks` | Any format fallback in the last 10 minutes | warning |
-| `ModelBreakerOpen` | An inference route returns 503 for 2 minutes | critical |
+| `ModelBreakerOpen` | More than half of an inference route's requests return 503, with at least 5 in 5 minutes, for 2 minutes | critical |
 | `BatchQueueBacklog` | A batch queue stays above 50 jobs for 10 minutes | warning |
 
 `ModelBreakerOpen` uses inference 503s as a stand-in, because no breaker state metric exists yet. G5 returns 503 when a breaker is open and no fallback is left; when G5 adds a breaker gauge to `api/middleware/monitoring.py`, switch the alert and the "Inference 503s" panel to it.

@@ -844,7 +844,7 @@
           "legendFormat": "{{route}}"
         }
       ],
-      "description": "Stand-in for breaker state until G5 exports a breaker metric. Alert ModelBreakerOpen uses the same expression."
+      "description": "Stand-in for breaker state until G5 exports a breaker metric. Alert ModelBreakerOpen fires when 503s are more than half of a route's requests, with at least 5 in 5 minutes."
     },
     {
       "type": "row",
