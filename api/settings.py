@@ -557,14 +557,11 @@ class ApiSettings(BaseSettings):
     @field_validator("rate_limit_window_seconds", mode="before")
     @classmethod
     def _window_seconds(cls, value: Any) -> int:
-        parsed = _parse_positive_int(
+        return _parse_positive_int(
             ENV_RATE_LIMIT_WINDOW_SECONDS,
             value,
             DEFAULT_WINDOW_SECONDS,
         )
-        if parsed <= 0:
-            raise ValueError(f"{ENV_RATE_LIMIT_WINDOW_SECONDS} must be positive")
-        return parsed
 
     @field_validator("batch_inline_max_images", mode="before")
     @classmethod

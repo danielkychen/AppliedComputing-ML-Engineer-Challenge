@@ -15,6 +15,7 @@ from api.exceptions import (
     ModelNotFound,
     ModelUnavailable,
     RateLimited,
+    detail_to_message,
     register_exception_handlers,
 )
 
@@ -99,6 +100,22 @@ def test_http_exception_dict_detail_is_json_message(client: TestClient) -> None:
     assert "unreachable" in error["message"]
     assert "degraded" in error["message"]
     assert error["request_id"] == "req-dict"
+
+
+@pytest.mark.parametrize(
+    ("detail", "message"),
+    [
+        (None, "An error occurred"),
+        ("plain", "plain"),
+        (["a", 1], '["a", 1]'),
+        (429, "429"),
+    ],
+)
+def test_detail_to_message_always_returns_a_string(
+    detail: object, message: str
+) -> None:
+    """The envelope's ``message`` is a string whatever detail a route raised."""
+    assert detail_to_message(detail) == message
 
 
 def test_validation_error_uses_canonical_shape(client: TestClient) -> None:

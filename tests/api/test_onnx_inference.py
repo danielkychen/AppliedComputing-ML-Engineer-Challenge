@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -18,13 +19,14 @@ import torch.nn.functional as F
 from packaging.markers import Marker, default_environment
 from PIL import Image
 
+from api.exceptions import APIError
 from api.services.inference_service import (
     LetterboxInfo,
     decode_yolo_nms,
     preprocess_image,
     run_classify,
 )
-from api.services.model_service import ModelService
+from api.services.model_service import LoadedBundle, ModelService
 from api.services.serving_settings import ServingSettings, load_serving_settings
 from tests.api.bundle_fixtures import (
     TinyClassifier,
@@ -136,6 +138,147 @@ def test_yolo_nms_returns_expected_boxes() -> None:
     assert by_label[0]["confidence"] == pytest.approx(0.9)
     assert by_label[1]["label_name"] == "sign"
     assert by_label[1]["confidence"] == pytest.approx(0.95)
+
+
+def _three_boxes(num_classes: int = 2) -> np.ndarray:
+    """Return a ``(1, 4+nc, 3)`` YOLO output with two strong boxes."""
+    prediction = np.zeros((1, 4 + num_classes, 3), dtype=np.float32)
+    prediction[0, :6, 0] = [10.0, 10.0, 8.0, 8.0, 0.9, 0.1]
+    prediction[0, :6, 1] = [40.0, 40.0, 6.0, 6.0, 0.1, 0.95]
+    prediction[0, :6, 2] = [20.0, 20.0, 4.0, 4.0, 0.05, 0.05]
+    return prediction
+
+
+def test_yolo_decode_accepts_boxes_first_layout() -> None:
+    channels_first = _three_boxes()
+    boxes_first = np.transpose(channels_first, (0, 2, 1))
+    kwargs = {"conf_thres": 0.25, "iou_thres": 0.5, "class_labels": ["cone", "sign"]}
+    assert decode_yolo_nms(boxes_first, **kwargs) == decode_yolo_nms(
+        channels_first, **kwargs
+    )
+
+
+def test_yolo_decode_with_too_few_labels_uses_the_longer_axis_for_boxes() -> None:
+    """Metadata with fewer labels than the graph has classes still decodes."""
+    prediction = np.zeros((1, 6, 8), dtype=np.float32)
+    prediction[0, :, 0] = [10.0, 10.0, 8.0, 8.0, 0.1, 0.9]
+    detections = decode_yolo_nms(
+        prediction, conf_thres=0.5, iou_thres=0.5, class_labels=["cone"]
+    )
+    assert [(d["label"], d["label_name"]) for d in detections] == [(1, None)]
+
+
+@pytest.mark.parametrize(
+    ("prediction", "conf"),
+    [(np.zeros((1, 6, 0), dtype=np.float32), 0.25), (_three_boxes(), 0.99)],
+    ids=["no-boxes", "all-below-threshold"],
+)
+def test_yolo_decode_returns_no_detections(prediction: np.ndarray, conf: float) -> None:
+    assert (
+        decode_yolo_nms(
+            prediction, conf_thres=conf, iou_thres=0.5, class_labels=["cone", "sign"]
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("shape", "match"),
+    [((1, 1, 6, 3), "Unexpected YOLO output shape"), ((1, 4, 8), "too few channels")],
+)
+def test_malformed_yolo_output_is_an_internal_error(
+    shape: tuple[int, ...], match: str
+) -> None:
+    with pytest.raises(APIError, match=match) as excinfo:
+        decode_yolo_nms(
+            np.zeros(shape, dtype=np.float32),
+            conf_thres=0.25,
+            iou_thres=0.5,
+            class_labels=["cone", "sign"],
+        )
+    assert (excinfo.value.status_code, excinfo.value.code) == (500, "internal_error")
+
+
+@pytest.fixture(scope="module")
+def classifier_bundle(tmp_path_factory: pytest.TempPathFactory) -> LoadedBundle:
+    """One tiny three-class classifier, loaded once for the stubbed-ORT tests."""
+    models_dir = tmp_path_factory.mktemp("models")
+    write_bundle(
+        models_dir,
+        name="tiny_classifier",
+        version="1",
+        task="classification",
+        class_labels=["cat", "dog", "bird"],
+        image_size=32,
+    )
+    settings = ServingSettings(
+        models_dir=models_dir, intra_op_num_threads=1, format_overrides={}
+    )
+    service = ModelService(settings)
+    service.load_all(settings)
+    return service.get(task="classification")
+
+
+def _classify_with_logits(
+    monkeypatch: pytest.MonkeyPatch,
+    bundle: LoadedBundle,
+    logits: list,
+    *,
+    top_k: int = 5,
+) -> dict:
+    """Run ``run_classify`` with ONNX Runtime replaced by fixed ``logits``."""
+    ort_session = mock.Mock(spec=["run"])
+    ort_session.run.return_value = [np.asarray(logits, dtype=np.float32)]
+    monkeypatch.setattr(bundle.sessions["fp32"], "session", ort_session)
+    prediction, _confidence, _latency = run_classify(
+        bundle, fixed_rgb_image(), top_k=top_k
+    )
+    return prediction
+
+
+def test_classify_flattens_extra_output_axes(
+    monkeypatch: pytest.MonkeyPatch, classifier_bundle: LoadedBundle
+) -> None:
+    prediction = _classify_with_logits(
+        monkeypatch, classifier_bundle, [[[0.1, 3.0, 0.2]]]
+    )
+    assert (prediction["label"], prediction["label_name"]) == (1, "dog")
+    assert prediction["num_classes"] == 3
+
+
+def test_classify_non_finite_logits_give_uniform_confidence(
+    monkeypatch: pytest.MonkeyPatch, classifier_bundle: LoadedBundle
+) -> None:
+    """A NaN from the graph must not reach the client as a NaN confidence."""
+    prediction = _classify_with_logits(
+        monkeypatch, classifier_bundle, [[np.nan, 1.0, 2.0]]
+    )
+    assert [item["confidence"] for item in prediction["top_k"]] == pytest.approx(
+        [1 / 3] * 3
+    )
+
+
+@pytest.mark.parametrize(("top_k", "expected"), [(10, 3), (0, 1)])
+def test_classify_top_k_is_clamped_to_the_class_count(
+    monkeypatch: pytest.MonkeyPatch,
+    classifier_bundle: LoadedBundle,
+    top_k: int,
+    expected: int,
+) -> None:
+    prediction = _classify_with_logits(
+        monkeypatch, classifier_bundle, [[0.1, 0.2, 0.3]], top_k=top_k
+    )
+    assert len(prediction["top_k"]) == expected
+
+
+def test_classify_class_without_a_label_has_no_name(
+    monkeypatch: pytest.MonkeyPatch, classifier_bundle: LoadedBundle
+) -> None:
+    prediction = _classify_with_logits(
+        monkeypatch, classifier_bundle, [[0.1, 0.2, 0.3, 5.0]]
+    )
+    assert (prediction["label"], prediction["label_name"]) == (3, None)
+    assert prediction["num_classes"] == 4
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

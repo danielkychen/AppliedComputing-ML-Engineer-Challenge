@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from api.services.model_service import (
     AmbiguousBundleRequest,
+    BadBundleMetadata,
     BundleNotFound,
     ModelService,
     ModelServiceError,
@@ -18,7 +20,7 @@ from api.services.serving_settings import ServingSettings, parse_version_pins
 from api.settings import ApiSettings
 from models.db.session import init_db, reset_engine
 from models.db.settings import load_database_settings
-from models.serving_metadata import BUNDLE_INT8_NAME
+from models.serving_metadata import BUNDLE_FP32_NAME, BUNDLE_INT8_NAME, METADATA_NAME
 from tests.api.bundle_fixtures import (
     register_catalog_for_bundle,
     solid_jpeg,
@@ -38,6 +40,18 @@ def _settings(models_dir: Path, **pins: str) -> ServingSettings:
     )
 
 
+def _write_classifier(models_dir: Path, version: str = "1", **kwargs) -> Path:
+    return write_bundle(
+        models_dir,
+        name="tiny_classifier",
+        version=version,
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        **kwargs,
+    )
+
+
 def _write_two_versions(
     models_dir: Path,
     *,
@@ -47,15 +61,8 @@ def _write_two_versions(
         ("1", ids[0], V1_METRICS),
         ("2", ids[1], V2_METRICS),
     ):
-        write_bundle(
-            models_dir,
-            name="tiny_classifier",
-            version=version,
-            task="classification",
-            class_labels=["cat", "dog"],
-            image_size=32,
-            model_id=model_id,
-            validate_metrics=metrics,
+        _write_classifier(
+            models_dir, version, model_id=model_id, validate_metrics=metrics
         )
 
 
@@ -145,14 +152,7 @@ def test_pin_for_unloaded_model_only_warns(
 
 def test_numeric_versions_sort_by_value(tmp_path: Path) -> None:
     for version in ("9", "10"):
-        write_bundle(
-            tmp_path,
-            name="tiny_classifier",
-            version=version,
-            task="classification",
-            class_labels=["cat", "dog"],
-            image_size=32,
-        )
+        _write_classifier(tmp_path, version)
     service = ModelService()
     service.load_all(_settings(tmp_path))
     assert service.get(task="classification").version == "10"
@@ -190,6 +190,99 @@ def test_version_without_name_is_ambiguous_with_two_models(tmp_path: Path) -> No
     service.load_all(_settings(tmp_path))
     with pytest.raises(AmbiguousBundleRequest, match="name with version"):
         service.get(task="classification", version="1")
+
+
+def test_broken_metadata_fails_startup_naming_the_file(tmp_path: Path) -> None:
+    bundle_dir = _write_classifier(tmp_path, metadata_overrides={"task": "segment"})
+    service = ModelService()
+    with pytest.raises(BadBundleMetadata, match=r"metadata\.json.*task"):
+        service.load_all(_settings(tmp_path))
+
+    (bundle_dir / METADATA_NAME).write_text("{not json")
+    with pytest.raises(BadBundleMetadata, match="Invalid JSON in .*metadata.json"):
+        service.load_all(_settings(tmp_path))
+
+
+def test_missing_int8_default_serves_fp32_and_records_why(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    bundle_dir = _write_classifier(tmp_path, default_format="int8")
+    (bundle_dir / BUNDLE_INT8_NAME).unlink()
+    service = ModelService()
+    with caplog.at_level(logging.WARNING, logger="api.services.model_service"):
+        service.load_all(_settings(tmp_path))
+
+    bundle = service.get(task="classification")
+    assert sorted(bundle.sessions) == ["fp32"]
+    assert bundle.load_errors == {"int8": f"{BUNDLE_INT8_NAME} not found"}
+    assert bundle.load_state == "partial"
+    assert "serving the fallback format" in caplog.text
+
+
+def test_fp32_default_is_never_replaced_by_int8_at_startup(tmp_path: Path) -> None:
+    bundle_dir = _write_classifier(tmp_path)
+    (bundle_dir / BUNDLE_FP32_NAME).unlink()
+    with pytest.raises(
+        BadBundleMetadata, match="'fp32' is missing and has no fallback"
+    ):
+        ModelService().load_all(_settings(tmp_path))
+
+
+def test_bundle_without_onnx_graphs_fails_startup(tmp_path: Path) -> None:
+    bundle_dir = _write_classifier(tmp_path)
+    for name in (BUNDLE_FP32_NAME, BUNDLE_INT8_NAME):
+        (bundle_dir / name).unlink()
+    with pytest.raises(BadBundleMetadata, match="no loadable ONNX graphs"):
+        ModelService().load_all(_settings(tmp_path))
+
+
+def test_two_directories_for_one_version_fail_startup(tmp_path: Path) -> None:
+    bundle_dir = _write_classifier(tmp_path)
+    shutil.copytree(bundle_dir, bundle_dir.with_name("1-copy"))
+    with pytest.raises(ModelServiceError, match="Duplicate serving bundle"):
+        ModelService().load_all(_settings(tmp_path))
+
+
+@pytest.mark.parametrize("make_dir", [False, True], ids=["missing", "empty"])
+def test_no_bundles_loads_an_empty_registry_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, make_dir: bool
+) -> None:
+    models_dir = tmp_path / "models"
+    if make_dir:
+        models_dir.mkdir()
+    service = ModelService()
+    with caplog.at_level(logging.WARNING, logger="api.services.model_service"):
+        service.load_all(_settings(models_dir))
+
+    assert service.bundles == []
+    assert "make serving-bundle" in caplog.text
+    with pytest.raises(BundleNotFound, match="No loaded classification"):
+        service.get(task="classification")
+    with pytest.raises(BundleNotFound, match=r"available=\[\]"):
+        service.default_version("tiny_classifier")
+
+
+def test_non_numeric_versions_sort_after_numeric_ones(tmp_path: Path) -> None:
+    for version in ("2", "beta"):
+        _write_classifier(tmp_path, version)
+    service = ModelService()
+    service.load_all(_settings(tmp_path))
+    assert [b.version for b in service.versions_of("tiny_classifier")] == [
+        "2",
+        "beta",
+    ]
+    assert service.default_version("tiny_classifier").version == "beta"
+
+
+def test_bundles_without_declared_formats_report_every_known_format(
+    tmp_path: Path,
+) -> None:
+    """Bundles written before ``formats`` was recorded still list formats."""
+    _write_classifier(tmp_path, metadata_overrides={"formats": None})
+    service = ModelService()
+    service.load_all(_settings(tmp_path))
+    [summary] = service.list_models()
+    assert summary.versions[0].formats == ["fp32", "int8"]
 
 
 def test_list_models_reports_versions_formats_state_and_metrics(

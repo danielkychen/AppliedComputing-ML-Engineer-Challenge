@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+import anyio
 import fakeredis
 import pytest
 from fastapi.testclient import TestClient
@@ -391,6 +392,24 @@ def test_models_list_is_cached(client: TestClient) -> None:
     assert _cache_count("models", "hit") == hits + 1
 
 
+def test_corrupt_models_entry_is_a_miss_and_is_replaced(
+    client: TestClient, redis_server: fakeredis.FakeServer
+) -> None:
+    first = client.get("/api/v1/models").json()
+    sync = fakeredis.FakeRedis(server=redis_server)
+    [key] = sync.keys(f"{KEY_PREFIX}:models:*")
+
+    for corrupt in (b"[]", json.dumps({"models": "not-a-list"})):
+        sync.set(key, corrupt)
+        misses = _cache_count("models", "miss")
+        again = client.get("/api/v1/models").json()
+        assert again["cached"] is False
+        assert again["models"] == first["models"]
+        assert _cache_count("models", "miss") == misses + 1
+
+    assert client.get("/api/v1/models").json()["cached"] is True
+
+
 # --- Redis down -------------------------------------------------------------
 
 
@@ -504,6 +523,81 @@ def test_cache_is_skipped_outside_an_anyio_worker_thread(
     second = handle.get_or_run(bundle, run)
     assert first == second == (({"label": 1}, 0.5, 3.0), False)
     assert len(calls) == 2
+
+
+def _get_or_run_in_worker_thread(handle, bundle, run):
+    """Call ``get_or_run`` the way routes do: from an AnyIO worker thread."""
+
+    async def main():
+        return await anyio.to_thread.run_sync(handle.get_or_run, bundle, run)
+
+    return anyio.run(main)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        ["not", "a", "dict"],
+        {"prediction": "cat", "confidence": 0.5, "latency_ms": 1.0},
+        {"prediction": {"label": 1}, "confidence": 0.5, "latency_ms": "fast"},
+        {"prediction": {"label": 1}, "confidence": "high", "latency_ms": 1.0},
+    ],
+    ids=["not-a-dict", "prediction-not-a-dict", "bad-latency", "bad-confidence"],
+)
+def test_malformed_cached_result_is_a_miss_and_is_replaced(
+    result_cache: ResultCache, redis_server: fakeredis.FakeServer, stored: object
+) -> None:
+    """An entry from an older or broken writer never reaches a client."""
+    bundle = SimpleNamespace(name="m", version="1", default_format="fp32")
+    handle = result_cache.for_upload(b"image", options={"top_k": 1})
+    sync = fakeredis.FakeRedis(server=redis_server)
+    sync.set(handle.key_for(bundle), json.dumps(stored))
+    fresh = ({"label": 2, "format": "fp32"}, 0.9, 4.0)
+    misses = _cache_count("result", "miss")
+
+    assert _get_or_run_in_worker_thread(handle, bundle, lambda: fresh) == (
+        fresh,
+        False,
+    )
+    assert _cache_count("result", "miss") == misses + 1
+    assert json.loads(sync.get(handle.key_for(bundle)))["prediction"] == fresh[0]
+
+
+def test_cached_result_without_confidence_is_a_hit(
+    result_cache: ResultCache, redis_server: fakeredis.FakeServer
+) -> None:
+    """A detection with no boxes has no confidence, and is still cacheable."""
+    bundle = SimpleNamespace(name="m", version="1", default_format="fp32")
+    handle = result_cache.for_upload(b"image", options={"conf": 0.9})
+    empty = ({"detections": [], "format": "fp32"}, None, 3.0)
+    runs = []
+
+    def run():
+        runs.append(1)
+        return empty
+
+    assert _get_or_run_in_worker_thread(handle, bundle, run) == (empty, False)
+    assert _get_or_run_in_worker_thread(handle, bundle, run) == (empty, True)
+    assert len(runs) == 1
+
+
+def test_disabled_cache_counts_and_stores_nothing() -> None:
+    cache = ResultCache.disabled()
+    service = SimpleNamespace(list_models=lambda: [])
+    counts = (_cache_count("result", "miss"), _cache_count("models", "miss"))
+
+    async def use_cache():
+        await cache.store("k", {"a": 1})
+        found = await cache.lookup("k", cache="result", decode=dict)
+        listed = await cache.model_list(service)
+        return found, listed
+
+    found, listed = asyncio.run(use_cache())
+    assert cache.enabled is False
+    assert found is None
+    assert listed.cached is False
+    assert cache.lookup_from_thread("k", cache="result", decode=dict) is None
+    assert (_cache_count("result", "miss"), _cache_count("models", "miss")) == counts
 
 
 def test_store_and_lookup_round_trip(result_cache: ResultCache) -> None:

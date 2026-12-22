@@ -7,13 +7,14 @@ import json
 import logging
 import sys
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from starlette.responses import PlainTextResponse
+from starlette.responses import PlainTextResponse, StreamingResponse
 
 from api.middleware.request_logging import RequestLoggingMiddleware
 from api.utils.logging import (
@@ -301,6 +302,53 @@ def test_unhandled_error_response_includes_request_id(
     }
     assert records[-1].request_id == "err-corr-1"
     assert records[-1].status == 500
+
+
+def test_error_after_response_started_is_reraised_not_answered_twice(
+    access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
+) -> None:
+    """Once headers are sent, a second (500) response would break ASGI."""
+    _, records, _ = access_log_capture
+    app = FastAPI()
+    app.add_middleware(RequestLoggingMiddleware)
+
+    def chunks() -> Iterator[bytes]:
+        yield b"partial"
+        raise RuntimeError("stream broke")
+
+    @app.get("/stream")
+    def stream() -> StreamingResponse:
+        return StreamingResponse(chunks(), media_type="text/plain")
+
+    client = TestClient(app)
+    with pytest.raises(RuntimeError, match="stream broke"):
+        client.get("/stream", headers={REQUEST_ID_HEADER: "stream-corr-1"})
+
+    # The access line still records the status that was already sent.
+    assert records[-1].request_id == "stream-corr-1"
+    assert records[-1].status == 200
+
+
+def test_access_log_reads_fields_routes_set_on_request_state(
+    access_log_capture: tuple[logging.Logger, list[logging.LogRecord], io.StringIO],
+) -> None:
+    _, records, _ = access_log_capture
+    app = FastAPI()
+    app.add_middleware(RequestLoggingMiddleware)
+
+    @app.get("/tagged")
+    def tagged(request: Request) -> dict[str, str]:
+        request.state.model = "tiny"
+        request.state.cache_hit = True
+        request.state.not_logged = "secret"
+        return {}
+
+    TestClient(app).get("/tagged")
+
+    record = records[-1]
+    assert (record.model, record.cache_hit) == ("tiny", True)
+    assert not hasattr(record, "not_logged")
+    assert not hasattr(record, "version")
 
 
 @pytest.fixture

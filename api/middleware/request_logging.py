@@ -11,7 +11,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import MutableMapping
+from collections.abc import Mapping
 from typing import Any
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -29,34 +29,16 @@ from api.utils.logging import (
 _access_logger = logging.getLogger(ACCESS_LOGGER_NAME)
 
 
-def _read_state_mapping(scope: Scope) -> MutableMapping[str, Any]:
-    """Return a mutable mapping for ``scope['state']`` when present."""
-    state = scope.get("state")
-    if state is None:
-        return {}
-    if isinstance(state, MutableMapping):
-        return state
-    inner = getattr(state, "_state", None)
-    if isinstance(inner, MutableMapping):
-        return inner
-    return {}
-
-
 def _access_log_fields(scope: Scope) -> dict[str, Any]:
-    """Collect optional access-log fields set on request state by later PRs."""
-    state = _read_state_mapping(scope)
-    fields: dict[str, Any] = {}
-    bundled = state.get("access_log")
-    if isinstance(bundled, dict):
-        for name in ACCESS_LOG_FIELD_NAMES:
-            if name in bundled:
-                fields[name] = bundled[name]
-    for name in ACCESS_LOG_FIELD_NAMES:
-        if name in fields:
-            continue
-        if name in state:
-            fields[name] = state[name]
-    return fields
+    """Collect access-log fields that routes set on ``request.state``.
+
+    Starlette keeps ``request.state`` in ``scope["state"]`` as a plain dict,
+    so the fields can be read here after the route has run.
+    """
+    state = scope.get("state")
+    if not isinstance(state, Mapping):
+        return {}
+    return {name: state[name] for name in ACCESS_LOG_FIELD_NAMES if name in state}
 
 
 class RequestLoggingMiddleware:
