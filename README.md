@@ -134,6 +134,9 @@ make dataset-seed
 | `make test-integration` | Run `tests/integration` (`-m integration`) |
 | `make test-e2e` | Run `tests/e2e` (`-m e2e`) |
 | `make test-performance` | Run `tests/performance` (`-m performance`) |
+| `make load-test` | Locust load test, headless, per cache phase (`LOAD_USERS`, `LOAD_DURATION`, `LOAD_CONTAINER`); results in `benchmarks/load/` |
+| `make profile-memory` | Memory per serving model while bundles load (RSS and `tracemalloc`) |
+| `make profile-memory-serve` | API memory under load with `tracemalloc` (`make profile-memory-native` runs it under memray) |
 | `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
 | `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
@@ -175,6 +178,8 @@ make test-performance
 | Integration | `tests/integration` | `integration` | `make test-integration` |
 | End-to-end | `tests/e2e` | `e2e` | `make test-e2e` |
 | Performance | `tests/performance` | `performance` | `make test-performance` |
+
+The performance layer holds the H3 load-test tooling: `tests/performance/locustfile.py` (run by `make load-test`) and a smoke run of it, one user for a few seconds against tiny ONNX bundles. The report, with the exact commands for a full run, is [`benchmarks/api_load_test.md`](benchmarks/api_load_test.md).
 
 Shared fixtures in `tests/conftest.py` provide a SQLite catalog (`catalog_db`), a fakeredis client (`fake_redis`), and a Postgres fixture (`postgres_db`) that creates a throwaway database, runs Alembic migrations, and drops it afterwards. `postgres_db` skips when no Postgres server is configured (`DATABASE_ENABLED=false`, a non-Postgres URL, or an unreachable server), so the default CI job stays green without Postgres. If a server is reachable but rejects the session (bad credentials or a missing catalog database), the fixture fails instead of skipping.
 

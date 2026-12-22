@@ -1,0 +1,243 @@
+"""Record a container's peak memory from ``docker stats`` during a load test.
+
+``docker stats`` reports the cgroup memory use of a running container, which
+includes ONNX Runtime's native allocations that ``tracemalloc`` cannot see.
+This helper polls it at a fixed interval and keeps the peak.
+
+Standalone use (stops after ``--duration`` seconds or on Ctrl-C)::
+
+    uv run python scripts/docker_peak_memory.py --container ml-api-load \
+        --duration 120 --output benchmarks/load/docker_stats.json
+
+``scripts/run_load_test.py --container NAME`` runs the same sampler around
+each load phase.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+_UNITS = {
+    "b": 1,
+    "kb": 1000,
+    "mb": 1000**2,
+    "gb": 1000**3,
+    "tb": 1000**4,
+    "kib": 1024,
+    "mib": 1024**2,
+    "gib": 1024**3,
+    "tib": 1024**4,
+}
+_SIZE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*([a-zA-Z]+)\s*$")
+_MIB = 1024**2
+
+
+def parse_size(text: str) -> int:
+    """Convert a ``docker stats`` size such as ``512.3MiB`` to bytes.
+
+    Args:
+        text: Size with a unit (``B``, ``kB``, ``MB``, ``KiB``, ``MiB``...).
+
+    Returns:
+        Size in bytes, rounded down.
+
+    Raises:
+        ValueError: The text is not a size with a known unit.
+    """
+    match = _SIZE.match(text)
+    if not match:
+        raise ValueError(f"not a docker size: {text!r}")
+    number, unit = match.groups()
+    factor = _UNITS.get(unit.lower())
+    if factor is None:
+        raise ValueError(f"unknown size unit in {text!r}")
+    return int(float(number) * factor)
+
+
+def parse_mem_usage(text: str) -> tuple[int, int]:
+    """Parse the ``MemUsage`` column, ``"<used> / <limit>"``, into bytes.
+
+    Args:
+        text: For example ``"412.5MiB / 7.47GiB"``.
+
+    Returns:
+        ``(used_bytes, limit_bytes)``.
+
+    Raises:
+        ValueError: The text has no ``/`` separator or a bad size.
+    """
+    used, sep, limit = text.partition("/")
+    if not sep:
+        raise ValueError(f"not a docker MemUsage value: {text!r}")
+    return parse_size(used), parse_size(limit)
+
+
+def read_container_memory(container: str, *, timeout: float = 15.0) -> tuple[int, int]:
+    """Return ``(used_bytes, limit_bytes)`` for ``container`` right now.
+
+    Args:
+        container: Container name or id.
+        timeout: Seconds to wait for ``docker stats``.
+
+    Returns:
+        Current memory use and limit in bytes.
+
+    Raises:
+        RuntimeError: ``docker stats`` failed or printed nothing.
+        ValueError: The output could not be parsed.
+    """
+    result = subprocess.run(
+        ["docker", "stats", "--no-stream", "--format", "{{json .}}", container],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    line = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    if result.returncode != 0 or not line:
+        raise RuntimeError(
+            f"docker stats {container} failed: {result.stderr.strip() or 'no output'}"
+        )
+    return parse_mem_usage(json.loads(line)["MemUsage"])
+
+
+@dataclass
+class MemoryReport:
+    """Peak and samples of a container's memory use.
+
+    Attributes:
+        container: Container name or id.
+        samples: Number of successful readings.
+        peak_bytes: Highest memory use seen.
+        limit_bytes: Memory limit from the last reading.
+        errors: Messages from readings that failed.
+        timeline_mib: ``(seconds since start, MiB used)`` per reading.
+    """
+
+    container: str
+    samples: int = 0
+    peak_bytes: int = 0
+    limit_bytes: int = 0
+    errors: list[str] = field(default_factory=list)
+    timeline_mib: list[tuple[float, float]] = field(default_factory=list)
+
+    @property
+    def peak_mib(self) -> float:
+        """Return the peak in MiB."""
+        return self.peak_bytes / _MIB
+
+    def to_dict(self) -> dict[str, object]:
+        """Return a JSON-friendly dict, with ``peak_mib`` added."""
+        payload = asdict(self)
+        payload["peak_mib"] = round(self.peak_mib, 1)
+        payload["limit_mib"] = round(self.limit_bytes / _MIB, 1)
+        payload["errors"] = self.errors[:20]
+        return payload
+
+
+class DockerMemorySampler:
+    """Poll ``docker stats`` on a background thread and keep the peak.
+
+    Use as a context manager around the work to measure.
+
+    Args:
+        container: Container name or id.
+        interval: Seconds between readings (``docker stats`` itself takes
+            about a second).
+        reader: Function returning ``(used, limit)`` for a container;
+            defaults to :func:`read_container_memory`.
+    """
+
+    def __init__(
+        self,
+        container: str,
+        *,
+        interval: float = 1.0,
+        reader: Callable[[str], tuple[int, int]] | None = None,
+    ) -> None:
+        self.report = MemoryReport(container=container)
+        self._interval = interval
+        self._reader = reader
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._started = 0.0
+
+    def _sample(self) -> None:
+        """Take one reading and fold it into the report."""
+        reader = self._reader or read_container_memory
+        try:
+            used, limit = reader(self.report.container)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            self.report.errors.append(str(exc))
+            return
+        report = self.report
+        report.samples += 1
+        report.peak_bytes = max(report.peak_bytes, used)
+        report.limit_bytes = limit
+        elapsed = round(time.monotonic() - self._started, 1)
+        report.timeline_mib.append((elapsed, round(used / _MIB, 1)))
+
+    def _run(self) -> None:
+        """Sample until stopped."""
+        while not self._stop.is_set():
+            self._sample()
+            self._stop.wait(self._interval)
+
+    def start(self) -> DockerMemorySampler:
+        """Start sampling on a daemon thread."""
+        self._started = time.monotonic()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> MemoryReport:
+        """Stop sampling, take a final reading and return the report."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+        self._sample()
+        return self.report
+
+    def __enter__(self) -> DockerMemorySampler:
+        return self.start()
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Sample a container for a while and write the report as JSON."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--container", required=True, help="container name or id")
+    parser.add_argument("--duration", type=float, default=60.0, help="seconds")
+    parser.add_argument("--interval", type=float, default=1.0, help="seconds")
+    parser.add_argument("--output", type=Path, help="JSON report path")
+    args = parser.parse_args(argv)
+
+    sampler = DockerMemorySampler(args.container, interval=args.interval).start()
+    try:
+        time.sleep(args.duration)
+    except KeyboardInterrupt:
+        pass
+    report = sampler.stop()
+    text = json.dumps(report.to_dict(), indent=2)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(text + "\n")
+    print(
+        f"{args.container}: peak {report.peak_mib:.1f} MiB "
+        f"over {report.samples} samples"
+    )
+    return 0 if report.samples else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
