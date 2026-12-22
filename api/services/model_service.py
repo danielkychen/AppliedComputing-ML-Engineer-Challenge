@@ -353,21 +353,25 @@ class ModelService:
                     f"No loaded {task} bundle with model_id={model_id_v!r}; "
                     f"available={available}"
                 )
+            matches = by_id
             if name_v:
-                by_id = [bundle for bundle in by_id if bundle.name == name_v]
+                matches = [bundle for bundle in matches if bundle.name == name_v]
             if version_v:
-                by_id = [bundle for bundle in by_id if bundle.version == version_v]
-            if not by_id:
+                matches = [bundle for bundle in matches if bundle.version == version_v]
+            if not matches:
+                available = sorted(
+                    f"{bundle.name}/{bundle.version}" for bundle in by_id
+                )
                 raise BundleNotFound(
                     f"No loaded {task} bundle matching model_id={model_id_v!r} "
-                    f"name={name_v!r} version={version_v!r}"
+                    f"name={name_v!r} version={version_v!r}; available={available}"
                 )
-            if len(by_id) > 1:
+            if len(matches) > 1:
                 raise AmbiguousBundleRequest(
                     f"Multiple {task} bundles for model_id={model_id_v!r}; "
                     "pass name and version"
                 )
-            return by_id[0]
+            return matches[0]
 
         if name_v:
             by_name = [bundle for bundle in candidates if bundle.name == name_v]

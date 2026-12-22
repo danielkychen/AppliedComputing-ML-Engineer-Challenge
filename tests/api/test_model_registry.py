@@ -175,6 +175,11 @@ def test_unknown_model_or_version_lists_choices(tmp_path: Path) -> None:
         service.get(task="classification", name="resnet50")
     with pytest.raises(BundleNotFound, match=r"available=\['tiny_classifier'\]"):
         service.get(task="classification", model_id="not-a-loaded-id")
+    v1_id = service.versions_of("tiny_classifier")[0].model_id
+    with pytest.raises(BundleNotFound, match=r"available=\['tiny_classifier/1'\]"):
+        service.get(task="classification", model_id=v1_id, version="2")
+    with pytest.raises(BundleNotFound, match=r"available=\['tiny_classifier/1'\]"):
+        service.get(task="classification", model_id=v1_id, name="resnet50")
 
 
 def test_version_without_name_is_ambiguous_with_two_models(tmp_path: Path) -> None:
