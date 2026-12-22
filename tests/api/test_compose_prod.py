@@ -1,0 +1,258 @@
+"""Checks for the production override ``docker-compose.prod.yml`` (I6).
+
+Most tests read the merged model that ``docker compose config`` prints for
+``docker-compose.yml`` plus the override, because the override's meaning
+(``!reset``, ``!override``, list and mapping merges) is Compose's to define.
+They skip without the Docker CLI; ``config`` needs no daemon. ``.env.example``
+is the env file, so a developer's ``.env`` cannot change the result.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import pytest
+import yaml
+from sqlalchemy.engine import make_url
+
+from tests.api.compose_helpers import (
+    COMPOSE_FILE,
+    ENV_EXAMPLE,
+    PROD_COMPOSE_FILE,
+    REPO_ROOT,
+    docker_compose,
+    undocumented_variables,
+)
+
+_FILES = ("-f", str(COMPOSE_FILE), "--env-file", str(ENV_EXAMPLE))
+_PROD_FILES = (*_FILES, "-f", str(PROD_COMPOSE_FILE))
+_APP_SERVICES = ("ml-api", "worker")
+_SECRETS_DIR = "/run/secrets"
+_NGINX_CONF = REPO_ROOT / "docker" / "gateway" / "nginx.conf"
+_DASHBOARD_PROVIDERS = (
+    REPO_ROOT / "monitoring" / "grafana" / "provisioning" / "dashboards"
+)
+
+
+def _config(files: tuple[str, ...]) -> dict[str, Any]:
+    """Return the merged Compose model for ``files``, monitoring included."""
+    result = docker_compose(
+        *files, "--profile", "monitoring", "config", "--format", "json"
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def prod() -> dict[str, Any]:
+    """Return the merged production model."""
+    return _config(_PROD_FILES)
+
+
+@pytest.fixture(scope="module")
+def services(prod: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return the production ``services`` mapping."""
+    return prod["services"]
+
+
+@pytest.fixture(scope="module")
+def local_services() -> dict[str, dict[str, Any]]:
+    """Return the local stack's ``services`` mapping, to compare limits."""
+    return _config(_FILES)["services"]
+
+
+def test_every_variable_is_documented_in_env_example() -> None:
+    """Each ``${VAR}`` the override reads appears in ``.env.example``."""
+    assert undocumented_variables(PROD_COMPOSE_FILE) == []
+
+
+def test_prod_config_passes() -> None:
+    """``config`` accepts the override, with and without monitoring."""
+    for extra in ([], ["--profile", "monitoring"]):
+        result = docker_compose(*_PROD_FILES, *extra, "config", "--quiet")
+        assert result.returncode == 0, result.stderr
+
+
+def test_prod_runs_as_its_own_project(prod: dict[str, Any]) -> None:
+    # A separate project keeps the local stack's pgdata (Part 1's catalog).
+    assert prod["name"] == "ml-prod"
+
+
+def test_same_services_as_the_local_stack(
+    services: dict[str, dict[str, Any]],
+    local_services: dict[str, dict[str, Any]],
+) -> None:
+    # An override that names a missing service adds a broken one silently.
+    assert set(services) == set(local_services)
+
+
+def test_only_the_gateway_is_published(services: dict[str, dict[str, Any]]) -> None:
+    published = {name for name, service in services.items() if service.get("ports")}
+    assert published == {"gateway"}
+    assert [p["target"] for p in services["gateway"]["ports"]] == [80]
+
+
+def test_backend_network_is_internal(prod: dict[str, Any]) -> None:
+    assert prod["networks"]["backend"]["internal"] is True
+    assert not prod["networks"]["frontend"].get("internal")
+
+
+def test_no_bind_mounts(services: dict[str, dict[str, Any]]) -> None:
+    """Data lives in named volumes; files arrive as ``configs`` or ``secrets``."""
+    for name, service in services.items():
+        for volume in service.get("volumes", []):
+            assert volume["type"] == "volume", (name, volume)
+
+
+def test_bundles_come_from_the_external_volume(
+    prod: dict[str, Any], services: dict[str, dict[str, Any]]
+) -> None:
+    bundles = prod["volumes"]["serving-bundles"]
+    assert bundles == {"name": "ml-serving-bundles", "external": True}
+    for name in _APP_SERVICES:
+        assert services[name]["volumes"] == [
+            {
+                "type": "volume",
+                "source": "serving-bundles",
+                "target": "/app/serving/models",
+                "read_only": True,
+                "volume": {},
+            }
+        ]
+
+
+def test_monitoring_files_are_configs(services: dict[str, dict[str, Any]]) -> None:
+    """Prometheus and Grafana get the I5 files where the local stack mounts them."""
+    prometheus = {c["target"] for c in services["prometheus"]["configs"]}
+    assert prometheus == {
+        "/etc/prometheus/prometheus.yml",
+        "/etc/prometheus/alerts.yml",
+    }
+    provider = yaml.safe_load((_DASHBOARD_PROVIDERS / "dashboards.yml").read_text())
+    dashboards = provider["providers"][0]["options"]["path"]
+    grafana = {c["target"] for c in services["grafana"]["configs"]}
+    assert grafana == {
+        "/etc/grafana/provisioning/datasources/prometheus.yml",
+        "/etc/grafana/provisioning/dashboards/dashboards.yml",
+        f"{dashboards}/ml-api.json",
+    }
+
+
+def test_app_replicas_without_container_names(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    for name in _APP_SERVICES:
+        assert services[name]["deploy"]["replicas"] == 2, name
+    for name, service in services.items():
+        assert "container_name" not in service, name
+
+
+def test_gateway_resolves_every_replica() -> None:
+    # nginx re-resolves `ml-api` and balances over every address it returns;
+    # without `resolve` it would pin the replicas it saw at startup.
+    conf = _NGINX_CONF.read_text()
+    assert re.search(r"resolver 127\.0\.0\.11 valid=\d+s", conf)
+    assert re.search(r"server ml-api:8000 resolve;", conf)
+
+
+def test_every_service_is_hardened(services: dict[str, dict[str, Any]]) -> None:
+    """Restart policy, log rotation, read-only root and no-new-privileges."""
+    for name, service in services.items():
+        assert service["restart"] == "always", name
+        assert service["logging"]["driver"] == "json-file", name
+        assert set(service["logging"]["options"]) == {"max-size", "max-file"}, name
+        assert service["read_only"] is True, name
+        assert "no-new-privileges:true" in service["security_opt"], name
+        assert service["deploy"]["resources"]["limits"]["pids"] > 0, name
+    for name in (*_APP_SERVICES, "gateway"):
+        assert services[name]["cap_drop"] == ["ALL"], name
+
+
+def test_limits_are_stricter(
+    services: dict[str, dict[str, Any]],
+    local_services: dict[str, dict[str, Any]],
+) -> None:
+    """No service gets more than locally; the replicated ones get less each."""
+    for name, service in services.items():
+        limits = service["deploy"]["resources"]["limits"]
+        local = local_services[name]["deploy"]["resources"]["limits"]
+        assert float(limits["cpus"]) <= float(local["cpus"]), name
+        assert int(limits["memory"]) <= int(local["memory"]), name
+    for name in (*_APP_SERVICES, "postgres"):
+        limits = services[name]["deploy"]["resources"]["limits"]
+        local = local_services[name]["deploy"]["resources"]["limits"]
+        assert float(limits["cpus"]) < float(local["cpus"]), name
+
+
+def _secret_targets(service: dict[str, Any]) -> set[str]:
+    return {secret["target"] for secret in service.get("secrets", [])}
+
+
+def test_app_secrets_come_from_files(services: dict[str, dict[str, Any]]) -> None:
+    """Keys and the database password are secrets; the URL has no password."""
+    for name in _APP_SERVICES:
+        service = services[name]
+        env = service["environment"]
+        assert _secret_targets(service) == {
+            f"{_SECRETS_DIR}/api_keys",
+            f"{_SECRETS_DIR}/postgres_password",
+        }
+        assert env["API_KEYS_FILE"] == f"{_SECRETS_DIR}/api_keys"
+        assert env["DATABASE_PASSWORD_FILE"] == f"{_SECRETS_DIR}/postgres_password"
+        assert "API_KEY" not in env, name
+        assert "API_KEYS" not in env, name
+        url = make_url(env["DATABASE_URL"])
+        assert url.password is None, name
+        assert (url.host, url.username) == ("postgres", "mlops")
+
+
+def test_postgres_and_grafana_passwords_are_secrets(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    postgres = services["postgres"]
+    assert "POSTGRES_PASSWORD" not in postgres["environment"]
+    assert (
+        postgres["environment"]["POSTGRES_PASSWORD_FILE"]
+        == f"{_SECRETS_DIR}/postgres_password"
+    )
+    assert _secret_targets(postgres) == {f"{_SECRETS_DIR}/postgres_password"}
+
+    grafana = services["grafana"]
+    assert "GF_SECURITY_ADMIN_PASSWORD" not in grafana["environment"]
+    assert (
+        grafana["environment"]["GF_SECURITY_ADMIN_PASSWORD__FILE"]
+        == f"{_SECRETS_DIR}/grafana_admin_password"
+    )
+    assert grafana["environment"]["GF_AUTH_ANONYMOUS_ENABLED"] == "false"
+
+
+def test_secrets_are_files_under_secrets_dir(prod: dict[str, Any]) -> None:
+    for name, secret in prod["secrets"].items():
+        assert secret["file"] == str(REPO_ROOT / "secrets" / name), name
+
+
+def test_no_secret_values_in_the_environment(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """Secret-like variables hold a ``/run/secrets`` path or nothing."""
+    for name, service in services.items():
+        for key, value in service.get("environment", {}).items():
+            if any(word in key for word in ("PASSWORD", "API_KEY", "SECRET")):
+                assert not value or value.startswith(f"{_SECRETS_DIR}/"), (name, key)
+
+
+def test_make_targets_pin_the_production_project() -> None:
+    """``make prod-*`` passes ``-p``, which beats ``COMPOSE_PROJECT_NAME``.
+
+    Compose ranks ``COMPOSE_PROJECT_NAME`` from the shell or ``.env`` above the
+    file's ``name:``, so without ``-p`` the targets could act on the local
+    stack and its ``pgdata`` volume.
+    """
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    line = next(
+        row for row in makefile.splitlines() if row.startswith("COMPOSE_PROD :=")
+    )
+    assert " -p $(PROD_PROJECT) " in line
+    assert "PROD_PROJECT ?= ml-prod" in makefile

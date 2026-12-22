@@ -1,6 +1,6 @@
 # ML Engineer Challenge
 
-.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down openapi postman load-test profile-memory profile-memory-serve profile-memory-native worker-image part1 part1-report demo requirements check-requirements _requirements-export
+.PHONY: download_all_datasets lint format docstrings tests test-unit test-integration test-e2e test-performance coverage-files ci check-all train reproduce optimize quant-sweep benchmarks validate ab_test drift regression serving-bundle db-up db-down db-init dataset-seed dataset-list model-list model-card run-list job-list api-dev api-up api-down openapi postman prod-bundles prod-up prod-down load-test profile-memory profile-memory-serve profile-memory-native worker-image part1 part1-report demo requirements check-requirements _requirements-export
 
 # Linux CPU wheels from uv.lock. pip needs the same index or it looks on PyPI.
 PYTORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
@@ -189,6 +189,48 @@ api-up: ## Build and start the Compose stack (gateway, ml-api, worker, redis, po
 
 api-down: ## Stop the Compose API stack (Postgres left running; use db-down to stop it)
 	docker compose stop $(API_STACK_SERVICES)
+
+# Production stack (I6): docker-compose.prod.yml over docker-compose.yml, as
+# the separate Compose project `ml-prod`. Secrets are read from SECRETS_DIR
+# (see .env.example). The project is passed with -p, which beats a
+# COMPOSE_PROJECT_NAME in the shell or .env (that would beat the file's own
+# `name:`), so these targets never act on the local stack or its pgdata.
+PROD_PROJECT ?= ml-prod
+COMPOSE_PROD := docker compose -p $(PROD_PROJECT) -f docker-compose.yml -f docker-compose.prod.yml
+BUNDLES_COPY_IMAGE ?= busybox:1.37
+# Copy into a staging directory on the volume first, so a failed copy leaves
+# the current bundles in place; only then swap the old entries for the new
+# ones, which are renames within one volume.
+BUNDLES_REPLACE := set -e; staging=/bundles/.incoming; \
+	find /bundles -mindepth 1 -maxdepth 1 -name .incoming -exec rm -rf {} +; \
+	mkdir "$$staging"; cp -a /src/. "$$staging"/; \
+	find /bundles -mindepth 1 -maxdepth 1 ! -name .incoming -exec rm -rf {} +; \
+	find "$$staging" -mindepth 1 -maxdepth 1 -exec mv {} /bundles/ \; ; \
+	rmdir "$$staging"
+# Both names come from Compose itself, so the shell, .env and the defaults
+# resolve exactly as they do for `prod-up` and `api-up`: the volume from the
+# production config, the source from the local stack's bundle mount.
+BUNDLES_VOLUME_NAME := python3 -c 'import json, sys; print(json.load(sys.stdin)["volumes"]["serving-bundles"]["name"])'
+BUNDLES_SOURCE_DIR := python3 -c 'import json, sys; print(next(m["source"] for m in json.load(sys.stdin)["services"]["ml-api"]["volumes"] if m["target"] == "/app/serving/models"))'
+
+# --mount (unlike -v) fails on a missing source instead of emptying the volume.
+prod-bundles: ## Replace the contents of the production bundles volume (SERVING_BUNDLES_VOLUME) with SERVING_MODELS_HOST_DIR
+	@set -e; \
+	volume=$$($(COMPOSE_PROD) config --format json | $(BUNDLES_VOLUME_NAME)); \
+	src=$$(docker compose config --format json | $(BUNDLES_SOURCE_DIR)); \
+	echo "Copying $$src into volume $$volume"; \
+	docker volume create "$$volume" >/dev/null; \
+	docker run --rm \
+		--mount type=bind,src="$$src",dst=/src,readonly \
+		--mount type=volume,src="$$volume",dst=/bundles \
+		$(BUNDLES_COPY_IMAGE) \
+		sh -c '$(BUNDLES_REPLACE)'
+
+prod-up: ## Build and start the production stack (2 ml-api and 2 worker replicas) and wait until healthy; COMPOSE_PROFILES=monitoring adds Prometheus + Grafana
+	$(COMPOSE_PROD) up -d --build --wait
+
+prod-down: ## Stop and remove the production stack's containers (volumes kept)
+	$(COMPOSE_PROD) --profile monitoring down
 
 worker-image: ## Build the ml-api image, then the Celery worker image on top of it (docker/worker)
 	docker build -f docker/ml-api/Dockerfile -t ml-api .

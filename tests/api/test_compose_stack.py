@@ -11,23 +11,24 @@ the file reads is documented in ``.env.example``. The last test runs
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
-from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
 from api.settings import ApiSettings
+from tests.api.compose_helpers import (
+    COMPOSE_FILE,
+    REPO_ROOT,
+    VAR_RE,
+    docker_compose,
+    undocumented_variables,
+)
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_COMPOSE_FILE = _REPO_ROOT / "docker-compose.yml"
-_ENV_EXAMPLE = _REPO_ROOT / ".env.example"
-_LOAD_OVERRIDE = _REPO_ROOT / "tests" / "performance" / "docker-compose.load.yml"
-_CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
+_LOAD_OVERRIDE = REPO_ROOT / "tests" / "performance" / "docker-compose.load.yml"
+_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _DASHBOARD_PROVIDERS = (
-    _REPO_ROOT / "monitoring" / "grafana" / "provisioning" / "dashboards"
+    REPO_ROOT / "monitoring" / "grafana" / "provisioning" / "dashboards"
 )
 
 _CORE_SERVICES = {"gateway", "ml-api", "worker", "redis", "postgres"}
@@ -35,24 +36,19 @@ _MONITORING_SERVICES = {"prometheus", "grafana"}
 _APP_SERVICES = ("ml-api", "worker")
 # Built here; their Dockerfiles carry the HEALTHCHECK.
 _BUILT_DOCKERFILES = {
-    "gateway": _REPO_ROOT / "docker" / "gateway" / "Dockerfile",
-    "ml-api": _REPO_ROOT / "docker" / "ml-api" / "Dockerfile",
-    "worker": _REPO_ROOT / "docker" / "worker" / "Dockerfile",
+    "gateway": REPO_ROOT / "docker" / "gateway" / "Dockerfile",
+    "ml-api": REPO_ROOT / "docker" / "ml-api" / "Dockerfile",
+    "worker": REPO_ROOT / "docker" / "worker" / "Dockerfile",
 }
 # API settings Compose deliberately does not pass: the image sets the bundle
 # directory, and a host key-file path does not exist in the container.
 _SETTINGS_NOT_PASSED = {"SERVING_MODELS_DIR", "API_KEYS_FILE"}
-# Variables Compose itself defines, not the stack.
-_COMPOSE_BUILTINS = {"HOSTNAME"}
-
-_VAR_RE = re.compile(r"\$\{([A-Z0-9_]+)(?::?-[^}]*)?\}")
-_ENV_EXAMPLE_KEY_RE = re.compile(r"^#?\s*([A-Z][A-Z0-9_]*)=", re.MULTILINE)
 
 
 @pytest.fixture(scope="module")
 def compose() -> dict[str, Any]:
     """Return ``docker-compose.yml`` parsed, with YAML anchors merged."""
-    return yaml.safe_load(_COMPOSE_FILE.read_text())
+    return yaml.safe_load(COMPOSE_FILE.read_text())
 
 
 @pytest.fixture(scope="module")
@@ -92,8 +88,8 @@ def test_every_service_has_cpu_and_memory_limits(
     """Each service sets ``deploy.resources.limits`` from an env variable."""
     for name, service in services.items():
         limits = service["deploy"]["resources"]["limits"]
-        assert _VAR_RE.search(str(limits["cpus"])), name
-        assert _VAR_RE.search(str(limits["memory"])), name
+        assert VAR_RE.search(str(limits["cpus"])), name
+        assert VAR_RE.search(str(limits["memory"])), name
 
 
 def test_every_service_restarts_unless_stopped(
@@ -245,9 +241,7 @@ def test_load_test_override_targets_stack_services(
 
 def test_every_variable_is_documented_in_env_example() -> None:
     """Each ``${VAR}`` the stack reads appears in ``.env.example``."""
-    used = set(_VAR_RE.findall(_COMPOSE_FILE.read_text())) - _COMPOSE_BUILTINS
-    documented = set(_ENV_EXAMPLE_KEY_RE.findall(_ENV_EXAMPLE.read_text()))
-    assert sorted(used - documented) == []
+    assert undocumented_variables(COMPOSE_FILE) == []
 
 
 def test_no_literal_secrets(services: dict[str, dict[str, Any]]) -> None:
@@ -259,17 +253,8 @@ def test_no_literal_secrets(services: dict[str, dict[str, Any]]) -> None:
                 assert str(value).startswith("${"), (name, key)
 
 
-@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI not found")
 def test_docker_compose_config_passes() -> None:
     """``docker compose config`` accepts the file, with and without monitoring."""
     for extra in ([], ["--profile", "monitoring"]):
-        result = subprocess.run(
-            ["docker", "compose", *extra, "config", "--quiet"],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if "is not a docker command" in result.stderr:
-            pytest.skip("Docker Compose plugin not installed")
+        result = docker_compose(*extra, "config", "--quiet")
         assert result.returncode == 0, result.stderr
