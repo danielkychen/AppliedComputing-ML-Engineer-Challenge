@@ -27,10 +27,10 @@ Metric names come from `api/middleware/monitoring.py`. `tests/monitoring/test_mo
 | `MLApiHighP95Latency` | p95 latency on `/api/v1/classify` or `/api/v1/detect` is above 1s for 10 minutes | warning |
 | `ModelHighP95InferenceLatency` | p95 model run time for a model, version and format is above 500ms for 10 minutes | warning |
 | `ModelFallbacks` | Any format fallback in the last 10 minutes | warning |
-| `ModelBreakerOpen` | More than half of an inference route's requests return 503, with at least 5 in 5 minutes, for 2 minutes | critical |
+| `ModelBreakerOpen` | An inference route returns at least 5 503s in 5 minutes, held for 2 minutes | critical |
 | `BatchQueueBacklog` | A batch queue stays above 50 jobs for 10 minutes | warning |
 
-`ModelBreakerOpen` uses inference 503s as a stand-in, because no breaker state metric exists yet. G5 returns 503 when a breaker is open and no fallback is left; when G5 adds a breaker gauge to `api/middleware/monitoring.py`, switch the alert and the "Inference 503s" panel to it.
+`ModelBreakerOpen` uses inference 503s as a stand-in, because no breaker state metric exists yet. G5 returns 503 when a breaker is open and no fallback is left. The rule counts 503s per route rather than using a share, because a breaker is per model version and one model that is down can be a small share of a route's traffic. Until G5 keeps inference serving without Postgres, a database outage can fire it too. When G5 adds a breaker gauge to `api/middleware/monitoring.py`, switch the alert and the "Inference 503s" panel to it.
 
 The thresholds suit the CPU laptop in the plan. Revisit them with the load-test numbers from H3.
 

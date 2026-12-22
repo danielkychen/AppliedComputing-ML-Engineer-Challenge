@@ -99,20 +99,14 @@ groups:
       - alert: ModelBreakerOpen
         # Stand-in until G5 exports a breaker state metric: G5 returns 503
         # from the inference routes when a breaker is open and no fallback
-        # is left, so most requests on the route fail. A share threshold plus
-        # a minimum count keeps one transient 503 from firing this.
-        # Replace this expression with that gauge once it exists.
+        # is left. A breaker is per model version but http_requests_total has
+        # no model label, so this counts 503s per route instead of using a
+        # share: one model down can be a small share of a route's traffic.
+        # Five 503s in five minutes, held for two minutes, ignores a single
+        # stray 503. Postgres being down also returns 503 until G5 keeps
+        # inference serving without it, so that can fire this too.
+        # Replace this expression with the G5 gauge once it exists.
         expr: |
-          (
-            sum by (route) (
-              rate(http_requests_total{route=~"/api/v1/(classify|detect)", status="503"}[5m])
-            )
-            /
-            sum by (route) (
-              rate(http_requests_total{route=~"/api/v1/(classify|detect)"}[5m])
-            )
-          ) > 0.5
-          and
           sum by (route) (
             increase(http_requests_total{route=~"/api/v1/(classify|detect)", status="503"}[5m])
           ) >= 5
@@ -120,8 +114,8 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "{{ $labels.route }} answers {{ $value | humanizePercentage }} of requests with 503 (breaker open or model unavailable)"
-          description: "More than half of the inference requests on {{ $labels.route }} have been answered with 503 for 2 minutes, which means no model format is serving."
+          summary: "{{ $labels.route }} returned {{ $value | humanize }} 503s in 5 minutes (breaker open or model unavailable)"
+          description: "Inference requests on {{ $labels.route }} have kept returning 503 for 2 minutes, so at least one model has no format serving. Check the Inference 503s panel and /api/v1/health."
 
       - alert: BatchQueueBacklog
         expr: max by (queue) (batch_queue_depth) > 50
