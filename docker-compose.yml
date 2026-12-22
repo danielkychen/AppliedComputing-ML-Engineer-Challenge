@@ -25,7 +25,12 @@ services:
   api:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: docker/ml-api/Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${SERVING_MODELS_HOST_DIR:-./serving/models}:/app/serving/models:ro
     ports:
       - "${API_PORT:-8000}:8000"
     environment:
@@ -42,6 +47,7 @@ services:
       API_MAX_IMAGE_PIXELS: ${API_MAX_IMAGE_PIXELS:-89478485}
       API_MAX_BATCH_IMAGES: ${API_MAX_BATCH_IMAGES:-100}
       API_MAX_BATCH_BYTES: ${API_MAX_BATCH_BYTES:-52428800}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
     depends_on:
       postgres:
         condition: service_healthy

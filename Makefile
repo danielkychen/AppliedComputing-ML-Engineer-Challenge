@@ -170,10 +170,10 @@ job-list: ## List catalog later-job runs (optimize/validate/A-B/drift/regression
 api-dev: ## Run catalog API locally (uvicorn; expects Postgres on DATABASE_URL)
 	uv run uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
 
-api-up: ## Build and start Compose postgres + catalog API (waits for healthy)
+api-up: ## Build the ml-api image (docker/ml-api) and start it with Compose postgres (waits for healthy)
 	docker compose up -d --build --wait api
 
-api-down: ## Stop Compose catalog API (Postgres left running; use db-down to stop it)
+api-down: ## Stop the Compose ml-api service (Postgres left running; use db-down to stop it)
 	docker compose stop api
 
 check-all: ## Run format, lint, docstrings, and tests

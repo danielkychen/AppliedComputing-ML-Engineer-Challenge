@@ -383,7 +383,7 @@ def test_compose_yaml_valid() -> None:
     assert compose["services"]["postgres"]["image"] == "postgres:16"
     assert "pgdata" in compose.get("volumes", {})
     api = compose["services"]["api"]
-    assert api["build"]["dockerfile"] == "Dockerfile"
+    assert api["build"]["dockerfile"] == "docker/ml-api/Dockerfile"
     assert "postgres" in api["depends_on"]
     assert "DATABASE_URL" in api["environment"]
     assert "@postgres:5432/" in api["environment"]["DATABASE_URL"]

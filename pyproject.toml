@@ -41,6 +41,35 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.8",
 ]
+# Runtime packages of the ml-api image, installed there with
+# ``uv sync --frozen --only-group serve``. No torch, MLflow or training code.
+# tests/api/test_onnx_inference.py reads this group to decide which packages
+# ``api.main`` may import, so the image, the lock and the test share one list.
+serve = [
+    "alembic>=1.20.1",
+    # Plain celery (G11 worker shares this image); the [redis] extra pins
+    # packaging, and redis is listed below.
+    "celery>=5.5",
+    "fastapi>=0.115",
+    "limits>=5.8.0",
+    "numpy>=1.26",
+    "onnxruntime>=1.32.0",
+    "opencv-python-headless>=4.10",
+    "pillow>=10.0",
+    "prometheus-client>=0.27.0",
+    "psycopg[binary]>=3.2.0",
+    "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.9",
+    "pyyaml>=6.0.4",
+    "redis>=8.2.1",
+    "sqlmodel>=0.0.22",
+    "uvicorn[standard]>=0.30",
+]
+
+[tool.uv]
+# Install ``serve`` with ``dev`` in a plain ``uv sync``, so the dev venv holds
+# every package the image does (the import test needs them).
+default-groups = ["dev", "serve"]
 
 # CPU-only PyTorch on Linux: the default PyPI torch wheel pulls ~3 GB of
 # CUDA/NVIDIA libraries this project never uses (Part 1 is CPU only, and

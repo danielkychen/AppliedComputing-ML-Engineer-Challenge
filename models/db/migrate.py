@@ -7,10 +7,15 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy.engine import Engine
+from sqlalchemy import text
+from sqlalchemy.engine import Connection, Engine
 
 from models.db.session import create_db_engine, get_engine
 from models.db.settings import DatabaseSettings, load_database_settings
+
+# Postgres advisory lock key that serialises migrations. Each Uvicorn worker
+# runs the API lifespan, so several processes may upgrade the catalog at once.
+MIGRATION_LOCK_KEY = 0x6D6C5F6D6967  # "ml_mig"
 
 
 def _repo_root() -> Path:
@@ -57,10 +62,41 @@ def upgrade_head(
     eng = engine if engine is not None else get_engine(cfg_settings)
     cfg = alembic_config(cfg_settings)
     with eng.connect() as connection:
-        cfg.attributes["connection"] = connection
-        command.upgrade(cfg, "head")
-        connection.commit()
+        _lock_migrations(connection)
+        try:
+            cfg.attributes["connection"] = connection
+            command.upgrade(cfg, "head")
+            connection.commit()
+        finally:
+            _unlock_migrations(connection)
     return current_head_revision()
+
+
+def _lock_migrations(connection: Connection) -> None:
+    """Wait for the migration lock on Postgres; other dialects run unlocked.
+
+    The lock is held by the database session, so it survives the commit at
+    the end of the upgrade and is released by ``_unlock_migrations``, or by
+    Postgres when the connection closes.
+    """
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(
+        text("SELECT pg_advisory_lock(:key)"), {"key": MIGRATION_LOCK_KEY}
+    )
+    connection.commit()
+
+
+def _unlock_migrations(connection: Connection) -> None:
+    """Release the lock taken by ``_lock_migrations``."""
+    if connection.dialect.name != "postgresql":
+        return
+    if connection.in_transaction():
+        connection.rollback()
+    connection.execute(
+        text("SELECT pg_advisory_unlock(:key)"), {"key": MIGRATION_LOCK_KEY}
+    )
+    connection.commit()
 
 
 def upgrade_head_url(url: str) -> str:
