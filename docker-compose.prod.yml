@@ -73,8 +73,6 @@ x-prod-app-env: &app-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}@postgres:5432/${POSTGRES_DB:-mlops}
   DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
   API_KEYS_FILE: /run/secrets/api_keys
-  API_KEY: !reset null
-  API_KEYS: !reset null
 
 services:
   gateway:
@@ -88,6 +86,10 @@ services:
     <<: *app
     environment:
       <<: *app-env
+      # On the service itself: some Compose releases (2.40) drop a !reset
+      # that arrives through a YAML merge key, leaving the keys set to "".
+      API_KEY: !reset null
+      API_KEYS: !reset null
     deploy:
       replicas: ${ML_API_REPLICAS:-2}
       resources:
@@ -100,6 +102,10 @@ services:
     <<: *app
     environment:
       <<: *app-env
+      # On the service itself: some Compose releases (2.40) drop a !reset
+      # that arrives through a YAML merge key, leaving the keys set to "".
+      API_KEY: !reset null
+      API_KEYS: !reset null
     deploy:
       replicas: ${WORKER_REPLICAS:-2}
       resources:
