@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from celery import Celery
+from celery import Celery, Task
 
 from api.models.batch import BatchItemError, BatchItemResult
 from api.services.batch_service import (
@@ -41,6 +41,9 @@ from models.db.settings import DatabaseSettings, load_database_settings
 logger = logging.getLogger(__name__)
 
 BATCH_TASK_NAME = "api.batch.run"
+# Retries when the worker cannot load settings, bundles or the job store.
+STARTUP_MAX_RETRIES = 3
+STARTUP_RETRY_SECONDS = 10
 
 celery_app = Celery("api")
 
@@ -146,13 +149,15 @@ def _run_job(job_id: str, resources: WorkerResources) -> dict[str, Any]:
         logger.warning("Batch job %s is unknown or expired; skipping", job_id)
         return {"job_id": job_id, "status": "missing"}
     spec, total = loaded
-    if not resources.database_settings.enabled:
-        store.finish_job(job_id, error="Catalog database is disabled")
-        return {"job_id": job_id, "status": "failed"}
-
-    store.mark_running(job_id)
-    done = store.done_indices(job_id)
+    if not store.mark_running(job_id):
+        # A redelivery of a finished job (or one that expired meanwhile).
+        logger.info("Batch job %s already finished; skipping", job_id)
+        return _summary(job_id, store)
     try:
+        if not resources.database_settings.enabled:
+            store.finish_job(job_id, error="Catalog database is disabled")
+            return _summary(job_id, store)
+        done = store.done_indices(job_id)
         with get_session(resources.database_settings) as session:
             for index in range(total):
                 if index in done:
@@ -176,20 +181,49 @@ def _run_job(job_id: str, resources: WorkerResources) -> dict[str, Any]:
         store.finish_job(job_id, error="Batch job failed; see worker logs")
         raise
     store.finish_job(job_id)
+    return _summary(job_id, store)
+
+
+def _summary(job_id: str, store: BatchJobStore) -> dict[str, Any]:
+    """Return the short task result stored in the Celery backend."""
     job = store.get_job(job_id)
+    if job is None:
+        return {"job_id": job_id, "status": "missing"}
     return {
         "job_id": job_id,
-        "status": job.status if job else "completed",
-        "succeeded": job.succeeded if job else 0,
-        "failed": job.failed if job else 0,
+        "status": job.status,
+        "succeeded": job.succeeded,
+        "failed": job.failed,
     }
 
 
-@celery_app.task(name=BATCH_TASK_NAME)
-def run_batch_job(job_id: str, correlation_id: str | None = None) -> dict[str, Any]:
+def _fail_job(job_id: str, message: str) -> None:
+    """Mark a job failed when the worker cannot start; log if even that fails."""
+    try:
+        store = batch_store_from_settings(load_api_settings())
+        if store.load_spec(job_id) is not None:
+            store.finish_job(job_id, error=message)
+    except Exception:
+        logger.exception("Could not mark batch job %s failed", job_id)
+
+
+@celery_app.task(
+    bind=True,
+    name=BATCH_TASK_NAME,
+    max_retries=STARTUP_MAX_RETRIES,
+    default_retry_delay=STARTUP_RETRY_SECONDS,
+)
+def run_batch_job(
+    self: Task, job_id: str, correlation_id: str | None = None
+) -> dict[str, Any]:
     """Run a queued batch job.
 
+    If the worker cannot load its settings, bundles or store, the task is
+    retried; after the last retry the job is marked failed, so clients do not
+    poll a job that will never start.
+
     Args:
+        self: Bound Celery task (used to retry).
         job_id: Job id; also this task's id.
         correlation_id: Request id of the submitting request. Set as the
             current request id while the job runs, so prediction rows and
@@ -201,6 +235,14 @@ def run_batch_job(job_id: str, correlation_id: str | None = None) -> dict[str, A
     """
     token = request_id_ctx.set(correlation_id)
     try:
-        return _run_job(job_id, get_worker_resources())
+        try:
+            resources = get_worker_resources()
+        except Exception as exc:
+            logger.exception("Batch worker could not start job %s", job_id)
+            if self.request.retries < STARTUP_MAX_RETRIES:
+                raise self.retry(exc=exc) from exc
+            _fail_job(job_id, "Batch worker could not start; see worker logs")
+            raise
+        return _run_job(job_id, resources)
     finally:
         request_id_ctx.reset(token)

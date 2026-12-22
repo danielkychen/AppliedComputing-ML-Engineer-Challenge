@@ -16,6 +16,7 @@ from unittest import mock
 import fakeredis
 import numpy as np
 import pytest
+from celery.exceptions import Retry
 from fastapi.testclient import TestClient
 from kombu.exceptions import OperationalError
 from PIL import Image
@@ -573,3 +574,123 @@ def test_batch_requests_use_tier_rate_limits(make_client: ClientFactory) -> None
     assert limited.json()["error"]["code"] == "rate_limited"
     after = REGISTRY.get_sample_value("rate_limit_rejections_total", labels)
     assert after == before + 1
+
+
+def _queue_without_worker(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, count: int = 3
+) -> str:
+    """Submit a queued batch while no worker picks it up; return its job id."""
+    from api.worker import run_batch_job
+
+    monkeypatch.setattr(run_batch_job, "apply_async", mock.Mock())
+    response = client.post(
+        "/api/v1/batch",
+        files=_files(count),
+        data={"task": "classify", "model": "tiny_classifier"},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()["job_id"]
+
+
+def test_redelivered_failed_job_stays_failed(
+    client: TestClient,
+    redis_server: fakeredis.FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api.worker import run_batch_job
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    store = batch_service.BatchJobStore(
+        fakeredis.FakeRedis(server=redis_server), ttl_seconds=86400
+    )
+    store.finish_job(job_id, error="Batch job failed; see worker logs")
+
+    summary = run_batch_job.apply(args=[job_id]).get()
+    assert summary["status"] == "failed"
+    job = client.get(f"/api/v1/batch/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["error"] == "Batch job failed; see worker logs"
+    assert job["items"] == []
+    assert _batch_rows(job_id) == []
+
+
+def test_mark_running_refuses_finished_jobs() -> None:
+    store = batch_service.BatchJobStore(fakeredis.FakeRedis(), ttl_seconds=600)
+    spec = batch_service.BatchJobSpec(
+        task="classify", model_name="m", model_version="1"
+    )
+    inputs = [batch_service.BatchInput("a.jpg", "image/jpeg", b"x")]
+    store.create_job(job_id="j", spec=spec, inputs=inputs)
+    store.client.expire("batch:job:j:inputs", 5)
+    store.client.expire("batch:job:j:names", 5)
+
+    assert store.mark_running("j") is True
+    # Starting renews the inputs, so they live as long as the job.
+    assert store.client.ttl("batch:job:j:inputs") > 5
+    assert store.client.ttl("batch:job:j:names") > 5
+
+    store.finish_job("j")
+    assert store.mark_running("j") is False
+    assert store.get_job("j").status == "completed"
+    assert store.mark_running("missing") is False
+
+
+def test_worker_startup_failure_marks_job_failed(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api import worker
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    loader = mock.Mock(side_effect=RuntimeError("bundles missing"))
+    monkeypatch.setattr(worker, "get_worker_resources", loader)
+
+    # Early attempts ask Celery to retry and leave the job queued.
+    with pytest.raises(Retry):
+        worker.run_batch_job.apply(args=[job_id], throw=True)
+    assert client.get(f"/api/v1/batch/{job_id}").json()["status"] == "queued"
+
+    # The last attempt marks the job failed so clients stop polling.
+    result = worker.run_batch_job.apply(
+        args=[job_id], retries=worker.STARTUP_MAX_RETRIES, throw=False
+    )
+    assert isinstance(result.result, RuntimeError)
+    job = client.get(f"/api/v1/batch/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["error"] == "Batch worker could not start; see worker logs"
+
+
+def test_crash_after_commit_does_not_duplicate_rows(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row committed before the worker died is replayed, not logged twice."""
+    from api import worker
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    resources = worker.get_worker_resources()
+    loaded = resources.store.load_spec(job_id)
+    assert loaded is not None
+    spec, _total = loaded
+    with get_session(resources.database_settings) as session:
+        first = batch_service.process_batch_item(
+            session=session,
+            service=resources.service,
+            spec=spec,
+            item=resources.store.load_input(job_id, 0),
+            index=0,
+            limits=resources.settings.upload_limits,
+            job_id=job_id,
+        )
+    assert first.status == "succeeded"
+    assert len(_batch_rows(job_id)) == 1
+
+    worker.run_batch_job.apply(args=[job_id]).get()
+    job = client.get(f"/api/v1/batch/{job_id}").json()
+    assert (job["status"], job["succeeded"]) == ("completed", 3)
+    assert job["items"][0]["result"]["prediction_id"] == str(first.result.prediction_id)
+    rows = _batch_rows(job_id)
+    assert len(rows) == 3
+    assert {row.idempotency_key for row in rows} == {
+        f"batch:{job_id}:{index}" for index in range(3)
+    }

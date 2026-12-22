@@ -9,7 +9,10 @@ Queued jobs keep their inputs, progress and results in Redis under
 ``batch:job:<id>*`` keys that expire after ``BATCH_RESULT_TTL_SECONDS``. The
 Celery worker (:mod:`api.worker`) reads the inputs, records one result per
 image, and deletes the inputs when the job finishes. Results are recorded per
-image index, so a redelivered task skips images that already have a result.
+image index, so a redelivered task skips images that already have a result;
+each prediction row also has the idempotency key ``batch:<job id>:<index>``,
+so an image whose row was committed but whose result was not recorded is
+replayed rather than logged twice.
 """
 
 from __future__ import annotations
@@ -57,6 +60,7 @@ BATCH_QUEUE_NAME = "default"
 _KEY_PREFIX = "batch:job:"
 _QUEUED_KEY = "batch:queued"
 _JOB_STATUSES = frozenset({"queued", "running", "completed", "failed"})
+_TERMINAL_STATUSES = frozenset({"completed", "failed"})
 
 _TASK_TO_MODEL_KIND: dict[str, ModelKind] = {
     "classify": "classification",
@@ -127,6 +131,19 @@ def _decode(item: BatchInput, limits: UploadLimits) -> Image.Image:
     return image
 
 
+def batch_item_idempotency_key(job_id: str, index: int) -> str:
+    """Return the idempotency key stored on one batch image's prediction row.
+
+    A task redelivered after a crash between the row commit and the Redis
+    result write replays the stored row instead of inserting a second one.
+
+    Args:
+        job_id: Batch job id.
+        index: Zero-based image position.
+    """
+    return f"batch:{job_id}:{index}"
+
+
 def process_batch_item(
     *,
     session: Session,
@@ -168,7 +185,7 @@ def process_batch_item(
             name=spec.model_name,
             version=spec.model_version,
             request_id=None,
-            idempotency_key=None,
+            idempotency_key=batch_item_idempotency_key(job_id, index),
             run=spec.runner(),
             job_id=job_id,
             source="batch",
@@ -401,21 +418,37 @@ class BatchJobStore:
         keys = self.client.hkeys(self._keys(job_id)[3])
         return {int(_text(key)) for key in keys}
 
-    def mark_running(self, job_id: str) -> None:
-        """Move a job from queued to running.
+    def mark_running(self, job_id: str) -> bool:
+        """Move a queued (or interrupted) job to running and renew its expiry.
+
+        Runs as a ``WATCH`` transaction, so a redelivered task cannot move a
+        completed or failed job back to running.
 
         Args:
             job_id: Job id.
+
+        Returns:
+            ``True`` when the worker should process the job; ``False`` when it
+            is unknown, expired or already finished.
         """
-        meta_key = self._keys(job_id)[0]
-        pipe = self.client.pipeline(transaction=True)
-        pipe.hset(
-            meta_key,
-            mapping={"status": "running", "updated_at": _utc_now().isoformat()},
-        )
-        pipe.expire(meta_key, self.ttl_seconds)
-        pipe.zrem(_QUEUED_KEY, job_id)
-        pipe.execute()
+        keys = self._keys(job_id)
+        meta_key = keys[0]
+
+        def claim(pipe: redis.client.Pipeline) -> bool:
+            status = pipe.hget(meta_key, "status")
+            runnable = status is not None and _text(status) not in _TERMINAL_STATUSES
+            pipe.multi()
+            pipe.zrem(_QUEUED_KEY, job_id)
+            if runnable:
+                pipe.hset(
+                    meta_key,
+                    mapping={"status": "running", "updated_at": _utc_now().isoformat()},
+                )
+                for key in keys:
+                    pipe.expire(key, self.ttl_seconds)
+            return runnable
+
+        return bool(self.client.transaction(claim, meta_key, value_from_callable=True))
 
     def record_item(self, job_id: str, item: BatchItemResult) -> None:
         """Store one image's result and bump the job's ``updated_at``.
@@ -428,7 +461,9 @@ class BatchJobStore:
         pipe = self.client.pipeline(transaction=True)
         pipe.hset(items_key, str(item.index), item.model_dump_json())
         pipe.hset(meta_key, "updated_at", _utc_now().isoformat())
-        for key in (meta_key, items_key):
+        # Renew every key, inputs included, so a long job cannot outlive the
+        # images it has not processed yet.
+        for key in self._keys(job_id):
             pipe.expire(key, self.ttl_seconds)
         pipe.execute()
 
@@ -447,6 +482,8 @@ class BatchJobStore:
         if error:
             mapping["error"] = error
         pipe = self.client.pipeline(transaction=True)
+        if not error:
+            pipe.hdel(meta_key, "error")
         pipe.hset(meta_key, mapping=mapping)
         pipe.delete(inputs_key)
         pipe.zrem(_QUEUED_KEY, job_id)
