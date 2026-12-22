@@ -570,6 +570,24 @@ Same as the Part 1 plan's "Running each PR in Cursor", with branches named `part
 
 Prefer Cursor cloud agents while the laptop trains. `.cursor/environment.json` installs uv and the locked dependencies on the cloud machine. Cloud agents read the repo from GitHub, so this plan and the setup file must be on `main` first. They have no datasets, trained models or catalog, so G2's real-model check, the F5 index build, the H3 numbers and the human checklist stay on the laptop. Docker PRs (I1–I4, H4) rely on CI for image builds if the cloud machine has no Docker.
 
+### Automated pipeline (from Dec 22)
+
+From wave 2 on, PRs run as Claude Code cloud sessions (to save Cursor tokens for Bugbot), and one local Claude Code session on the laptop runs the pipeline end to end:
+
+1. **Build.** A cloud session implements one PR on `parts2-4/<id>-<slug>` from the latest `main`, runs lint, `make check-requirements` and the API tests, and pushes the branch.
+2. **Open.** The local session opens the PR with `gh`, using the session's title and description.
+3. **Review.** CI and Bugbot run. The local session sends any Bugbot findings or CI failures back to the cloud session, which fixes them and pushes. Bugbot resolves its threads when it re-reviews.
+4. **Verify.** On the laptop: lint, requirements in sync, tests, image build and boot for image changes, `promtool` for monitoring changes, and the merge order against other open branches.
+5. **Merge.** Once CI is green, every Bugbot thread is resolved and the laptop checks pass, the local session squash-merges the PR. It never uses GitHub auto-merge and never pushes to `main` directly.
+6. **Next.** It asks waiting sessions to rebase and starts the next PRs once their dependencies have merged, following the waves above.
+
+The pipeline stops for the user on:
+
+- PRs that touch auth or API keys, CI workflows (`.github/`) or decisions recorded in this plan;
+- work that needs the laptop's compute (Part 1 training and sweeps, `make part1`, serving bundles);
+- the final write-ups J1 and J2;
+- a PR still failing after two fix rounds, or a conflict where both sides change behaviour.
+
 ### Definition of done for every PR
 
 The Part 1 list applies, plus:
