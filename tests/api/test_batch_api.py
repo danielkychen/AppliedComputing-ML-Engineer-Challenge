@@ -114,6 +114,9 @@ def make_client(
     """Return a factory that starts the app with extra environment settings."""
     from api.main import app
 
+    # Own tier limits give these tests their own limiter and quota (R4).
+    monkeypatch.setenv("RATE_LIMIT_TIERS", "free:100000,pro:100000,internal:100000")
+
     clients: list[TestClient] = []
 
     def factory(**env: str) -> TestClient:
@@ -147,7 +150,7 @@ def test_small_batch_runs_inline(client: TestClient, serving_bundles: dict) -> N
     response = client.post(
         "/api/v1/batch",
         files=_files(2),
-        data={"task": "classify", "name": "tiny_classifier", "top_k": "1"},
+        data={"task": "classify", "model": "tiny_classifier", "top_k": "1"},
         headers={"X-Request-ID": "req-inline-1"},
     )
     assert response.status_code == 200, response.text
@@ -160,6 +163,7 @@ def test_small_batch_runs_inline(client: TestClient, serving_bundles: dict) -> N
     assert [item["filename"] for item in body["items"]] == ["img-0.jpg", "img-1.jpg"]
     first = body["items"][0]["result"]
     assert first["model_id"] == serving_bundles["tiny_classifier"]
+    assert first["version"] == "1"
     assert first["prediction"]["task"] == "classify"
     assert len(first["prediction"]["top_k"]) == 1
 
@@ -502,3 +506,70 @@ def test_partial_meta_after_expiry_reads_as_unknown() -> None:
     store.client.hset("batch:job:gone", "updated_at", "2026-01-01T00:00:00+00:00")
     assert store.get_job("gone") is None
     assert store.load_spec("gone") is None
+
+
+def test_batch_uses_pinned_version_and_model_field(
+    tmp_path: Path,
+    serving_bundles: dict,
+    make_client: ClientFactory,
+) -> None:
+    """``model`` and ``version`` resolve like /classify, honouring G4 pins."""
+    write_bundle(
+        tmp_path / "serving" / "models",
+        name="tiny_classifier",
+        version="2",
+        task="classification",
+        class_labels=["cat", "dog"],
+        image_size=32,
+        model_id=serving_bundles["tiny_classifier"],
+    )
+    client = make_client(SERVING_VERSION_PINS="tiny_classifier=1")
+
+    queued = client.post(
+        "/api/v1/batch",
+        files=_files(3),
+        data={"task": "classify", "model": "tiny_classifier"},
+    )
+    assert queued.status_code == 202, queued.text
+    job = client.get(f"/api/v1/batch/{queued.json()['job_id']}").json()
+    assert job["model_version"] == "1"
+    assert {item["result"]["version"] for item in job["items"]} == {"1"}
+
+    explicit = client.post(
+        "/api/v1/batch",
+        files=_files(1),
+        data={"task": "classify", "model": "tiny_classifier", "version": "2"},
+    )
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["model_version"] == "2"
+    assert explicit.json()["items"][0]["result"]["version"] == "2"
+
+    clash = client.post(
+        "/api/v1/batch",
+        files=_files(1),
+        data={"task": "classify", "model": "tiny_classifier", "name": "tiny_yolo"},
+    )
+    assert clash.status_code == 422
+    assert clash.json()["error"]["code"] == "validation_error"
+
+
+def test_batch_requests_use_tier_rate_limits(make_client: ClientFactory) -> None:
+    """R4's limiter counts batch calls and records rejections by tier."""
+    client = make_client(
+        RATE_LIMIT_TIERS="free:2,pro:2,internal:2",
+        RATE_LIMIT_WINDOW_SECONDS="3599",
+    )
+    labels = {"tier": "free"}
+    before = REGISTRY.get_sample_value("rate_limit_rejections_total", labels) or 0.0
+    data = {"task": "classify", "model": "tiny_classifier"}
+
+    first = client.post("/api/v1/batch", files=_files(1), data=data)
+    assert first.status_code == 200, first.text
+    assert first.headers["x-ratelimit-limit"] == "2"
+    assert client.get(f"/api/v1/batch/{uuid.uuid4()}").status_code == 404
+
+    limited = client.post("/api/v1/batch", files=_files(1), data=data)
+    assert limited.status_code == 429
+    assert limited.json()["error"]["code"] == "rate_limited"
+    after = REGISTRY.get_sample_value("rate_limit_rejections_total", labels)
+    assert after == before + 1

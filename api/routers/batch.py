@@ -52,6 +52,7 @@ from api.services.batch_service import (
 )
 from api.services.inference_service import (
     ModelKind,
+    merge_model_name,
     require_catalog_for_bundle,
     resolve_serving_bundle,
 )
@@ -149,7 +150,7 @@ def collect_batch_inputs(
         Images in upload order, zip entries in archive order.
 
     Raises:
-        HTTPException: 400 for no images or too many, 413 when the batch
+        InvalidRequest: 400 for no images or too many, 413 when the batch
             exceeds ``API_MAX_BATCH_BYTES`` (from ``validate_batch_limits``).
         InvalidImage: A zip archive cannot be read.
     """
@@ -222,10 +223,18 @@ def submit_batch(
         str | None,
         Form(description="Optional catalog model UUID from bundle metadata"),
     ] = None,
-    name: Annotated[str | None, Form(description="Serving bundle name")] = None,
+    model: Annotated[
+        str | None,
+        Form(description="Serving model name, as listed by GET /api/v1/models"),
+    ] = None,
+    name: Annotated[str | None, Form(description="Older alias for model")] = None,
     version: Annotated[
         str | None,
-        Form(description="Optional serving bundle version"),
+        Form(
+            description=(
+                "Serving model version; defaults to the pinned version, else the newest"
+            )
+        ),
     ] = None,
     top_k: Annotated[int, Form(ge=1, le=100, description="classify only")] = 5,
     conf: Annotated[float, Form(ge=0.0, le=1.0, description="detect only")] = 0.25,
@@ -241,7 +250,7 @@ def submit_batch(
         service,
         model_kind=model_kind,
         model_id=model_id,
-        name=name,
+        name=merge_model_name(model=model, name=name),
         version=version,
     )
     require_catalog_for_bundle(session, bundle)

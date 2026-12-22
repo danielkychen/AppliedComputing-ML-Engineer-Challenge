@@ -13,8 +13,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from fastapi import HTTPException, status
 from PIL import Image, UnidentifiedImageError
+
+from api.exceptions import APIError, InvalidImage, InvalidRequest, status_to_code
 
 # Defaults match the thin CPU inference path and Pillow's stock bomb ceiling.
 _DEFAULT_MAX_IMAGE_BYTES: Final[int] = 5 * 1024 * 1024
@@ -70,6 +71,30 @@ class UploadLimits:
     max_batch_bytes: int = _DEFAULT_MAX_BATCH_BYTES
 
 
+def _image_error(status_code: int, message: str) -> InvalidImage:
+    """Return a typed upload error that keeps the HTTP status and its code.
+
+    Args:
+        status_code: 400, 413 or 415.
+        message: User-facing reason.
+    """
+    return InvalidImage(
+        message, code=status_to_code(status_code), status_code=status_code
+    )
+
+
+def _batch_error(status_code: int, message: str) -> InvalidRequest:
+    """Return a typed batch-limit error that keeps the HTTP status and its code.
+
+    Args:
+        status_code: 400 or 413.
+        message: User-facing reason.
+    """
+    return InvalidRequest(
+        message, code=status_to_code(status_code), status_code=status_code
+    )
+
+
 def canonical_image_format(raw_format: str | None) -> str:
     """Normalise a Pillow codec name to one of the allowed image formats."""
     actual = (raw_format or "").upper()
@@ -116,12 +141,12 @@ def validate_content_type(content_type: str) -> str:
         The same content type when it is allowed.
 
     Raises:
-        HTTPException: 415 when the type is missing or unsupported.
+        InvalidImage: 415 when the type is missing or unsupported.
     """
     if content_type not in ALLOWED_CONTENT_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=(
+        raise _image_error(
+            415,
+            (
                 f"Unsupported content type {content_type!r}. "
                 f"Expected one of: {sorted(ALLOWED_CONTENT_TYPES)}"
             ),
@@ -133,13 +158,13 @@ def validate_image_byte_size(size: int, *, limits: UploadLimits | None = None) -
     """Reject a single-image payload that exceeds ``max_image_bytes``.
 
     Raises:
-        HTTPException: 413 when ``size`` is over the configured ceiling.
+        InvalidImage: 413 when ``size`` is over the configured ceiling.
     """
     resolved = limits if limits is not None else load_upload_limits()
     if size > resolved.max_image_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=(f"Image exceeds max size of {resolved.max_image_bytes} bytes"),
+        raise _image_error(
+            413,
+            (f"Image exceeds max size of {resolved.max_image_bytes} bytes"),
         )
 
 
@@ -152,29 +177,27 @@ def validate_batch_limits(
     """Reject a batch that exceeds count or total-size ceilings.
 
     Raises:
-        HTTPException: 400 when ``image_count`` is too high; 413 when
+        InvalidRequest: 400 when ``image_count`` is too high; 413 when
             ``total_bytes`` exceeds ``max_batch_bytes``.
     """
     resolved = limits if limits is not None else load_upload_limits()
     if image_count < 1:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Batch must include at least one image",
+        raise _batch_error(
+            400,
+            "Batch must include at least one image",
         )
     if image_count > resolved.max_batch_images:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
+        raise _batch_error(
+            400,
+            (
                 f"Batch includes {image_count} images; "
                 f"max is {resolved.max_batch_images}"
             ),
         )
     if total_bytes > resolved.max_batch_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=(
-                f"Batch exceeds max total size of {resolved.max_batch_bytes} bytes"
-            ),
+        raise _batch_error(
+            413,
+            (f"Batch exceeds max total size of {resolved.max_batch_bytes} bytes"),
         )
 
 
@@ -199,13 +222,13 @@ def decode_and_validate_image(
         A fully loaded Pillow image (caller may convert mode).
 
     Raises:
-        HTTPException: 400/415 for empty, truncated, mislabelled, tiny,
+        InvalidImage: 400/415 for empty, truncated, mislabelled, tiny,
             oversized or decompression-bomb payloads.
     """
     if not raw:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty image upload",
+        raise _image_error(
+            400,
+            "Empty image upload",
         )
 
     resolved = limits if limits is not None else load_upload_limits()
@@ -217,17 +240,17 @@ def decode_and_validate_image(
         image = Image.open(io.BytesIO(raw))
         actual_format = canonical_image_format(image.format)
         if actual_format not in ALLOWED_IMAGE_FORMATS:
-            raise HTTPException(
-                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                detail=(
+            raise _image_error(
+                415,
+                (
                     f"Unsupported image format {actual_format or 'unknown'!r}. "
                     f"Expected one of: {sorted(ALLOWED_IMAGE_FORMATS)}"
                 ),
             )
         if actual_format != expected_format:
-            raise HTTPException(
-                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                detail=(
+            raise _image_error(
+                415,
+                (
                     f"Content type {content_type!r} does not match "
                     f"image format {actual_format!r}"
                 ),
@@ -235,44 +258,44 @@ def decode_and_validate_image(
 
         width, height = image.size
         if width < resolved.min_image_side or height < resolved.min_image_side:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
+            raise _image_error(
+                400,
+                (
                     f"Image too small ({width}x{height}); "
                     f"minimum side is {resolved.min_image_side}px"
                 ),
             )
         if width > resolved.max_image_side or height > resolved.max_image_side:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
+            raise _image_error(
+                400,
+                (
                     f"Image too large ({width}x{height}); "
                     f"maximum side is {resolved.max_image_side}px"
                 ),
             )
         if width * height > resolved.max_image_pixels:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Image dimensions exceed safe decode limits",
+            raise _image_error(
+                400,
+                "Image dimensions exceed safe decode limits",
             )
 
         image.load()
-    except HTTPException:
+    except APIError:
         raise
     except UnidentifiedImageError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Upload is not a valid image",
+        raise _image_error(
+            400,
+            "Upload is not a valid image",
         ) from exc
     except Image.DecompressionBombError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Image dimensions exceed safe decode limits",
+        raise _image_error(
+            400,
+            "Image dimensions exceed safe decode limits",
         ) from exc
     except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to decode image: {exc}",
+        raise _image_error(
+            400,
+            f"Failed to decode image: {exc}",
         ) from exc
 
     return image

@@ -25,9 +25,8 @@ from typing import Any, cast
 import redis
 from PIL import Image
 from sqlmodel import Session
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api.exceptions import APIError, detail_to_message, status_to_code
+from api.exceptions import APIError
 from api.models.batch import (
     BatchItemError,
     BatchItemResult,
@@ -114,11 +113,6 @@ def _error_for(exc: Exception) -> BatchItemError:
     """Map an exception raised for one image to a per-item error."""
     if isinstance(exc, APIError):
         return BatchItemError(code=exc.code, message=exc.message)
-    if isinstance(exc, StarletteHTTPException):
-        return BatchItemError(
-            code=status_to_code(exc.status_code),
-            message=detail_to_message(exc.detail),
-        )
     return BatchItemError(code="internal_error", message="An unexpected error occurred")
 
 
@@ -181,7 +175,7 @@ def process_batch_item(
         )
     except Exception as exc:  # noqa: BLE001 — one bad image must not fail the batch
         session.rollback()
-        if not isinstance(exc, APIError | StarletteHTTPException):
+        if not isinstance(exc, APIError):
             logger.exception("Batch %s item %d failed", job_id, index)
         return BatchItemResult(
             index=index,
