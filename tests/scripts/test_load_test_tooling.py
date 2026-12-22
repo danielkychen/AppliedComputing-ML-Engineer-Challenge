@@ -286,7 +286,17 @@ def test_main_fails_when_a_phase_wrote_no_stats(
 def test_machine_info_has_no_host_name() -> None:
     info = run_load_test.machine_info()
 
-    assert set(info) == {"os", "cpu", "logical_cpus", "ram_gib", "python"}
+    assert set(info) == {
+        "os",
+        "cpu",
+        "logical_cpus",
+        "physical_cores",
+        "avx2",
+        "vnni",
+        "ort_version",
+        "ram_gib",
+        "python",
+    }
 
 
 # --- profile_api_memory ----------------------------------------------------------

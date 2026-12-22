@@ -41,6 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from models.optimization.benchmark import collect_benchmark_environment  # noqa: E402
 from scripts.docker_peak_memory import DockerMemorySampler  # noqa: E402
 from tests.performance.load_support import (  # noqa: E402
     BATCH_PATH,
@@ -131,39 +132,35 @@ def parse_stats_csv(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _meminfo_total_bytes() -> int | None:
-    """Return total RAM from ``/proc/meminfo`` (Linux), else ``None``."""
+def _total_ram_bytes() -> int | None:
+    """Return total physical RAM via ``sysconf``, else ``None`` (Windows)."""
     try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemTotal:"):
-                return int(line.split()[1]) * 1024
-    except OSError:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
         return None
-    return None
-
-
-def _cpu_model() -> str:
-    """Return the CPU model name from ``/proc/cpuinfo``, else ``platform``."""
-    try:
-        for line in Path("/proc/cpuinfo").read_text().splitlines():
-            if line.startswith("model name"):
-                return line.split(":", 1)[1].strip()
-    except OSError:
-        pass
-    return platform.processor() or platform.machine()
 
 
 def machine_info() -> dict[str, Any]:
     """Describe the machine running the load test (no host name or user).
 
+    CPU details come from
+    :func:`models.optimization.benchmark.collect_benchmark_environment`, the
+    same capture the Part 1 benchmark reports use, so the two compare.
+
     Returns:
-        OS, CPU model, logical CPU count, total RAM and Python version.
+        OS, CPU model, logical and physical core counts, AVX2 and VNNI
+        support, ONNX Runtime version, total RAM and Python version.
     """
-    total = _meminfo_total_bytes()
+    environment = collect_benchmark_environment()
+    total = _total_ram_bytes()
     return {
         "os": f"{platform.system()} {platform.release()}",
-        "cpu": _cpu_model(),
+        "cpu": environment["cpu_model"],
         "logical_cpus": os.cpu_count(),
+        "physical_cores": environment["cpu_physical_cores"],
+        "avx2": environment["avx2"],
+        "vnni": environment["vnni"],
+        "ort_version": environment["ort_version"],
         "ram_gib": round(total / 1024**3, 1) if total else None,
         "python": platform.python_version(),
     }
@@ -366,6 +363,8 @@ def render_markdown(summary: dict[str, Any]) -> str:
         "",
         f"Machine: {machine['os']}, {machine['cpu']}, "
         f"{machine['logical_cpus']} logical CPUs, {machine['ram_gib']} GiB RAM, "
+        f"AVX2 {'yes' if machine.get('avx2') else 'no'}, "
+        f"ONNX Runtime {machine.get('ort_version') or 'unknown'}, "
         f"Python {machine['python']}.",
         "",
         "| Phase | Request | Requests | RPS | p50 ms | p95 ms | p99 ms | Errors |",
