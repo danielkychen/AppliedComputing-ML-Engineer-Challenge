@@ -72,7 +72,13 @@ def test_queued_batch_runs_in_a_worker_process(
     assert state["succeeded"] == _IMAGES
     assert [item["index"] for item in state["items"]] == list(range(_IMAGES))
     assert all(item["status"] == "succeeded" for item in state["items"])
-    assert f"Task api.batch.run[{job_id}] succeeded" in celery_worker.log()
+    # The job is marked completed before the task returns, and Celery logs the
+    # success line only after that, so wait for it rather than read it once.
+    success_line = f"Task api.batch.run[{job_id}] succeeded"
+    if not wait_for(
+        lambda: success_line in celery_worker.log(), timeout_s=10, interval_s=0.2
+    ):
+        pytest.fail(f"No Celery success line for {job_id}:\n{celery_worker.log()}")
 
     redis_client = redis_keys.client
     assert redis_client.zscore("batch:queued", job_id) is None
