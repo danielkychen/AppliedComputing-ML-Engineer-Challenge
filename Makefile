@@ -186,16 +186,23 @@ api-down: ## Stop the Compose API stack (Postgres left running; use db-down to s
 # the separate Compose project `ml-prod`. Secrets are read from SECRETS_DIR
 # (see .env.example).
 COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
-SERVING_BUNDLES_VOLUME ?= ml-serving-bundles
-SERVING_MODELS_HOST_DIR ?= serving/models
 BUNDLES_COPY_IMAGE ?= busybox:1.37
+# Both names come from Compose itself, so the shell, .env and the defaults
+# resolve exactly as they do for `prod-up` and `api-up`: the volume from the
+# production config, the source from the local stack's bundle mount.
+BUNDLES_VOLUME_NAME := python3 -c 'import json, sys; print(json.load(sys.stdin)["volumes"]["serving-bundles"]["name"])'
+BUNDLES_SOURCE_DIR := python3 -c 'import json, sys; print(next(m["source"] for m in json.load(sys.stdin)["services"]["ml-api"]["volumes"] if m["target"] == "/app/serving/models"))'
 
 # --mount (unlike -v) fails on a missing source instead of emptying the volume.
 prod-bundles: ## Replace the contents of the production bundles volume (SERVING_BUNDLES_VOLUME) with SERVING_MODELS_HOST_DIR
-	docker volume create $(SERVING_BUNDLES_VOLUME)
+	@set -e; \
+	volume=$$($(COMPOSE_PROD) config --format json | $(BUNDLES_VOLUME_NAME)); \
+	src=$$(docker compose config --format json | $(BUNDLES_SOURCE_DIR)); \
+	echo "Copying $$src into volume $$volume"; \
+	docker volume create "$$volume" >/dev/null; \
 	docker run --rm \
-		--mount type=bind,src="$(abspath $(SERVING_MODELS_HOST_DIR))",dst=/src,readonly \
-		--mount type=volume,src=$(SERVING_BUNDLES_VOLUME),dst=/bundles \
+		--mount type=bind,src="$$src",dst=/src,readonly \
+		--mount type=volume,src="$$volume",dst=/bundles \
 		$(BUNDLES_COPY_IMAGE) \
 		sh -c 'find /bundles -mindepth 1 -delete && cp -a /src/. /bundles/'
 
