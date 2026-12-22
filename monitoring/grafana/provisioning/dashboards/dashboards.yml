@@ -1,0 +1,13 @@
+# Grafana dashboard provider (I5). I4 mounts monitoring/grafana/dashboards at
+# /var/lib/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: ml-api
+    folder: ML API
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
