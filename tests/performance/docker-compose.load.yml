@@ -6,10 +6,18 @@
 #     up -d --build --wait ml-api redis
 #   make load-test LOAD_CONTAINER=ml-api-load
 #
-# The gateway is not started: the load test measures the API itself and reads
-# /api/v1/metrics, which the gateway blocks, so ml-api is published on the
-# gateway's usual port instead.
+# The gateway and worker do not run: the load test measures the API itself and
+# reads /api/v1/metrics, which the gateway blocks, so ml-api is published on
+# the gateway's usual port instead. Stop a running stack first (`make
+# api-down`, which keeps Postgres); the profile below keeps this override from
+# starting the gateway or worker even on a plain `up`.
 services:
+  gateway:
+    profiles: ["full-stack"]
+
+  worker:
+    profiles: ["full-stack"]
+
   redis:
     ports:
       # Published so `make profile-memory-serve` on the host can use it too.

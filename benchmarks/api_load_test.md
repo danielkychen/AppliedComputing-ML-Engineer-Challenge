@@ -138,6 +138,12 @@ Run between Part 1 training runs: the load test uses both CPU cores. Every comma
 
 3. Start Postgres, Redis and the API container with the load-test override. `.env` must set `API_KEY`. The override publishes ml-api on port 8000 (the gateway is not started, because it blocks `/api/v1/metrics`), publishes Redis for the host-side profiler, raises the rate limits and names the container `ml-api-load`:
 
+   If the full stack is running (`make api-up`), stop it first: the gateway holds port 8000, and the gateway and worker would take CPU from the measurement. `make api-down` keeps Postgres running. The override never starts the gateway or worker.
+
+   ```bash
+   make api-down
+   ```
+
    ```bash
    docker compose -f docker-compose.yml -f tests/performance/docker-compose.load.yml up -d --build --wait ml-api redis
    ```

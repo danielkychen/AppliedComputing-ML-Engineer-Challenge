@@ -237,6 +237,10 @@ def test_load_test_override_targets_stack_services(
     assert set(override) <= set(services), set(override) - set(services)
     assert override["ml-api"]["container_name"] == "ml-api-load"
     assert "RATE_LIMIT_TIERS" in override["ml-api"]["environment"]
+    # ml-api takes the gateway's port and the measurement needs the CPU, so
+    # the override must never start the gateway or the worker.
+    for name in ("gateway", "worker"):
+        assert override[name]["profiles"], name
 
 
 def test_every_variable_is_documented_in_env_example() -> None:
