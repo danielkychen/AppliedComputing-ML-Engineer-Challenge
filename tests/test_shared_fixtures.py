@@ -5,12 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import redis
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import OperationalError
 
 from models.db.session import get_engine
 from models.db.settings import ENV_DATABASE_ENABLED, ENV_DATABASE_URL, ENV_LOAD_DOTENV
-from tests.conftest import ping_postgres_or_skip, require_postgres_url
+from tests.conftest import (
+    ENV_REDIS_URL,
+    configured_redis_url,
+    ping_postgres_or_skip,
+    ping_redis_or_skip,
+    require_postgres_url,
+)
 
 
 def test_fake_redis_round_trip(fake_redis) -> None:
@@ -96,3 +103,49 @@ def test_ping_postgres_reraises_server_side_errors(
     )
     with pytest.raises(OperationalError, match=message):
         ping_postgres_or_skip("postgresql+psycopg://mlops:mlops@localhost:5432/mlops")
+
+
+def test_configured_redis_url_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_REDIS_URL, " redis://cache.internal:6380/2 ")
+    assert configured_redis_url() == "redis://cache.internal:6380/2"
+
+
+def test_configured_redis_url_defaults_like_the_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api.settings import DEFAULT_REDIS_URL
+
+    monkeypatch.setenv(ENV_REDIS_URL, "  ")
+    assert configured_redis_url() == DEFAULT_REDIS_URL
+    monkeypatch.delenv(ENV_REDIS_URL)
+    assert configured_redis_url() == DEFAULT_REDIS_URL
+
+
+def test_ping_redis_or_skip_when_server_is_unreachable() -> None:
+    with pytest.raises(pytest.skip.Exception, match="unreachable"):
+        ping_redis_or_skip("redis://127.0.0.1:1/0")
+
+
+def test_unreachable_redis_url_from_env_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENV_REDIS_URL, "redis://127.0.0.1:1/0")
+    with pytest.raises(pytest.skip.Exception, match="unreachable"):
+        ping_redis_or_skip(configured_redis_url())
+
+
+def test_ping_redis_reraises_authentication_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _RejectingRedis:
+        def ping(self) -> None:
+            raise redis.AuthenticationError("invalid username-password pair")
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        redis.Redis, "from_url", classmethod(lambda cls, url, **kw: _RejectingRedis())
+    )
+    with pytest.raises(redis.AuthenticationError, match="invalid"):
+        ping_redis_or_skip("redis://:wrong@localhost:6379/0")
