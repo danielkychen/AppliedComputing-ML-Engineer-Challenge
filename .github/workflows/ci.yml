@@ -41,6 +41,34 @@ jobs:
           DATABASE_LOAD_DOTENV: "false"
           DATABASE_ENABLED: "false"
 
+  monitoring:
+    name: Prometheus config + alert rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      # Keep in step with the prometheus image I4 pins in docker-compose.yml.
+      PROMETHEUS_IMAGE: prom/prometheus:v3.5.0
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # check config also loads the rule files prometheus.yml lists.
+      - name: promtool check config
+        run: >-
+          docker run --rm
+          -v "$PWD/monitoring/prometheus:/etc/prometheus:ro"
+          --entrypoint promtool "$PROMETHEUS_IMAGE"
+          check config /etc/prometheus/prometheus.yml
+
+      - name: promtool check rules
+        run: >-
+          docker run --rm
+          -v "$PWD/monitoring/prometheus:/etc/prometheus:ro"
+          --entrypoint promtool "$PROMETHEUS_IMAGE"
+          check rules /etc/prometheus/alerts.yml
+
   tests:
     name: Full test suite + coverage
     runs-on: ubuntu-latest

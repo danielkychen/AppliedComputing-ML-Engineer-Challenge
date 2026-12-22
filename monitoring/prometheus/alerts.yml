@@ -1,0 +1,127 @@
+# Alert rules for the ML API (I5). Metric names come from
+# api/middleware/monitoring.py; tests/monitoring checks that they still exist.
+
+groups:
+  - name: ml-api
+    rules:
+      - alert: MLApiDown
+        expr: up{job="ml-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ml-api instance {{ $labels.instance }} is not answering scrapes"
+          description: "Prometheus has failed to scrape /api/v1/metrics on {{ $labels.instance }} for 1 minute."
+
+      # A stopped container drops out of DNS, so its target disappears and
+      # its up series goes stale instead of reading 0. These two rules cover
+      # that case, which MLApiDown cannot see.
+      - alert: MLApiNoHealthyInstance
+        expr: absent(up{job="ml-api"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No ml-api instance is answering scrapes"
+          description: "Prometheus has found no healthy ml-api target for 1 minute: every replica is down or gone from DNS."
+
+      - alert: MLApiInstanceLost
+        # Also fires for up to an hour after an intended scale-down.
+        expr: |
+          count(up{job="ml-api"})
+          <
+          max_over_time(count(up{job="ml-api"})[1h:1m])
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ml-api has {{ $value }} targets, fewer than earlier in the last hour"
+          description: "An ml-api replica has disappeared from DNS discovery. Check whether a container stopped, or ignore this after an intended scale-down."
+
+      - alert: MLApiHighErrorRate
+        # Needs some traffic, so one failed request out of two does not page.
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.05
+          and
+          sum(rate(http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ml-api 5xx error rate is {{ $value | humanizePercentage }}"
+          description: "More than 5% of API requests returned a 5xx status over the last 5 minutes."
+
+      - alert: MLApiHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (
+              rate(http_request_duration_seconds_bucket{route=~"/api/v1/(classify|detect)"}[5m])
+            )
+          ) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 latency on {{ $labels.route }} is {{ $value | humanizeDuration }}"
+          description: "95th percentile request latency on {{ $labels.route }} has been above 1s for 10 minutes."
+
+      - alert: ModelHighP95InferenceLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, model, version, format) (
+              rate(inference_duration_seconds_bucket[5m])
+            )
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 inference latency for {{ $labels.model }} {{ $labels.version }} ({{ $labels.format }}) is {{ $value | humanizeDuration }}"
+          description: "95th percentile model inference time has been above 500ms for 10 minutes."
+
+      - alert: ModelFallbacks
+        expr: |
+          sum by (model, version, from_format, to_format) (
+            increase(model_fallback_total[10m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.model }} {{ $labels.version }} is falling back from {{ $labels.from_format }} to {{ $labels.to_format }}"
+          description: "The preferred format failed and requests were served by the fallback format in the last 10 minutes."
+
+      - alert: ModelBreakerOpen
+        # Stand-in until G5 exports a breaker state metric: G5 returns 503
+        # from the inference routes when a breaker is open and no fallback
+        # is left. A breaker is per model version but http_requests_total has
+        # no model label, so this counts 503s per route instead of using a
+        # share: one model down can be a small share of a route's traffic.
+        # Five 503s in five minutes, held for two minutes, ignores a single
+        # stray 503. Postgres being down also returns 503 until G5 keeps
+        # inference serving without it, so that can fire this too.
+        # Replace this expression with the G5 gauge once it exists.
+        expr: |
+          sum by (route) (
+            increase(http_requests_total{route=~"/api/v1/(classify|detect)", status="503"}[5m])
+          ) >= 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.route }} returned {{ $value | humanize }} 503s in 5 minutes (breaker open or model unavailable)"
+          description: "Inference requests on {{ $labels.route }} have kept returning 503 for 2 minutes, so at least one model has no format serving. Check the Inference 503s panel and /api/v1/health."
+
+      - alert: BatchQueueBacklog
+        expr: max by (queue) (batch_queue_depth) > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Batch queue {{ $labels.queue }} holds {{ $value }} jobs"
+          description: "The batch queue has stayed above 50 jobs for 10 minutes; add workers or check that they are running."
