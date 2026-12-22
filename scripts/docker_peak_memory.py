@@ -116,29 +116,43 @@ class MemoryReport:
     Attributes:
         container: Container name or id.
         samples: Number of successful readings.
-        peak_bytes: Highest memory use seen.
-        limit_bytes: Memory limit from the last reading.
+        peak_bytes: Highest memory use seen, or ``None`` when no reading
+            succeeded (the peak is unknown, not zero).
+        limit_bytes: Memory limit from the last reading, or ``None``.
         errors: Messages from readings that failed.
         timeline_mib: ``(seconds since start, MiB used)`` per reading.
     """
 
     container: str
     samples: int = 0
-    peak_bytes: int = 0
-    limit_bytes: int = 0
+    peak_bytes: int | None = None
+    limit_bytes: int | None = None
     errors: list[str] = field(default_factory=list)
     timeline_mib: list[tuple[float, float]] = field(default_factory=list)
 
     @property
-    def peak_mib(self) -> float:
-        """Return the peak in MiB."""
-        return self.peak_bytes / _MIB
+    def peak_mib(self) -> float | None:
+        """Return the peak in MiB, or ``None`` when no reading succeeded."""
+        return None if self.peak_bytes is None else self.peak_bytes / _MIB
 
     def to_dict(self) -> dict[str, object]:
-        """Return a JSON-friendly dict, with ``peak_mib`` added."""
+        """Return a JSON-friendly dict with ``peak_mib`` and ``limit_mib``.
+
+        With no successful reading, ``peak_mib`` and ``limit_mib`` are
+        ``None`` and ``error`` holds the last failure, so a failed sampler
+        is never reported as a measured peak of zero.
+        """
         payload = asdict(self)
-        payload["peak_mib"] = round(self.peak_mib, 1)
-        payload["limit_mib"] = round(self.limit_bytes / _MIB, 1)
+        peak = self.peak_mib
+        payload["peak_mib"] = None if peak is None else round(peak, 1)
+        payload["limit_mib"] = (
+            None if self.limit_bytes is None else round(self.limit_bytes / _MIB, 1)
+        )
+        payload["error"] = (
+            (self.errors[-1] if self.errors else "no readings")
+            if peak is None
+            else None
+        )
         payload["errors"] = self.errors[:20]
         return payload
 
@@ -180,7 +194,7 @@ class DockerMemorySampler:
             return
         report = self.report
         report.samples += 1
-        report.peak_bytes = max(report.peak_bytes, used)
+        report.peak_bytes = max(report.peak_bytes or 0, used)
         report.limit_bytes = limit
         elapsed = round(time.monotonic() - self._started, 1)
         report.timeline_mib.append((elapsed, round(used / _MIB, 1)))
@@ -232,10 +246,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(text + "\n")
-    print(
-        f"{args.container}: peak {report.peak_mib:.1f} MiB "
-        f"over {report.samples} samples"
-    )
+    if report.peak_mib is None:
+        print(f"{args.container}: peak unavailable ({report.to_dict()['error']})")
+    else:
+        print(
+            f"{args.container}: peak {report.peak_mib:.1f} MiB "
+            f"over {report.samples} samples"
+        )
     return 0 if report.samples else 1
 
 

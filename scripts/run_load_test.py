@@ -53,6 +53,16 @@ from tests.performance.load_support import (  # noqa: E402
 DEFAULT_LOCUSTFILE = REPO_ROOT / "tests" / "performance" / "locustfile.py"
 DEFAULT_RESULTS_DIR = REPO_ROOT / "benchmarks" / "load"
 AGGREGATED = "Aggregated"
+# Files one phase writes, as suffixes of ``results_dir / phase``.
+PHASE_OUTPUT_SUFFIXES = (
+    "_stats.csv",
+    "_stats_history.csv",
+    "_failures.csv",
+    "_exceptions.csv",
+    ".html",
+    "_cache.json",
+    "_docker.json",
+)
 BATCH_PATH = "/api/v1/batch"
 
 
@@ -206,6 +216,19 @@ def locust_command(
     ]
 
 
+def phase_output_paths(results_dir: Path, phase: str) -> list[Path]:
+    """Return every file a phase writes under ``results_dir``.
+
+    Args:
+        results_dir: Output folder.
+        phase: ``repeat`` or ``unique``.
+
+    Returns:
+        Locust CSVs and HTML, the cache summary and the Docker report.
+    """
+    return [results_dir / f"{phase}{suffix}" for suffix in PHASE_OUTPUT_SUFFIXES]
+
+
 def run_phase(
     phase: str,
     *,
@@ -230,11 +253,15 @@ def run_phase(
         container: Container to sample with ``docker stats``, if any.
 
     Returns:
-        The phase's parsed results.
+        The phase's parsed results. ``rows`` is empty when Locust wrote no
+        stats, which :func:`main` reports as a failed phase.
     """
     prefix = results_dir / phase
     cache_path = results_dir / f"{phase}_cache.json"
-    cache_path.unlink(missing_ok=True)
+    # A reused results folder must not leak an earlier run's numbers into
+    # this one if Locust exits before writing its own files.
+    for path in phase_output_paths(results_dir, phase):
+        path.unlink(missing_ok=True)
     env = {
         **os.environ,
         ENV_IMAGE_MODE: phase,
@@ -300,6 +327,28 @@ def cached_responses(cache: dict[str, Any] | None) -> tuple[int, int]:
     )
 
 
+def docker_peak_cell(docker: dict[str, Any] | None) -> str:
+    """Format a phase's container peak for the summary table.
+
+    Args:
+        docker: The phase's ``docker stats`` report, or ``None`` when no
+            container was sampled.
+
+    Returns:
+        The peak in MiB, ``n/a`` without a container, or ``unavailable``
+        with the reason when every reading failed.
+    """
+    if docker is None:
+        return "n/a"
+    if docker.get("peak_mib") is None:
+        reason = str(docker.get("error") or "no readings").replace("|", "/")
+        reason = " ".join(reason.split())
+        if len(reason) > 80:
+            reason = reason[:77] + "..."
+        return f"unavailable ({reason})"
+    return _fmt(docker["peak_mib"], 1)
+
+
 def render_markdown(summary: dict[str, Any]) -> str:
     """Render ``summary.json`` as Markdown tables for the report.
 
@@ -343,12 +392,12 @@ def render_markdown(summary: dict[str, Any]) -> str:
         cache = phase.get("cache") or {}
         cached, results = cached_responses(cache)
         server = cache.get("server") or {}
-        docker = phase.get("docker") or {}
+        docker = phase.get("docker")
         lines.append(
             f"| {phase['phase']} | {cached}/{results} | "
             f"{_fmt(server.get('hit'))} | {_fmt(server.get('miss'))} | "
             f"{_fmt(server['hit_rate'] * 100, 1) + '%' if server else 'n/a'} | "
-            f"{_fmt(docker.get('peak_mib'), 1)} |"
+            f"{docker_peak_cell(docker)} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -449,7 +498,9 @@ def main(argv: list[str] | None = None) -> int:
         aggregated = result.aggregated
         if aggregated is None or result.returncode not in (0, 1):
             print(
-                f"[load-test] phase {result.phase} produced no results", file=sys.stderr
+                f"[load-test] phase {result.phase} produced no results "
+                f"(Locust exit code {result.returncode})",
+                file=sys.stderr,
             )
             ok = False
         elif args.fail_on_errors and aggregated["failures"]:

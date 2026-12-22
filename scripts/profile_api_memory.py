@@ -37,7 +37,7 @@ import argparse
 import io
 import json
 import os
-import resource
+import shutil
 import sys
 import tempfile
 import threading
@@ -68,8 +68,8 @@ DEFAULT_RESULTS_DIR = REPO_ROOT / "benchmarks" / "load"
 def rss_bytes() -> int:
     """Return this process's current resident set size in bytes.
 
-    Reads ``/proc/self/statm`` on Linux. Elsewhere it falls back to the peak
-    from ``getrusage``, which is the best the standard library offers.
+    Reads ``/proc/self/statm`` on Linux. Elsewhere it falls back to
+    :func:`peak_rss_bytes`, which is the best the standard library offers.
     """
     try:
         resident_pages = int(Path("/proc/self/statm").read_text().split()[1])
@@ -84,7 +84,9 @@ def peak_rss_bytes() -> int:
     Reads ``VmHWM`` from ``/proc/self/status`` on Linux. ``getrusage``'s
     ``ru_maxrss`` is only the fallback: Linux keeps it across ``exec``, so a
     process started from a large parent (pytest with torch loaded) would
-    report the parent's peak.
+    report the parent's peak. ``resource`` is imported here, not at module
+    load, because Windows has no such module; there the function returns 0
+    (memory unknown) instead of failing.
     """
     try:
         for line in Path("/proc/self/status").read_text().splitlines():
@@ -92,6 +94,10 @@ def peak_rss_bytes() -> int:
                 return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         pass
+    try:
+        import resource
+    except ImportError:
+        return 0
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # ru_maxrss is KiB on Linux and bytes on macOS.
     return peak if sys.platform == "darwin" else peak * 1024
@@ -131,6 +137,63 @@ def model_names(models_dir: Path) -> list[str]:
     )
 
 
+def _link_or_copy(source: Path, target: Path) -> None:
+    """Make ``target`` a symlink to the directory ``source``, else a copy.
+
+    Symlinks need extra rights on Windows; copying keeps the profiler
+    working there at the cost of disk space and time.
+    """
+    try:
+        target.symlink_to(source, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        shutil.copytree(source, target)
+
+
+def onnx_disk_bytes(path: Path) -> int:
+    """Return the size on disk of an ONNX graph and its external-data files.
+
+    Large models keep their weights in sidecar files (for example
+    ``model_fp32.onnx.data``) that the graph names in each tensor's
+    ``external_data`` ``location``. Those files are counted once each.
+
+    Args:
+        path: The ``.onnx`` graph file.
+
+    Returns:
+        Bytes of the graph plus every external-data file it references.
+    """
+    import onnx
+
+    model = onnx.load(str(path), load_external_data=False)
+    locations: set[str] = set()
+
+    def visit(graph: onnx.GraphProto) -> None:
+        tensors = list(graph.initializer)
+        for node in graph.node:
+            for attr in node.attribute:
+                if attr.HasField("t"):
+                    tensors.append(attr.t)
+                tensors.extend(attr.tensors)
+                if attr.HasField("g"):
+                    visit(attr.g)
+                for subgraph in attr.graphs:
+                    visit(subgraph)
+        for tensor in tensors:
+            if tensor.data_location != onnx.TensorProto.EXTERNAL:
+                continue
+            for entry in tensor.external_data:
+                if entry.key == "location":
+                    locations.add(entry.value)
+
+    visit(model.graph)
+    total = path.stat().st_size
+    for location in sorted(locations):
+        sidecar = path.parent / location
+        if sidecar.is_file():
+            total += sidecar.stat().st_size
+    return total
+
+
 def _warm_up(service: ModelService, image: Image.Image, runs: int) -> None:
     """Run ``runs`` inferences per loaded bundle with its default format."""
     for bundle in service.bundles:
@@ -142,9 +205,11 @@ def _warm_up(service: ModelService, image: Image.Image, runs: int) -> None:
 def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
     """Load each serving model in turn and record its memory cost.
 
-    Each model is loaded from a temporary folder that links only that
-    model's directory, so :meth:`ModelService.load_all` (and its version
-    pins and format overrides) runs unchanged.
+    Each model is loaded from a temporary folder that links (or, where
+    symlinks fail, copies) only that model's directory, so
+    :meth:`ModelService.load_all` (and its version pins and format
+    overrides) runs unchanged. ONNX sizes on disk are read after every
+    memory reading, so parsing the graphs cannot skew the RSS numbers.
 
     Args:
         warmup: Inferences per bundle after loading, so ONNX Runtime's
@@ -163,11 +228,12 @@ def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
     baseline = measure()
     keep_alive: list[ModelService] = []
     rows: list[dict[str, Any]] = []
+    graph_paths: list[list[Path]] = []
     with tempfile.TemporaryDirectory(prefix="profile-models-") as view_root:
         for name in model_names(root):
             view = Path(view_root) / name
             view.mkdir()
-            (view / name).symlink_to(root / name, target_is_directory=True)
+            _link_or_copy(root / name, view / name)
             view_settings = replace(serving, models_dir=view)
             service = ModelService(view_settings)
             before = measure()
@@ -178,10 +244,13 @@ def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
             _warm_up(service, image, warmup)
             warmed = measure()
             keep_alive.append(service)
-            onnx_bytes = sum(
-                session.path.stat().st_size
-                for bundle in service.bundles
-                for session in bundle.sessions.values()
+            # Paths under the original models folder, which outlives the view.
+            graph_paths.append(
+                [
+                    root / session.path.relative_to(view)
+                    for bundle in service.bundles
+                    for session in bundle.sessions.values()
+                ]
             )
             rows.append(
                 {
@@ -190,7 +259,6 @@ def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
                     "formats": sorted(
                         {fmt for bundle in service.bundles for fmt in bundle.sessions}
                     ),
-                    "onnx_mib": round(onnx_bytes / _MIB, 1),
                     "load_seconds": round(load_seconds, 2),
                     "rss_load_mib": _delta(loaded, before, "rss_mib"),
                     "rss_after_warmup_mib": _delta(warmed, before, "rss_mib"),
@@ -198,6 +266,10 @@ def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
                 }
             )
     final = measure()
+    for row, paths in zip(rows, graph_paths, strict=True):
+        onnx_bytes = sum(onnx_disk_bytes(path) for path in paths)
+        row["onnx_bytes"] = onnx_bytes
+        row["onnx_mib"] = round(onnx_bytes / _MIB, 1)
     return {
         "kind": "load",
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),

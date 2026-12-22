@@ -83,7 +83,7 @@ From `make profile-memory` (`benchmarks/load/memory_load.json`). Each model is l
 
 RSS includes ONNX Runtime's native weights and arenas. `tracemalloc` sees only Python objects, so most model memory shows in RSS alone.
 
-| Model | Formats loaded | ONNX on disk MiB | RSS after load MiB | RSS after warm-up MiB | Python traced MiB |
+| Model | Formats loaded | ONNX on disk MiB (graph + external data) | RSS after load MiB | RSS after warm-up MiB | Python traced MiB |
 | --- | --- | ---: | ---: | ---: | ---: |
 | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) |
 | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) | TBD (laptop run) |
@@ -107,7 +107,7 @@ Native allocations by call stack (`make profile-memory-native`, memray flame gra
 
 ### Container
 
-From `make load-test LOAD_CONTAINER=ml-api-load`, which samples `docker stats` every second during each phase (`benchmarks/load/<phase>_docker.json`).
+From `make load-test LOAD_CONTAINER=ml-api-load`, which samples `docker stats` every second during each phase (`benchmarks/load/<phase>_docker.json`). If every reading fails, the summary says "unavailable" with the reason instead of a number.
 
 | Phase | Container peak MiB | Container limit MiB |
 | --- | ---: | ---: |

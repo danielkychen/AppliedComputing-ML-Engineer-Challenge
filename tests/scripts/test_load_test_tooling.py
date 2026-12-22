@@ -370,3 +370,210 @@ def test_profile_load_fails_without_bundles(
     assert (
         profile_api_memory.main(["load", "--output", str(tmp_path / "out.json")]) == 1
     )
+
+
+# --- Bugbot fixes on PR 97 ---------------------------------------------------------
+
+
+def test_run_phase_removes_stale_outputs_and_fails_without_new_stats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = run_load_test.phase_output_paths(tmp_path, "repeat")
+    for path in stale:
+        path.write_text(STATS_CSV if path.name.endswith("_stats.csv") else "old")
+    other_phase = tmp_path / "unique_stats.csv"
+    other_phase.write_text(STATS_CSV)
+    # Locust exits 0 without writing anything (for example a bad locustfile).
+    monkeypatch.setattr(
+        run_load_test.subprocess,
+        "run",
+        lambda command, **_k: subprocess.CompletedProcess(command, 0),
+    )
+
+    result = run_load_test.run_phase(
+        "repeat",
+        locustfile=Path("locustfile.py"),
+        users=1,
+        spawn_rate=1.0,
+        duration="1s",
+        target_url="http://api",
+        results_dir=tmp_path,
+    )
+
+    assert not any(path.exists() for path in stale)
+    assert other_phase.exists()
+    assert result.rows == [] and result.aggregated is None
+    assert (
+        run_load_test.main(["--results-dir", str(tmp_path), "--phases", "repeat"]) == 1
+    )
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["phases"][0]["rows"] == []
+
+
+def test_failed_docker_sampling_reports_no_peak() -> None:
+    def reader(_container: str) -> tuple[int, int]:
+        raise RuntimeError("docker stats nope failed: No such container: nope")
+
+    sampler = DockerMemorySampler("nope", interval=0.01, reader=reader)
+    with sampler:
+        time.sleep(0.03)
+    report = sampler.report.to_dict()
+
+    assert report["samples"] == 0
+    assert report["peak_mib"] is None
+    assert report["limit_mib"] is None
+    assert "No such container" in report["error"]
+    cell = run_load_test.docker_peak_cell(report)
+    assert cell.startswith("unavailable (") and "No such container" in cell
+    assert run_load_test.docker_peak_cell(None) == "n/a"
+    assert run_load_test.docker_peak_cell({"peak_mib": 512.0, "error": None}) == (
+        "512.0"
+    )
+
+
+def test_render_markdown_says_unavailable_for_failed_docker(tmp_path: Path) -> None:
+    path = tmp_path / "stats.csv"
+    path.write_text(STATS_CSV)
+    summary = {
+        "started_at": "2026-12-22T10:00:00+00:00",
+        "target_url": "http://localhost:8000",
+        "users": 1,
+        "spawn_rate": 1.0,
+        "duration": "5s",
+        "machine": {
+            "os": "Linux",
+            "cpu": "CPU",
+            "logical_cpus": 2,
+            "ram_gib": 7.5,
+            "python": "3.12",
+        },
+        "phases": [
+            {
+                "phase": "repeat",
+                "rows": run_load_test.parse_stats_csv(path),
+                "cache": None,
+                "docker": {"peak_mib": None, "error": "permission | denied"},
+            }
+        ],
+    }
+
+    markdown = run_load_test.render_markdown(summary)
+
+    assert "| unavailable (permission / denied) |" in markdown
+    assert "| 0.0 |" not in markdown
+
+
+def test_docker_peak_memory_main_reports_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def failing(_container: str, **_k: object) -> tuple[int, int]:
+        raise RuntimeError("daemon down")
+
+    monkeypatch.setattr(docker_peak_memory, "read_container_memory", failing)
+    output = tmp_path / "docker.json"
+
+    exit_code = docker_peak_memory.main(
+        ["--container", "api", "--duration", "0", "--output", str(output)]
+    )
+
+    assert exit_code == 1
+    assert json.loads(output.read_text())["peak_mib"] is None
+    assert "peak unavailable (daemon down)" in capsys.readouterr().out
+
+
+def _move_weights_to_external_data(graph: Path) -> Path:
+    import onnx
+
+    model = onnx.load(str(graph))
+    onnx.save_model(
+        model,
+        str(graph),
+        save_as_external_data=True,
+        all_tensors_to_one_file=True,
+        location=f"{graph.name}.data",
+        # Weights only: ORT needs small shape constants inline.
+        size_threshold=256,
+    )
+    return graph.parent / f"{graph.name}.data"
+
+
+def _inline_all_weights(graph: Path) -> None:
+    import onnx
+
+    model = onnx.load(str(graph))  # reads any sidecar the exporter wrote
+    onnx.save_model(model, str(graph), save_as_external_data=False)
+    (graph.parent / f"{graph.name}.data").unlink(missing_ok=True)
+
+
+def test_onnx_disk_bytes_counts_external_data(tmp_path: Path) -> None:
+    from tests.api.bundle_fixtures import TinyClassifier, export_onnx
+
+    # torch's exporter already moves larger weights to <graph>.onnx.data.
+    inline = export_onnx(TinyClassifier(), tmp_path / "inline.onnx", image_size=32)
+    _inline_all_weights(inline)
+    external = export_onnx(TinyClassifier(), tmp_path / "ext.onnx", image_size=32)
+    sidecar = _move_weights_to_external_data(external)
+
+    assert profile_api_memory.onnx_disk_bytes(inline) == inline.stat().st_size
+    assert sidecar.stat().st_size > 0
+    assert profile_api_memory.onnx_disk_bytes(external) == (
+        external.stat().st_size + sidecar.stat().st_size
+    )
+
+
+def test_profile_load_counts_external_data_per_model(
+    tiny_models_dir: Path, tmp_path: Path
+) -> None:
+    bundle = tiny_models_dir / "tiny_classifier" / "1"
+    sidecars = [
+        _move_weights_to_external_data(bundle / name)
+        for name in ("model_fp32.onnx", "model_int8.onnx")
+    ]
+    expected = sum(
+        (bundle / name).stat().st_size
+        for name in ("model_fp32.onnx", "model_int8.onnx")
+    ) + sum(path.stat().st_size for path in sidecars)
+
+    report = profile_api_memory.profile_load(warmup=1)
+
+    row = next(row for row in report["models"] if row["model"] == "tiny_classifier")
+    assert row["onnx_bytes"] == expected
+
+
+def test_profiler_imports_resource_lazily_and_survives_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    assert "resource" not in vars(profile_api_memory)
+    real_read_text = Path.read_text
+
+    def no_proc(self: Path, *args: object, **kwargs: object) -> str:
+        if str(self).startswith("/proc/"):
+            raise OSError("no /proc here")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", no_proc)
+    monkeypatch.setitem(sys.modules, "resource", None)
+
+    assert profile_api_memory.peak_rss_bytes() == 0
+    assert profile_api_memory.rss_bytes() == 0
+
+
+def test_profile_load_copies_models_when_symlinks_fail(
+    tiny_models_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: Path, *_args: object, **_kwargs: object) -> None:
+        raise OSError("symlinks need privileges here")
+
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+
+    report = profile_api_memory.profile_load(warmup=1)
+
+    assert [row["model"] for row in report["models"]] == [
+        "tiny_classifier",
+        "tiny_yolo",
+    ]
+    assert all(row["onnx_bytes"] > 0 for row in report["models"])
