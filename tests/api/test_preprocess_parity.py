@@ -8,7 +8,10 @@ import numpy as np
 import pytest
 import yaml
 
-from api.services.inference_service import preprocess_image
+from api.services.inference_service import (
+    _map_letterbox_to_original,
+    preprocess_image,
+)
 from models.data.transforms import load_transform_recipe, resolve_recipe_path
 from tests.api.bundle_fixtures import fixed_rgb_image
 
@@ -100,3 +103,57 @@ def test_yolo_letterbox_matches_ultralytics_on_non_square_image() -> None:
     assert prepared.letterbox.input_height == image_size
     assert prepared.letterbox.orig_width == 50
     assert prepared.letterbox.orig_height == 80
+    assert prepared.letterbox.gain_x == pytest.approx(int(params["new_unpad"][0]) / 50)
+    assert prepared.letterbox.gain_y == pytest.approx(int(params["new_unpad"][1]) / 80)
+
+
+def test_yolo_letterbox_scales_up_small_images_like_inference() -> None:
+    """Serving matches Ultralytics inference LetterBox, which scales images up."""
+    pytest.importorskip("ultralytics")
+    from ultralytics.data.augment import LetterBox
+
+    image_size = 64
+    image = fixed_rgb_image(size=(24, 20), seed=19)
+    prepared = preprocess_image(_yolo_bundle(image_size=image_size), image)
+    rgb = np.asarray(image.convert("RGB"))
+    expected = LetterBox(
+        new_shape=(image_size, image_size),
+        auto=False,
+        scale_fill=False,
+        scaleup=True,
+        center=True,
+        padding_value=114,
+    )(image=rgb)
+    canvas = prepared.tensor[0].transpose(1, 2, 0) * 255.0
+    np.testing.assert_allclose(canvas, expected.astype(np.float32), atol=1e-3, rtol=0.0)
+    # Both sides are below 64, so the long side fills the canvas.
+    assert int(np.any(expected != 114, axis=2).sum()) > 24 * 20
+
+
+def test_yolo_box_mapping_matches_ultralytics_rounded_gains() -> None:
+    """Mapped boxes use the rounded LetterBox gains, not the raw scale."""
+    pytest.importorskip("ultralytics")
+    from ultralytics.utils.ops import scale_boxes
+
+    image = fixed_rgb_image(size=(212, 358), seed=23)
+    prepared = preprocess_image(_yolo_bundle(image_size=320), image)
+    assert prepared.letterbox is not None
+    info = prepared.letterbox
+    box = np.array(
+        [
+            info.pad_x + 3,
+            info.pad_y + 3,
+            info.input_width - info.pad_x - 3,
+            info.input_height - info.pad_y - 3,
+        ],
+        dtype=np.float32,
+    )
+    mapped = _map_letterbox_to_original(box.copy(), info)
+    expected = np.asarray(
+        scale_boxes(
+            (info.input_height, info.input_width),
+            box.reshape(1, 4).copy(),
+            (info.orig_height, info.orig_width),
+        )
+    ).reshape(-1)
+    np.testing.assert_allclose(mapped, expected, atol=1e-4, rtol=0.0)

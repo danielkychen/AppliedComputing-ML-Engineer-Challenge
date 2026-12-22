@@ -52,7 +52,12 @@ class RequestWithState(Protocol):
 
 @dataclass(frozen=True)
 class LetterboxInfo:
-    """Letterbox scale and padding used to map boxes back to the source image."""
+    """Letterbox scale and padding used to map boxes back to the source image.
+
+    ``gain_x`` and ``gain_y`` are the rounded resize ratios Ultralytics uses
+    when scaling boxes. They are omitted only by older callers, which fall
+    back to ``scale``.
+    """
 
     scale: float
     pad_x: int
@@ -61,6 +66,8 @@ class LetterboxInfo:
     orig_height: int
     input_width: int
     input_height: int
+    gain_x: float | None = None
+    gain_y: float | None = None
 
 
 @dataclass(frozen=True)
@@ -437,8 +444,10 @@ def _letterbox_rgb(
 ) -> tuple[np.ndarray, LetterboxInfo]:
     """Letterbox an RGB image onto a ``height`` x ``width`` canvas.
 
-    Matches Ultralytics ``LetterBox``: OpenCV linear resize, centred padding
-    with ``round(pad/2 ± 0.1)``, and a constant fill (default 114).
+    Matches Ultralytics inference ``LetterBox``: OpenCV linear resize,
+    scale-up of small images, centred padding with ``round(pad/2 ± 0.1)``,
+    and a constant fill (default 114). Box mapping uses the rounded
+    per-axis gains, not the unrounded ``scale``.
     """
     rgb = np.asarray(image, dtype=np.uint8)
     orig_h, orig_w = rgb.shape[:2]
@@ -470,6 +479,8 @@ def _letterbox_rgb(
         orig_height=int(orig_h),
         input_width=int(width),
         input_height=int(height),
+        gain_x=float(new_w) / float(max(orig_w, 1)),
+        gain_y=float(new_h) / float(max(orig_h, 1)),
     )
     return np.asarray(canvas, dtype=np.float32), info
 
@@ -557,10 +568,16 @@ def _map_letterbox_to_original(
     box_xyxy: np.ndarray,
     letterbox: LetterboxInfo,
 ) -> np.ndarray:
-    """Map letterboxed xyxy coordinates back to the original image size."""
+    """Map letterboxed xyxy coordinates back to the original image size.
+
+    Divides by the rounded per-axis gains, matching
+    ``ultralytics.utils.ops.scale_boxes``.
+    """
     mapped = box_xyxy.copy()
-    mapped[[0, 2]] = (mapped[[0, 2]] - letterbox.pad_x) / max(letterbox.scale, 1e-6)
-    mapped[[1, 3]] = (mapped[[1, 3]] - letterbox.pad_y) / max(letterbox.scale, 1e-6)
+    gain_x = letterbox.scale if letterbox.gain_x is None else letterbox.gain_x
+    gain_y = letterbox.scale if letterbox.gain_y is None else letterbox.gain_y
+    mapped[[0, 2]] = (mapped[[0, 2]] - letterbox.pad_x) / max(gain_x, 1e-6)
+    mapped[[1, 3]] = (mapped[[1, 3]] - letterbox.pad_y) / max(gain_y, 1e-6)
     mapped[[0, 2]] = np.clip(mapped[[0, 2]], 0.0, float(letterbox.orig_width))
     mapped[[1, 3]] = np.clip(mapped[[1, 3]], 0.0, float(letterbox.orig_height))
     return mapped
