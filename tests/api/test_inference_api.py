@@ -14,7 +14,11 @@ from PIL import Image
 from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
-from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
+from tests.api.bundle_fixtures import (
+    register_catalog_for_bundle,
+    solid_jpeg,
+    write_bundle,
+)
 
 
 @pytest.fixture
@@ -72,16 +76,6 @@ def api_client(catalog_db: Path, serving_bundles: dict) -> TestClient:
     reset_engine()
 
 
-def _jpeg_bytes(*, size: tuple[int, int] = (48, 48)) -> bytes:
-    image = Image.fromarray(
-        np.zeros((*size, 3), dtype=np.uint8),
-        mode="RGB",
-    )
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG")
-    return buf.getvalue()
-
-
 def test_classify_returns_prediction_and_logs_row(
     api_client: TestClient,
     serving_bundles: dict,
@@ -89,7 +83,7 @@ def test_classify_returns_prediction_and_logs_row(
     model_id = serving_bundles["classifier_id"]
     response = api_client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={
             "name": "tiny_classifier",
             "idempotency_key": "classify-1",
@@ -122,7 +116,7 @@ def test_classify_by_model_id_override(
     model_id = serving_bundles["classifier_id"]
     response = api_client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"model_id": model_id},
     )
     assert response.status_code == 200, response.text
@@ -135,7 +129,7 @@ def test_classify_unknown_model_returns_404(
     missing = str(uuid.uuid4())
     response = api_client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"model_id": missing},
     )
     assert response.status_code == 404
@@ -188,7 +182,7 @@ def test_classify_ambiguous_request_returns_422(
     with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
         response = client.post(
             "/api/v1/classify",
-            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         )
     reset_engine()
     assert response.status_code == 422
@@ -233,7 +227,7 @@ def test_detect_returns_prediction_and_logs_row(
     model_id = serving_bundles["detector_id"]
     response = api_client.post(
         "/api/v1/detect",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={
             "name": "tiny_yolo",
             "conf": "0.01",
@@ -261,7 +255,7 @@ def test_detect_rejects_classifier(
 ) -> None:
     response = api_client.post(
         "/api/v1/detect",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"model_id": serving_bundles["classifier_id"]},
     )
     assert response.status_code == 404
@@ -273,7 +267,7 @@ def test_classify_rejects_detector(
 ) -> None:
     response = api_client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"model_id": serving_bundles["detector_id"]},
     )
     assert response.status_code == 404
@@ -294,7 +288,7 @@ def test_classify_idempotency_replay_returns_stored_row(
     }
     first = api_client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data=payload,
     )
     assert first.status_code == 200, first.text
@@ -311,7 +305,7 @@ def test_classify_idempotency_replay_returns_stored_row(
 
     second = api_client.post(
         "/api/v1/classify",
-        files={"file": ("other.jpg", _jpeg_bytes(size=(32, 32)), "image/jpeg")},
+        files={"file": ("other.jpg", solid_jpeg(size=(32, 32)), "image/jpeg")},
         data=payload,
     )
     assert second.status_code == 200, second.text
@@ -342,7 +336,7 @@ def test_classify_requires_api_key(
     with TestClient(app) as client:
         response = client.post(
             "/api/v1/classify",
-            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
             data={"name": "tiny_classifier"},
         )
     reset_engine()
@@ -415,7 +409,7 @@ def test_format_override_via_env_on_detect(
     with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
         response = client.post(
             "/api/v1/detect",
-            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
             data={"name": "tiny_yolo", "conf": "0.01"},
         )
     reset_engine()
@@ -452,7 +446,7 @@ def test_classify_rejects_bundle_missing_catalog_row(
     ) as client:
         response = client.post(
             "/api/v1/classify",
-            files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+            files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
             data={
                 "name": "orphan_classifier",
                 "request_id": "req-orphan-1",
@@ -468,4 +462,3 @@ def test_classify_rejects_bundle_missing_catalog_row(
     with get_session() as session:
         rows = list_predictions(session, limit=100)
     assert rows == []
-

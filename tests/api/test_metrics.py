@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
 
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
 
 from api.middleware import monitoring as monitoring_mod
 from api.middleware.monitoring import (
@@ -22,17 +19,11 @@ from api.middleware.monitoring import (
 )
 from models.db.session import init_db, reset_engine
 from models.db.settings import load_database_settings
-from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
-
-
-def _jpeg_bytes(*, size: tuple[int, int] = (48, 48)) -> bytes:
-    image = Image.fromarray(
-        np.zeros((*size, 3), dtype=np.uint8),
-        mode="RGB",
-    )
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG")
-    return buf.getvalue()
+from tests.api.bundle_fixtures import (
+    register_catalog_for_bundle,
+    solid_jpeg,
+    write_bundle,
+)
 
 
 @pytest.fixture
@@ -99,7 +90,7 @@ def test_metrics_after_classify_include_request_and_inference_series(
     """Classify traffic is counted; inference helper labels match the plan."""
     response = api_client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"name": "tiny_classifier", "idempotency_key": "metrics-classify-1"},
     )
     assert response.status_code == 200, response.text

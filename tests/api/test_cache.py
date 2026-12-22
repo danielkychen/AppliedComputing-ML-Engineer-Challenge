@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 import fakeredis
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
 from prometheus_client import REGISTRY
 
 from api.deps import get_result_cache
@@ -28,19 +25,16 @@ from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
 from models.serving_metadata import BUNDLE_INT8_NAME
-from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
+from tests.api.bundle_fixtures import (
+    register_catalog_for_bundle,
+    solid_jpeg,
+    write_bundle,
+)
 
 API_HEADERS = {"X-API-Key": "test-api-key"}
 
 
 # --- helpers ----------------------------------------------------------------
-
-
-def _jpeg_bytes(*, value: int = 0, size: tuple[int, int] = (48, 48)) -> bytes:
-    image = Image.fromarray(np.full((*size, 3), value, dtype=np.uint8), mode="RGB")
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG")
-    return buf.getvalue()
 
 
 def _sample(name: str, labels: dict[str, str]) -> float:
@@ -61,7 +55,7 @@ def _inference_count(model: str, version: str = "1") -> float:
 def _classify(client: TestClient, image: bytes | None = None, **data: str):
     return client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", image or _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", image or solid_jpeg(), "image/jpeg")},
         data={"model": "tiny_classifier", **data},
     )
 
@@ -69,7 +63,7 @@ def _classify(client: TestClient, image: bytes | None = None, **data: str):
 def _detect(client: TestClient, image: bytes | None = None, **data: str):
     return client.post(
         "/api/v1/detect",
-        files={"file": ("sample.jpg", image or _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", image or solid_jpeg(), "image/jpeg")},
         data=data,
     )
 
@@ -271,7 +265,7 @@ def test_changing_options_or_image_misses(client: TestClient) -> None:
     assert two["cached"] is False
     assert len(two["prediction"]["top_k"]) == 2
     assert _classify(client, top_k="2").json()["cached"] is True
-    other_image = _classify(client, image=_jpeg_bytes(value=200), top_k="2")
+    other_image = _classify(client, image=solid_jpeg(value=200), top_k="2")
     assert other_image.json()["cached"] is False
 
 

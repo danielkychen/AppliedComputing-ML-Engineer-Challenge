@@ -13,7 +13,6 @@ its own API key, random images and Celery queue, sets short TTLs, and the
 from __future__ import annotations
 
 import hashlib
-import io
 import os
 import subprocess
 import sys
@@ -31,6 +30,7 @@ from fastapi.testclient import TestClient
 from api.middleware.auth import hash_api_key
 from api.services.cache_service import models_cache_key
 from tests.api.bundle_fixtures import (
+    encode_jpeg,
     fixed_rgb_image,
     register_catalog_for_bundle,
     write_bundle,
@@ -64,9 +64,7 @@ def random_jpeg() -> bytes:
     Returns:
         Encoded JPEG bytes of a 48x48 image from ``fixed_rgb_image``.
     """
-    buf = io.BytesIO()
-    fixed_rgb_image(seed=uuid.uuid4().int).save(buf, format="JPEG")
-    return buf.getvalue()
+    return encode_jpeg(fixed_rgb_image(seed=uuid.uuid4().int))
 
 
 def image_sha256(image: bytes) -> str:
