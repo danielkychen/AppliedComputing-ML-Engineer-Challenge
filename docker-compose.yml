@@ -68,11 +68,17 @@ x-bundles: &bundles ${SERVING_MODELS_HOST_DIR:-./serving/models}:/app/serving/mo
 
 services:
   gateway:
+    restart: unless-stopped
     build:
       context: docker/gateway
     read_only: true
     tmpfs:
-      - /var/cache/nginx
+      # nginx buffers request bodies over its in-memory buffer here, and tmpfs
+      # pages count against the memory limit. The size cap (four 32m uploads,
+      # nginx's client_max_body_size) makes a burst fail one request with an
+      # error instead of OOM-killing the only public entry point; keep
+      # GATEWAY_MEMORY above it.
+      - /var/cache/nginx:size=128m
       - /var/run
       - /tmp
     ports:
@@ -87,9 +93,10 @@ services:
       resources:
         limits:
           cpus: "${GATEWAY_CPUS:-0.25}"
-          memory: ${GATEWAY_MEMORY:-64M}
+          memory: ${GATEWAY_MEMORY:-192M}
 
   ml-api:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: docker/ml-api/Dockerfile
@@ -115,6 +122,7 @@ services:
           memory: ${ML_API_MEMORY:-1536M}
 
   worker:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: docker/worker/Dockerfile
@@ -143,6 +151,7 @@ services:
           memory: ${WORKER_MEMORY:-1024M}
 
   redis:
+    restart: unless-stopped
     image: redis:7.4.10-alpine
     # AOF keeps queued batch jobs across restarts. volatile-lru evicts only
     # keys with a TTL (cache entries, batch results), never the Celery queue.
@@ -170,6 +179,7 @@ services:
           memory: ${REDIS_MEMORY:-256M}
 
   postgres:
+    restart: unless-stopped
     image: postgres:16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-mlops}
@@ -198,6 +208,7 @@ services:
           memory: ${POSTGRES_MEMORY:-512M}
 
   prometheus:
+    restart: unless-stopped
     image: prom/prometheus:v3.5.0
     profiles: ["monitoring"]
     command:
@@ -227,6 +238,7 @@ services:
           memory: ${PROMETHEUS_MEMORY:-512M}
 
   grafana:
+    restart: unless-stopped
     image: grafana/grafana:12.4.2
     profiles: ["monitoring"]
     environment:

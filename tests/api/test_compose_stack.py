@@ -95,6 +95,28 @@ def test_every_service_has_cpu_and_memory_limits(
         assert _VAR_RE.search(str(limits["memory"])), name
 
 
+def test_every_service_restarts_unless_stopped(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    for name, service in services.items():
+        assert service.get("restart") == "unless-stopped", name
+
+
+def test_gateway_body_buffer_fits_its_memory_limit(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    # nginx buffers large uploads to /var/cache/nginx (tmpfs, counted against
+    # the cgroup), so the tmpfs must be capped below the memory limit.
+    gateway = services["gateway"]
+    cache = next(t for t in gateway["tmpfs"] if t.startswith("/var/cache/nginx"))
+    size = re.search(r"size=(\d+)m", cache)
+    assert size, cache
+    limit = str(gateway["deploy"]["resources"]["limits"]["memory"])
+    memory = re.search(r":-(\d+)M}", limit)
+    assert memory
+    assert int(size.group(1)) < int(memory.group(1))
+
+
 def test_dependencies_wait_for_health(services: dict[str, dict[str, Any]]) -> None:
     """Every ``depends_on`` entry waits for ``service_healthy``."""
     for name, service in services.items():
