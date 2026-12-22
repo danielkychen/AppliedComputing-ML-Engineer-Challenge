@@ -16,7 +16,6 @@ import hashlib
 import os
 import subprocess
 import sys
-import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -30,15 +29,16 @@ from fastapi.testclient import TestClient
 from api.middleware.auth import hash_api_key
 from api.services.cache_service import models_cache_key
 from tests.api.bundle_fixtures import (
+    TINY_CLASSIFIER,
+    TINY_DETECTOR,
     encode_jpeg,
     fixed_rgb_image,
-    register_catalog_for_bundle,
-    write_bundle,
+    write_registered_bundles,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CLASSIFIER = "tiny_classifier"
-DETECTOR = "tiny_yolo"
+CLASSIFIER = TINY_CLASSIFIER
+DETECTOR = TINY_DETECTOR
 CACHE_TTL_SECONDS = 120
 BATCH_INLINE_MAX_IMAGES = 2
 WORKER_STOP_TIMEOUT_S = 15
@@ -171,23 +171,7 @@ def serving_bundles(
     """
     del postgres_db
     models_dir = tmp_path / "serving" / "models"
-    ids: dict[str, str] = {}
-    for name, task, labels in (
-        (CLASSIFIER, "classification", ["cat", "dog", "bird"]),
-        (DETECTOR, "object_detection", ["cone", "sign"]),
-    ):
-        ids[name] = register_catalog_for_bundle(
-            name=name, model_type=task, weights=tmp_path / f"{name}.pt"
-        )
-        write_bundle(
-            models_dir,
-            name=name,
-            version="1",
-            task=task,
-            class_labels=labels,
-            image_size=32,
-            model_id=ids[name],
-        )
+    ids = write_registered_bundles(models_dir, weights_dir=tmp_path)
     monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
     monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
     return ids
@@ -391,24 +375,3 @@ def celery_worker(
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-
-
-def wait_for(
-    predicate: Callable[[], bool], *, timeout_s: float, interval_s: float = 0.25
-) -> bool:
-    """Poll ``predicate`` until it returns ``True`` or ``timeout_s`` passes.
-
-    Args:
-        predicate: Condition to poll.
-        timeout_s: Seconds to wait in total.
-        interval_s: Seconds between polls.
-
-    Returns:
-        Whether the predicate became true in time.
-    """
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(interval_s)
-    return predicate()

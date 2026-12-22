@@ -158,6 +158,49 @@ def register_catalog_for_bundle(
     return str(row.id)
 
 
+TINY_CLASSIFIER = "tiny_classifier"
+TINY_DETECTOR = "tiny_yolo"
+# Name, task (also the catalog ``model_type``) and class labels of the pair of
+# tiny bundles that the integration, performance and end-to-end layers serve.
+TINY_BUNDLE_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (TINY_CLASSIFIER, "classification", ("cat", "dog", "bird")),
+    (TINY_DETECTOR, "object_detection", ("cone", "sign")),
+)
+
+
+def write_registered_bundles(
+    models_dir: Path, *, weights_dir: Path, image_size: int = 32
+) -> dict[str, str]:
+    """Write the tiny classifier and detector bundles, each with a catalog row.
+
+    The catalog is whatever ``models.db`` settings point at, so callers set
+    those first (SQLite, a throwaway Postgres, or the Compose Postgres).
+
+    Args:
+        models_dir: Serving models directory; bundles go to ``<name>/1``.
+        weights_dir: Directory for the placeholder weights the rows point at.
+        image_size: Square input size of both bundles.
+
+    Returns:
+        Catalog model ids keyed by bundle name.
+    """
+    ids: dict[str, str] = {}
+    for name, task, labels in TINY_BUNDLE_SPECS:
+        ids[name] = register_catalog_for_bundle(
+            name=name, model_type=task, weights=weights_dir / f"{name}.pt"
+        )
+        write_bundle(
+            models_dir,
+            name=name,
+            version="1",
+            task=task,
+            class_labels=list(labels),
+            image_size=image_size,
+            model_id=ids[name],
+        )
+    return ids
+
+
 def encode_jpeg(image: Image.Image, *, quality: int = 75) -> bytes:
     """Return ``image`` encoded as JPEG bytes (PIL's default quality)."""
     buf = io.BytesIO()

@@ -18,11 +18,11 @@ from pathlib import Path
 import pytest
 
 from scripts import run_load_test
+from tests.conftest import free_port
 from tests.performance.conftest import (
     REPO_ROOT,
     SMOKE_SEQUENCE_ROUNDS,
     SmokeApi,
-    free_port,
 )
 
 # Upper bound only: the sequential plan ends each phase in about a second.
