@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import torch
 from PIL import Image
@@ -323,6 +324,10 @@ def build_calibration_loader(
 def letterbox_yolo_image(image: Image.Image, image_size: int) -> torch.Tensor:
     """Letterbox a PIL image to a square YOLO tensor in ``[0, 1]``.
 
+    Matches serving and Ultralytics inference ``LetterBox``: OpenCV linear
+    resize, scale-up of small images, ``round(pad/2 ± 0.1)`` padding, and
+    fill 114.
+
     Args:
         image: RGB detection image.
         image_size: Square export size.
@@ -330,15 +335,28 @@ def letterbox_yolo_image(image: Image.Image, image_size: int) -> torch.Tensor:
     Returns:
         Float32 CHW tensor of shape ``(3, image_size, image_size)``.
     """
-    rgb = image.convert("RGB")
-    width, height = rgb.size
-    scale = min(image_size / max(width, 1), image_size / max(height, 1))
-    new_w = max(1, int(round(width * scale)))
-    new_h = max(1, int(round(height * scale)))
-    resampling = getattr(Image, "Resampling", Image).BILINEAR
-    resized = rgb.resize((new_w, new_h), resampling)
-    canvas = Image.new("RGB", (image_size, image_size), (114, 114, 114))
-    canvas.paste(resized, ((image_size - new_w) // 2, (image_size - new_h) // 2))
+    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    orig_h, orig_w = rgb.shape[:2]
+    scale = min(image_size / max(orig_w, 1), image_size / max(orig_h, 1))
+    new_w = max(int(round(orig_w * scale)), 1)
+    new_h = max(int(round(orig_h * scale)), 1)
+    if (orig_w, orig_h) != (new_w, new_h):
+        rgb = cv2.resize(rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    dw = (image_size - new_w) / 2.0
+    dh = (image_size - new_h) / 2.0
+    top = int(round(dh - 0.1))
+    bottom = int(round(dh + 0.1))
+    left = int(round(dw - 0.1))
+    right = int(round(dw + 0.1))
+    canvas = cv2.copyMakeBorder(
+        rgb,
+        top,
+        bottom,
+        left,
+        right,
+        cv2.BORDER_CONSTANT,
+        value=(114, 114, 114),
+    )
     array = np.asarray(canvas, dtype=np.float32) / 255.0
     return torch.from_numpy(array).permute(2, 0, 1).contiguous()
 
@@ -374,7 +392,8 @@ def build_yolo_calibration_loader(
     """Build a YOLO calibration loader from the train split.
 
     Samples up to ``calibration.num_samples`` images with ``calibration.seed``.
-    Images are letterboxed and scaled to ``[0, 1]``, matching YOLO ONNX input.
+    Images are letterboxed with the serving OpenCV path and scaled to
+    ``[0, 1]``, matching YOLO ONNX input.
 
     Args:
         config: YOLO optimize config with a calibration dataset.
