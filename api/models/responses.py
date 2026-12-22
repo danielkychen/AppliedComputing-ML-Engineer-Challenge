@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from api.services.model_service import LoadedBundle
+from api.services.model_service import LoadedBundle, ModelSummary
 from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction
 
@@ -17,6 +17,10 @@ class InferenceResponse(BaseModel):
 
     model_id: UUID | None = None
     model_name: str
+    version: str | None = Field(
+        default=None,
+        description="Serving bundle version that answered the request",
+    )
     alias: str | None = None
     architecture: str
     variant: str
@@ -59,6 +63,7 @@ def response_from_bundle(
     return InferenceResponse(
         model_id=model_id,
         model_name=bundle.name,
+        version=bundle.version,
         alias=alias,
         architecture="onnx",
         variant=fmt,
@@ -86,10 +91,12 @@ def response_from_replay(
     """
     prediction = row.prediction if isinstance(row.prediction, dict) else {}
     fmt = str(prediction.get("format") or "onnx")
+    stored_version = prediction.get("version")
     return InferenceResponse(
         model_id=row.model_id or (catalog.id if catalog is not None else None),
         model_name=row.model_name
         or (catalog.name if catalog is not None else "unknown"),
+        version=str(stored_version) if stored_version is not None else None,
         alias=catalog.alias if catalog is not None else None,
         architecture="onnx",
         variant=fmt,
@@ -98,4 +105,81 @@ def response_from_replay(
         prediction=prediction,
         prediction_id=row.id,
         request_id=row.request_id,
+    )
+
+
+class ModelVersionInfo(BaseModel):
+    """One loaded version of a serving model in ``GET /api/v1/models``."""
+
+    version: str
+    model_id: str = Field(description="Catalog model id from metadata.json")
+    formats: list[str] = Field(description="Formats declared in metadata.json")
+    loaded_formats: list[str] = Field(description="Formats with a loaded session")
+    default_format: str
+    input_size: int
+    num_classes: int
+    load_state: Literal["loaded", "partial"] = Field(
+        description="partial when a declared format has no ONNX graph"
+    )
+    validate_metrics: dict[str, Any] = Field(
+        description="Validate metrics copied from metadata.json"
+    )
+    is_default: bool = Field(
+        description="Whether requests without a version use this one"
+    )
+
+
+class ModelInfo(BaseModel):
+    """One serving model and its loaded versions."""
+
+    name: str
+    task: Literal["classification", "object_detection"]
+    default_version: str
+    pinned_version: str | None = Field(
+        default=None,
+        description="Version pinned in SERVING_VERSION_PINS, if any",
+    )
+    versions: list[ModelVersionInfo]
+
+
+class ModelListResponse(BaseModel):
+    """JSON body returned by ``GET /api/v1/models``."""
+
+    models: list[ModelInfo]
+
+
+def model_list_response(summaries: list[ModelSummary]) -> ModelListResponse:
+    """Build the ``GET /api/v1/models`` body from registry summaries.
+
+    Args:
+        summaries: Output of ``ModelService.list_models``.
+
+    Returns:
+        Serialisable model list.
+    """
+    return ModelListResponse(
+        models=[
+            ModelInfo(
+                name=summary.name,
+                task=summary.task,
+                default_version=summary.default_version,
+                pinned_version=summary.pinned_version,
+                versions=[
+                    ModelVersionInfo(
+                        version=item.version,
+                        model_id=item.model_id,
+                        formats=list(item.formats),
+                        loaded_formats=list(item.loaded_formats),
+                        default_format=item.default_format,
+                        input_size=item.input_size,
+                        num_classes=item.num_classes,
+                        load_state=item.load_state,
+                        validate_metrics=dict(item.validate_metrics),
+                        is_default=item.is_default,
+                    )
+                    for item in summary.versions
+                ],
+            )
+            for summary in summaries
+        ]
     )

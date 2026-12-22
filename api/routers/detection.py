@@ -10,7 +10,7 @@ from sqlmodel import Session
 from api.deps import get_db_session, get_model_service, get_settings
 from api.middleware.auth import require_api_key
 from api.models.responses import InferenceResponse
-from api.services.inference_service import run_detect, run_inference
+from api.services.inference_service import merge_model_name, run_detect, run_inference
 from api.services.model_service import ModelService
 from api.settings import ApiSettings
 from api.utils.image_processing import read_image_upload
@@ -37,13 +37,21 @@ def detect_image(
         str | None,
         Form(description="Optional catalog model UUID from bundle metadata"),
     ] = None,
+    model: Annotated[
+        str | None,
+        Form(description="Serving model name, as listed by GET /api/v1/models"),
+    ] = None,
     name: Annotated[
         str | None,
-        Form(description="Serving bundle name"),
+        Form(description="Older alias for model"),
     ] = None,
     version: Annotated[
         str | None,
-        Form(description="Optional serving bundle version"),
+        Form(
+            description=(
+                "Serving model version; defaults to the pinned version, else the newest"
+            )
+        ),
     ] = None,
     conf: Annotated[
         float,
@@ -65,7 +73,7 @@ def detect_image(
         image=image,
         model_kind="object_detection",
         model_id=model_id,
-        name=name,
+        name=merge_model_name(model=model, name=name),
         version=version,
         request_id=request_id,
         idempotency_key=idempotency_key,

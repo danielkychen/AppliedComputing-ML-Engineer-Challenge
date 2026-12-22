@@ -588,7 +588,7 @@ The Part 1 list applies, plus:
 - [ ] **INT8 for classifiers in serving:** serve FP32 by default (proposed), or offer INT8 as a faster, less accurate option per request?
 - [ ] **Monitoring next to training:** if the full stack doesn't fit in 7.5 GB next to a training run, is a Compose profile for Prometheus and Grafana acceptable?
 - [ ] **Kubernetes:** is a written mapping in I8 enough, or should there be manifests?
-- [ ] **Catalog reads without a key**: `GET` catalog and prediction routes need no API key, so anyone who can reach the API can read the prediction history. Proposed: require a key for `/api/v1/predictions` and leave dataset and model listings open. Folds into G4.
+- [x] **Catalog reads without a key**: decided Dec 21: key required for prediction reads. `GET` catalog and prediction routes needed no API key, so anyone who could reach the API could read the prediction history. G4 requires a key for `/api/v1/predictions` and leaves dataset and model listings open.
 - [ ] **Dev tools in `requirements.txt`**: `uv export` includes the dev group, so pytest, ruff and fakeredis are in it. Proposed: export with `--no-dev`, and add `requirements-dev.txt` if the brief's reviewers want to run the tests with pip. Folds into I7's check.
 
 ## Human checklist

@@ -10,9 +10,10 @@ or ``internal``). Sources, highest priority first when merging:
    is hashed at lookup time and assigned ``API_KEY_DEFAULT_TIER`` (default
    ``free``) only when that hash is not already listed in 1 or 2.
 
-Clients still send the plaintext key in the ``X-API-Key`` header. Mutating
-routes return 503 when no key source is configured, and 401 when the header
-is missing or does not match a configured key.
+Clients still send the plaintext key in the ``X-API-Key`` header. Catalog
+writes, classify, detect and prediction-log reads return 503 when no key
+source is configured, and 401 when the header is missing or does not match a
+configured key. Dataset and model listings stay open.
 
 Key sources are read once with the rest of the API settings. Changing a key
 file requires a process restart.
@@ -155,7 +156,7 @@ def require_api_key(
     settings: Annotated[ApiSettings, Depends(get_settings)],
     x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None,
 ) -> ApiKeyIdentity:
-    """Reject mutating requests unless ``X-API-Key`` matches a configured key.
+    """Reject protected requests unless ``X-API-Key`` matches a configured key.
 
     Args:
         settings: API settings loaded at startup.
@@ -171,7 +172,7 @@ def require_api_key(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
                 "API_KEY is not configured; authenticated routes "
-                "(catalog writes, classify, detect) are disabled"
+                "(catalog writes, prediction reads, classify, detect) are disabled"
             ),
         )
     identity = resolve_api_key(x_api_key, store)

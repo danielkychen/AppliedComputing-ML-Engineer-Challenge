@@ -115,6 +115,28 @@ def resolve_serving_bundle(
         raise InvalidRequest(str(exc)) from exc
 
 
+def merge_model_name(*, model: str | None, name: str | None) -> str | None:
+    """Combine the ``model`` form field with its older alias ``name``.
+
+    Args:
+        model: Bundle name from the ``model`` field.
+        name: Bundle name from the ``name`` field, kept for older clients.
+
+    Returns:
+        The requested bundle name, or ``None`` when neither field is set.
+
+    Raises:
+        InvalidRequest: Both fields are set to different names.
+    """
+    model_v = (model or "").strip() or None
+    name_v = (name or "").strip() or None
+    if model_v and name_v and model_v != name_v:
+        raise InvalidRequest(
+            f"model={model_v!r} and name={name_v!r} disagree; send only model"
+        )
+    return model_v or name_v
+
+
 def preprocess_image(bundle: LoadedBundle, image: Image.Image) -> PreprocessResult:
     """Build a model input tensor from ``metadata.json`` resize and normalize.
 

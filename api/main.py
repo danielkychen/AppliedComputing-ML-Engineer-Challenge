@@ -14,6 +14,7 @@ from api.models.schemas import HealthResponse
 from api.routers import catalog as catalog_routes
 from api.routers import classification as classification_routes
 from api.routers import detection as detection_routes
+from api.routers import models as models_routes
 from api.routers import predictions as predictions_routes
 from api.services.model_service import ModelService
 from api.settings import load_api_settings
@@ -57,6 +58,7 @@ app.add_middleware(RateLimitMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(classification_routes.router, prefix=API_V1_PREFIX)
 app.include_router(detection_routes.router, prefix=API_V1_PREFIX)
+app.include_router(models_routes.router, prefix=API_V1_PREFIX)
 app.include_router(catalog_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
 app.include_router(predictions_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
 attach_metrics(app, path=f"{API_V1_PREFIX}/metrics")

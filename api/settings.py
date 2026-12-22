@@ -30,6 +30,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from api.services.serving_settings import (
     ServingSettings,
     parse_format_overrides,
+    parse_version_pins,
 )
 from api.utils.validators import UploadLimits
 from models.db.settings import load_database_settings
@@ -38,6 +39,7 @@ from models.serving_metadata import METADATA_FORMATS
 ENV_MODELS_DIR = "SERVING_MODELS_DIR"
 ENV_INTRA_OP_THREADS = "SERVING_INTRA_OP_NUM_THREADS"
 ENV_FORMAT_OVERRIDES = "SERVING_FORMAT_OVERRIDES"
+ENV_VERSION_PINS = "SERVING_VERSION_PINS"
 
 ENV_MAX_IMAGE_BYTES = "API_MAX_IMAGE_BYTES"
 ENV_MIN_IMAGE_SIDE = "API_MIN_IMAGE_SIDE"
@@ -315,6 +317,7 @@ class ApiSettings(BaseSettings):
     serving_models_dir: Path = Field(default=_DEFAULT_MODELS_DIR)
     serving_intra_op_num_threads: int = Field(default=_DEFAULT_INTRA_OP_THREADS)
     serving_format_overrides: str = Field(default="")
+    serving_version_pins: str = Field(default="")
 
     api_max_image_bytes: int = Field(default=_DEFAULT_MAX_IMAGE_BYTES)
     api_min_image_side: int = Field(default=_DEFAULT_MIN_IMAGE_SIDE)
@@ -333,6 +336,7 @@ class ApiSettings(BaseSettings):
     rate_limit_tiers: str = Field(default="")
 
     _format_overrides: dict[str, str] = PrivateAttr(default_factory=dict)
+    _version_pins: dict[str, str] = PrivateAttr(default_factory=dict)
     _api_key_store: dict[str, str] = PrivateAttr(default_factory=dict)
     _tier_limits: dict[str, int] = PrivateAttr(default_factory=dict)
 
@@ -354,6 +358,7 @@ class ApiSettings(BaseSettings):
 
     @field_validator(
         "serving_format_overrides",
+        "serving_version_pins",
         "api_keys",
         "api_keys_file",
         "rate_limit_tiers",
@@ -483,6 +488,7 @@ class ApiSettings(BaseSettings):
                 f"Invalid {ENV_FORMAT_OVERRIDES}; "
                 f"format must be one of {sorted(METADATA_FORMATS)}"
             )
+        self._version_pins = parse_version_pins(self.serving_version_pins or None)
         self._tier_limits = parse_rate_limit_tiers(self.rate_limit_tiers or None)
         self._api_key_store = build_api_key_store(
             api_key=self.api_key,
@@ -499,6 +505,7 @@ class ApiSettings(BaseSettings):
             models_dir=self.serving_models_dir,
             intra_op_num_threads=self.serving_intra_op_num_threads,
             format_overrides=dict(self._format_overrides),
+            version_pins=dict(self._version_pins),
         )
 
     @property
