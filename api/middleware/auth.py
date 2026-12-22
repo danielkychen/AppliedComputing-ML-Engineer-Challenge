@@ -66,8 +66,6 @@ __all__ = [
     "KNOWN_TIERS",
     "ApiKeyIdentity",
     "api_key_header",
-    "api_keys_configured",
-    "clear_api_key_store_cache",
     "configured_api_key",
     "hash_api_key",
     "load_api_key_store",
@@ -115,11 +113,6 @@ def configured_api_key(settings: ApiSettings | None = None) -> str | None:
     return _settings_or_load(settings).legacy_api_key
 
 
-def clear_api_key_store_cache() -> None:
-    """No-op kept for tests; key sources are loaded with API settings."""
-    return None
-
-
 def load_api_key_store(settings: ApiSettings | None = None) -> dict[str, str]:
     """Return ``sha256_hex -> tier`` mappings from loaded API settings.
 
@@ -130,15 +123,6 @@ def load_api_key_store(settings: ApiSettings | None = None) -> dict[str, str]:
         Mapping of key hashes to tier names. Empty when nothing is configured.
     """
     return dict(_settings_or_load(settings).api_key_store)
-
-
-def api_keys_configured(settings: ApiSettings | None = None) -> bool:
-    """Return whether at least one API key source is configured.
-
-    Args:
-        settings: Optional preloaded API settings.
-    """
-    return bool(load_api_key_store(settings))
 
 
 def resolve_api_key(
