@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from packaging.markers import Marker, default_environment
 from PIL import Image
 
 from api.services.inference_service import (
@@ -133,59 +137,88 @@ def test_yolo_nms_returns_expected_boxes() -> None:
     assert by_label[1]["confidence"] == pytest.approx(0.95)
 
 
-# Import names for packages the root Dockerfile installs, plus hard transitive
-# imports needed to load ``api.main``. Keep ``redis`` here — removing it must
-# make :func:`test_api_main_imports_without_torch` fail. I1 will switch this
-# list to the locked ``serve`` group.
-IMAGE_ALLOWED_IMPORTS = frozenset(
-    {
-        # Direct Dockerfile installs (import names).
-        "fastapi",
-        "uvicorn",
-        "multipart",  # python-multipart
-        "python_multipart",
-        "onnxruntime",
-        "numpy",
-        "PIL",  # Pillow
-        "cv2",  # opencv-python-headless
-        "prometheus_client",
-        "pydantic_settings",
-        "sqlmodel",
-        "psycopg",
-        "yaml",  # pyyaml
-        "alembic",
-        "redis",
-        "limits",
-        "celery",  # G11; Redis transport uses redis and packaging
-        "kombu",
-        # Hard transitive imports of the packages above.
-        "deprecated",  # limits
-        "wrapt",  # limits, via deprecated
-        "packaging",  # limits
-        "starlette",
-        "pydantic",
-        "pydantic_core",
-        "dotenv",  # pydantic-settings
-        "annotated_types",
-        "annotated_doc",
-        "typing_extensions",
-        "typing_inspection",
-        "anyio",
-        "sniffio",
-        "sqlalchemy",
-        "mako",
-        "markupsafe",
-        "greenlet",
-        "opentelemetry",  # fastapi depends on opentelemetry-api
-        "billiard",  # celery
-        "vine",  # celery, kombu
-        "amqp",  # kombu
-        "click",  # celery
-        "dateutil",  # celery (python-dateutil)
-        "six",  # python-dateutil
-        "tzlocal",  # celery
-    }
-)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ML_API_DOCKERFILE = REPO_ROOT / "docker" / "ml-api" / "Dockerfile"
+SERVE_GROUP = "serve"
+
+
+def _canonical(name: str) -> str:
+    """Normalise a distribution name as PEP 503 does."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def serve_group_distributions() -> frozenset[str]:
+    """Return every distribution the image installs for the ``serve`` group.
+
+    Walks ``uv.lock`` from the root project's ``serve`` group through each
+    package's dependencies and requested extras, keeping only those whose
+    markers hold on this interpreter, the same set that
+    ``uv sync --frozen --only-group serve`` installs in the image.
+    """
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    by_name: dict[str, list[dict]] = {}
+    for package in lock["package"]:
+        by_name.setdefault(_canonical(package["name"]), []).append(package)
+
+    root_name = _canonical(project["project"]["name"])
+    (root,) = by_name[root_name]
+    environment = {**default_environment(), "extra": ""}
+
+    seen: set[tuple[str, str]] = set()
+    names: set[str] = set()
+    stack: list[dict] = list(root["dev-dependencies"][SERVE_GROUP])
+    while stack:
+        dep = stack.pop()
+        marker = dep.get("marker")
+        if marker and not Marker(marker).evaluate(environment):
+            continue
+        name = _canonical(dep["name"])
+        candidates = by_name[name]
+        if "version" in dep:
+            candidates = [p for p in candidates if p["version"] == dep["version"]]
+        for extra in ("", *dep.get("extra", [])):
+            if (name, extra) in seen:
+                continue
+            seen.add((name, extra))
+            names.add(name)
+            for package in candidates:
+                if extra:
+                    stack.extend(package.get("optional-dependencies", {})[extra])
+                else:
+                    stack.extend(package.get("dependencies", []))
+    return frozenset(names)
+
+
+def serve_group_import_names() -> frozenset[str]:
+    """Return the top-level import names of the ``serve`` group's packages.
+
+    Maps each distribution from :func:`serve_group_distributions` to the
+    modules it installs in this environment (``Pillow`` gives ``PIL``,
+    ``opencv-python-headless`` gives ``cv2`` and so on).
+    """
+    wanted = serve_group_distributions()
+    imports: set[str] = set()
+    for module, dists in importlib.metadata.packages_distributions().items():
+        if any(_canonical(dist) in wanted for dist in dists):
+            imports.add(module)
+    return frozenset(imports)
+
+
+def ml_api_image_copies() -> list[str]:
+    """Return the repo paths the ml-api Dockerfile copies into ``/app``."""
+    copies = []
+    for line in ML_API_DOCKERFILE.read_text().splitlines():
+        match = re.fullmatch(r"COPY (\S+) /app/\S*", line.strip())
+        if match:
+            copies.append(match.group(1).rstrip("/"))
+    return copies
+
+
+# Packages ``api.main`` may import: the locked ``serve`` group that the image
+# installs with ``uv sync --frozen --only-group serve``. A package the API
+# imports but the group lacks fails :func:`test_api_main_imports_without_torch`.
+IMAGE_ALLOWED_IMPORTS = serve_group_import_names()
 
 
 def _run_api_main_image_import(
@@ -200,23 +233,12 @@ def _run_api_main_image_import(
     """
     import textwrap
 
-    repo = Path(__file__).resolve().parents[2]
+    repo = REPO_ROOT
     image_root = tmp_path / "image"
-    # Mirror the Dockerfile copy set (I1 / current root Dockerfile).
-    copies = [
-        ("api", image_root / "api"),
-        ("models/__init__.py", image_root / "models" / "__init__.py"),
-        (
-            "models/serving_metadata.py",
-            image_root / "models" / "serving_metadata.py",
-        ),
-        ("models/db", image_root / "models" / "db"),
-        ("configs/database.yml", image_root / "configs" / "database.yml"),
-        ("alembic.ini", image_root / "alembic.ini"),
-        ("alembic", image_root / "alembic"),
-    ]
-    for src_rel, dest in copies:
+    # The same files the ml-api Dockerfile copies into /app.
+    for src_rel in ml_api_image_copies():
         src = repo / src_rel
+        dest = image_root / src_rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             shutil.copytree(src, dest, dirs_exist_ok=True)
@@ -304,6 +326,64 @@ def test_api_main_import_fails_without_redis_in_allowlist(tmp_path: Path) -> Non
     combined = completed.stdout + completed.stderr
     assert "redis" in combined
     assert "import-ok" not in completed.stdout
+
+
+def test_serve_group_holds_runtime_packages_and_no_torch() -> None:
+    dists = serve_group_distributions()
+    for required in (
+        "fastapi",
+        "uvicorn",
+        "python-multipart",
+        "onnxruntime",
+        "numpy",
+        "pillow",
+        "opencv-python-headless",
+        "prometheus-client",
+        "pydantic-settings",
+        "sqlmodel",
+        "psycopg",
+        "psycopg-binary",  # from the psycopg[binary] extra
+        "pyyaml",
+        "alembic",
+        "redis",
+        "limits",  # R4 rate limiter
+        "celery",  # G11 worker
+        "kombu",  # celery's Redis transport
+        "uvloop",  # from the uvicorn[standard] extra
+    ):
+        assert required in dists, required
+    for training_only in ("torch", "torchvision", "mlflow", "ultralytics"):
+        assert training_only not in dists, training_only
+    imports = serve_group_import_names()
+    assert {
+        "PIL",
+        "cv2",
+        "yaml",
+        "multipart",
+        "redis",
+        "limits",
+        "celery",
+        "kombu",
+    } <= imports
+    assert "torch" not in imports
+
+
+def test_ml_api_dockerfile_installs_serve_group_and_copies_api_files() -> None:
+    text = ML_API_DOCKERFILE.read_text()
+    assert f"uv sync --frozen --only-group {SERVE_GROUP}" in text
+    assert sorted(ml_api_image_copies()) == sorted(
+        [
+            "alembic.ini",
+            "alembic",
+            "configs/database.yml",
+            "models/__init__.py",
+            "models/serving_metadata.py",
+            "models/db",
+            "api",
+        ]
+    )
+    # The root Dockerfile builds the same image (``make api-up``, the brief).
+    assert (REPO_ROOT / "Dockerfile").resolve() == ML_API_DOCKERFILE.resolve()
 
 
 def test_tiny_model_p50_latency_under_one_second(tmp_path: Path) -> None:

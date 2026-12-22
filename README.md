@@ -6,7 +6,7 @@ ML engineer take-home project: dataset tooling, model training/serving, and API.
 
 - [uv](https://docs.astral.sh/uv/) (Python package manager)
 - Python **3.12+** (pinned via `.python-version`)
-- Docker & Docker Compose (Postgres + catalog API)
+- Docker & Docker Compose (Postgres + catalog API), with BuildKit (the `docker buildx` plugin) to build the API image
 
 ## Getting started
 
@@ -108,7 +108,7 @@ make dataset-seed
 ├── Makefile             # Common developer commands
 ├── pyproject.toml       # Project metadata and dependencies
 ├── uv.lock              # Locked dependency versions
-├── Dockerfile           # Application image
+├── Dockerfile           # Link to docker/ml-api/Dockerfile (API image)
 └── docker-compose.yml   # Service orchestration
 ```
 
@@ -455,6 +455,8 @@ curl -s http://127.0.0.1:8000/health | jq .
 ```
 
 If `docker` fails with permission denied on `/var/run/docker.sock`, add your user to the `docker` group and open a new login shell (`newgrp docker` or log out/in).
+
+`make api-up` builds the `ml-api` image from `docker/ml-api/Dockerfile` (the root `Dockerfile` links to it). The build uses a BuildKit cache mount for uv, so it needs BuildKit: install the Docker buildx plugin (`docker buildx version` should print a version). Without it the build fails with "the --mount option requires BuildKit". Serving bundles are mounted read-only from `./serving/models` (override with `SERVING_MODELS_HOST_DIR`), and `UVICORN_WORKERS` sets the worker count.
 
 Register a custom root and fetch it:
 
