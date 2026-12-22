@@ -2,17 +2,19 @@
 
 Existing suites under ``tests/models`` and ``tests/api`` keep their own
 fixtures. New layers should use the helpers here: SQLite catalog, fakeredis,
-and a throwaway Postgres database.
+a throwaway Postgres database, and a real Redis server.
 """
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
 import fakeredis
 import pytest
+import redis
 import yaml
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -34,6 +36,8 @@ _LAYER_MARKERS = {
     "performance": "performance",
 }
 _POSTGRES_CONNECT_TIMEOUT_S = 2
+_REDIS_CONNECT_TIMEOUT_S = 2
+ENV_REDIS_URL = "REDIS_URL"
 _THROWAWAY_DB_PREFIX = "mlops_test_"
 
 
@@ -192,6 +196,43 @@ def _drop_database(admin_url: str, db_name: str) -> None:
         engine.dispose()
 
 
+def configured_redis_url() -> str:
+    """Return ``REDIS_URL``, or the API's default when it is unset or blank.
+
+    Returns:
+        Redis URL the API would use with the current environment.
+    """
+    from api.settings import DEFAULT_REDIS_URL
+
+    return os.environ.get(ENV_REDIS_URL, "").strip() or DEFAULT_REDIS_URL
+
+
+def ping_redis_or_skip(url: str) -> None:
+    """Skip when the Redis server at ``url`` cannot be reached.
+
+    Args:
+        url: Redis URL to probe.
+
+    Raises:
+        pytest.skip.Exception: When the connection is refused or times out.
+        redis.AuthenticationError: When Redis is reachable but rejects the
+            credentials, so a misconfigured server fails the run.
+    """
+    client = redis.Redis.from_url(
+        url,
+        socket_connect_timeout=_REDIS_CONNECT_TIMEOUT_S,
+        socket_timeout=_REDIS_CONNECT_TIMEOUT_S,
+    )
+    try:
+        client.ping()
+    except redis.AuthenticationError:
+        raise
+    except (redis.ConnectionError, redis.TimeoutError):
+        pytest.skip("Redis server is not configured or is unreachable")
+    finally:
+        client.close()
+
+
 @pytest.fixture
 def catalog_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Enable an isolated SQLite model/dataset catalog under ``tmp_path``.
@@ -232,6 +273,27 @@ def fake_redis() -> Iterator[fakeredis.FakeRedis]:
     finally:
         client.flushall()
         client.close()
+
+
+@pytest.fixture
+def redis_url(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Return the URL of a reachable Redis server, or skip.
+
+    Reads ``REDIS_URL`` (the API default when unset) and skips when the
+    server is unreachable, like the Postgres fixtures. The server is shared,
+    not throwaway: tests use their own keys and delete them, and never flush.
+
+    Args:
+        monkeypatch: Pytest monkeypatch used to export the resolved URL, so
+            the API and worker processes started by the test use it.
+
+    Returns:
+        Redis URL of the reachable server.
+    """
+    url = configured_redis_url()
+    ping_redis_or_skip(url)
+    monkeypatch.setenv(ENV_REDIS_URL, url)
+    return url
 
 
 @pytest.fixture
