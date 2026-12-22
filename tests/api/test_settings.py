@@ -15,6 +15,8 @@ from api.settings import (
     ENV_API_KEY,
     ENV_API_KEYS,
     ENV_API_KEYS_FILE,
+    ENV_CACHE_ENABLED,
+    ENV_CACHE_TTL_SECONDS,
     ENV_FORMAT_OVERRIDES,
     ENV_INTRA_OP_THREADS,
     ENV_MAX_IMAGE_BYTES,
@@ -43,6 +45,8 @@ _API_ENV_VARS = (
     ENV_REDIS_URL,
     ENV_RATE_LIMIT_WINDOW_SECONDS,
     ENV_RATE_LIMIT_TIERS,
+    ENV_CACHE_ENABLED,
+    ENV_CACHE_TTL_SECONDS,
 )
 
 
@@ -73,6 +77,21 @@ def test_settings_defaults(clear_api_env: None) -> None:
         "internal": 6000,
     }
     assert settings.rate_limit.redis_url == "redis://localhost:6379/0"
+    assert settings.cache.enabled is True
+    assert settings.cache.ttl_seconds == 3600
+
+
+def test_cache_settings_from_env(
+    clear_api_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_CACHE_ENABLED, "false")
+    monkeypatch.setenv(ENV_CACHE_TTL_SECONDS, "90")
+    settings = load_api_settings()
+    assert settings.cache.enabled is False
+    assert settings.cache.ttl_seconds == 90
+
+    monkeypatch.setenv(ENV_CACHE_ENABLED, "")
+    assert load_api_settings().cache.enabled is True
 
 
 def test_settings_read_unchanged_env_names(
@@ -114,6 +133,8 @@ def test_settings_read_unchanged_env_names(
         (ENV_RATE_LIMIT_TIERS, "gold:1", "gold"),
         ("API_KEY_DEFAULT_TIER", "gold", "API_KEY_DEFAULT_TIER"),
         (ENV_API_KEYS, "not-a-hash:free", "API_KEYS"),
+        (ENV_CACHE_TTL_SECONDS, "0", "CACHE_TTL_SECONDS"),
+        (ENV_CACHE_ENABLED, "maybe", "cache_enabled"),
     ],
 )
 def test_invalid_settings_raise_clear_error(

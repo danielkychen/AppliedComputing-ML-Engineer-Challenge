@@ -20,6 +20,7 @@ from api.models.responses import (
     response_from_bundle,
     response_from_replay,
 )
+from api.services.cache_service import InferenceCacheRequest, run_with_cache
 from api.services.fallback import run_with_fallback, serving_format
 from api.services.model_service import (
     AmbiguousBundleRequest,
@@ -721,6 +722,7 @@ def run_inference(
     run: InferenceRunner,
     job_id: str | None = None,
     source: str = "api",
+    cache: InferenceCacheRequest | None = None,
 ) -> InferenceResponse:
     """Resolve a bundle, replay idempotent requests, run, log, and respond.
 
@@ -739,6 +741,8 @@ def run_inference(
         run: Task-specific runner (``run_classify`` or ``run_detect``).
         job_id: Batch job id stored on the prediction row (G11).
         source: Prediction source, ``api`` or ``batch``.
+        cache: Optional result cache bound to this upload (G10). A hit
+            skips ``run``; the prediction is still logged.
 
     Returns:
         Inference response for a fresh run or an idempotent replay.
@@ -766,9 +770,12 @@ def run_inference(
         row, catalog = replay
         return response_from_replay(row=row, catalog=catalog)
 
-    prediction, confidence, latency_ms = run(bundle, image)
+    (prediction, confidence, latency_ms), cached = run_with_cache(
+        cache, bundle, lambda: run(bundle, image)
+    )
     if request is not None:
         _set_access_log_result(request, prediction)
+        request.state.cache_hit = cached
     row, created = log_inference_prediction(
         session,
         bundle=bundle,
@@ -790,4 +797,5 @@ def run_inference(
         prediction_id=row.id if row is not None else None,
         request_id=row.request_id if row is not None else request_id,
         alias=catalog.alias if catalog is not None else None,
+        cached=cached,
     )

@@ -66,6 +66,9 @@ ENV_CELERY_RESULT_BACKEND = "CELERY_RESULT_BACKEND"
 ENV_BATCH_INLINE_MAX_IMAGES = "BATCH_INLINE_MAX_IMAGES"
 ENV_BATCH_RESULT_TTL_SECONDS = "BATCH_RESULT_TTL_SECONDS"
 
+ENV_CACHE_ENABLED = "CACHE_ENABLED"
+ENV_CACHE_TTL_SECONDS = "CACHE_TTL_SECONDS"
+
 DEFAULT_TIER = "free"
 KNOWN_TIERS = frozenset({"free", "pro", "internal"})
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
@@ -75,6 +78,7 @@ DEFAULT_TIER_LIMITS: dict[str, int] = {
     "pro": 600,
     "internal": 6000,
 }
+DEFAULT_CACHE_TTL_SECONDS = 3600
 
 _DEFAULT_MODELS_DIR = Path("serving/models")
 _DEFAULT_INTRA_OP_THREADS = 0
@@ -332,8 +336,21 @@ class BatchSettings:
     result_backend: str
 
 
+@dataclass(frozen=True)
+class CacheSettings:
+    """Resolved result and metadata cache configuration (G10).
+
+    Attributes:
+        enabled: Whether the API reads and writes the Redis cache.
+        ttl_seconds: Seconds before a cached result or model list expires.
+    """
+
+    enabled: bool
+    ttl_seconds: int
+
+
 class ApiSettings(BaseSettings):
-    """Serving, circuit-breaker, upload, API-key, rate-limit, Redis and batch settings.
+    """Serving, breaker, upload, API-key, rate-limit, Redis, batch and cache settings.
 
     Field names map to the historical environment variables
     (``serving_models_dir`` ← ``SERVING_MODELS_DIR``, and so on). Unknown
@@ -377,6 +394,8 @@ class ApiSettings(BaseSettings):
     celery_result_backend: str = Field(default="")
     batch_inline_max_images: int = Field(default=_DEFAULT_BATCH_INLINE_MAX_IMAGES)
     batch_result_ttl_seconds: int = Field(default=_DEFAULT_BATCH_RESULT_TTL_SECONDS)
+    cache_enabled: bool = Field(default=True)
+    cache_ttl_seconds: int = Field(default=DEFAULT_CACHE_TTL_SECONDS)
 
     _format_overrides: dict[str, str] = PrivateAttr(default_factory=dict)
     _version_pins: dict[str, str] = PrivateAttr(default_factory=dict)
@@ -567,6 +586,22 @@ class ApiSettings(BaseSettings):
             strip_comment=True,
         )
 
+    @field_validator("cache_enabled", mode="before")
+    @classmethod
+    def _cache_enabled(cls, value: Any) -> Any:
+        value = _blank_to_none(value)
+        return True if value is None else value
+
+    @field_validator("cache_ttl_seconds", mode="before")
+    @classmethod
+    def _cache_ttl_seconds(cls, value: Any) -> int:
+        return _parse_positive_int(
+            ENV_CACHE_TTL_SECONDS,
+            value,
+            DEFAULT_CACHE_TTL_SECONDS,
+            strip_comment=True,
+        )
+
     @model_validator(mode="after")
     def _parse_derived(self) -> Self:
         """Parse overrides, key sources and tier limits after field validation."""
@@ -641,6 +676,14 @@ class ApiSettings(BaseSettings):
             result_ttl_seconds=self.batch_result_ttl_seconds,
             broker_url=self.celery_broker_url.strip() or self.redis_url,
             result_backend=self.celery_result_backend.strip() or self.redis_url,
+        )
+
+    @property
+    def cache(self) -> CacheSettings:
+        """Return result and metadata cache settings."""
+        return CacheSettings(
+            enabled=self.cache_enabled,
+            ttl_seconds=self.cache_ttl_seconds,
         )
 
     @property
