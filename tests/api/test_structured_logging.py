@@ -26,6 +26,7 @@ from api.utils.logging import (
     request_id_ctx,
     setup_logging,
 )
+from tests.api.bundle_fixtures import solid_jpeg
 
 
 @pytest.fixture
@@ -339,19 +340,6 @@ def classify_client(
     reset_engine()
 
 
-def _jpeg_bytes(*, size: tuple[int, int] = (48, 48)) -> bytes:
-    """Minimal JPEG payload for classify correlation tests."""
-    import io
-
-    import numpy as np
-    from PIL import Image
-
-    image = Image.fromarray(np.zeros((*size, 3), dtype=np.uint8), mode="RGB")
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG")
-    return buf.getvalue()
-
-
 def test_classify_persists_header_request_id_on_prediction_row(
     classify_client: tuple[TestClient, str],
 ) -> None:
@@ -363,7 +351,7 @@ def test_classify_persists_header_request_id_on_prediction_row(
     correlation_id = "gw-classify-corr"
     response = client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"name": "tiny_classifier"},
         headers={REQUEST_ID_HEADER: correlation_id},
     )
@@ -395,7 +383,7 @@ def test_classify_access_log_includes_model_version_and_format(
     client, _model_id = classify_client
     response = client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"name": "tiny_classifier"},
     )
     assert response.status_code == 200, response.text
@@ -422,13 +410,13 @@ def test_reused_correlation_id_does_not_replay_a_new_image(
     headers = {REQUEST_ID_HEADER: "reused-corr"}
     first = client.post(
         "/api/v1/classify",
-        files={"file": ("a.jpg", _jpeg_bytes(size=(48, 48)), "image/jpeg")},
+        files={"file": ("a.jpg", solid_jpeg(size=(48, 48)), "image/jpeg")},
         data={"name": "tiny_classifier"},
         headers=headers,
     )
     second = client.post(
         "/api/v1/classify",
-        files={"file": ("b.jpg", _jpeg_bytes(size=(32, 32)), "image/jpeg")},
+        files={"file": ("b.jpg", solid_jpeg(size=(32, 32)), "image/jpeg")},
         data={"name": "tiny_classifier"},
         headers=headers,
     )
@@ -454,7 +442,7 @@ def test_overlong_request_id_is_replaced_and_classify_succeeds(
     long_id = "L" * 129
     response = client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"name": "tiny_classifier"},
         headers={REQUEST_ID_HEADER: long_id},
     )

@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
-import io
 import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
 from prometheus_client import REGISTRY
 
 from api.services.circuit_breaker import BreakerSettings, CircuitBreaker
@@ -21,7 +18,11 @@ from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
 from models.serving_metadata import BUNDLE_INT8_NAME
-from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
+from tests.api.bundle_fixtures import (
+    register_catalog_for_bundle,
+    solid_jpeg,
+    write_bundle,
+)
 
 # Connection refused at once: nothing listens on port 1.
 UNREACHABLE_REDIS_URL = "redis://127.0.0.1:1/0"
@@ -49,17 +50,10 @@ class FailingSession:
         raise RuntimeError("simulated ONNX Runtime failure")
 
 
-def _jpeg_bytes() -> bytes:
-    image = Image.fromarray(np.zeros((48, 48, 3), dtype=np.uint8), mode="RGB")
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG")
-    return buf.getvalue()
-
-
 def _classify(client: TestClient, name: str, **data: str):
     return client.post(
         "/api/v1/classify",
-        files={"file": ("sample.jpg", _jpeg_bytes(), "image/jpeg")},
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
         data={"name": name, **data},
     )
 
@@ -378,9 +372,7 @@ def test_int8_runtime_failures_fall_back_then_open_its_breaker(
     assert _sample("model_breaker_open", model=name, version="1", format="int8") == 1
 
 
-def test_access_log_names_the_format_that_answered(
-    tmp_path: Path, start_api
-) -> None:
+def test_access_log_names_the_format_that_answered(tmp_path: Path, start_api) -> None:
     """After an INT8 failure the access line says fp32 and degraded, not int8."""
     from api.utils.logging import ACCESS_LOGGER_NAME
 

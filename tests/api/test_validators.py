@@ -22,19 +22,13 @@ from api.utils.validators import (
     load_upload_limits,
     validate_batch_limits,
 )
+from tests.api.bundle_fixtures import solid_jpeg
 
 
 def _png_bytes(size: tuple[int, int] = (32, 32), *, color: Any = (10, 20, 30)) -> bytes:
     image = Image.new("RGB", size, color=color)
     buf = io.BytesIO()
     image.save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def _jpeg_bytes(size: tuple[int, int] = (32, 32)) -> bytes:
-    image = Image.new("RGB", size, color=(40, 50, 60))
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG", quality=90)
     return buf.getvalue()
 
 
@@ -190,7 +184,7 @@ def test_decompression_bomb_is_rejected() -> None:
 
 
 def test_truncated_file_is_rejected() -> None:
-    raw = _jpeg_bytes((48, 48))
+    raw = solid_jpeg()
     truncated = raw[: max(32, len(raw) // 4)]
     with pytest.raises(InvalidImage) as exc_info:
         decode_and_validate_image(

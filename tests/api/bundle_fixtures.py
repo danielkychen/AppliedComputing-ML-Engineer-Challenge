@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import uuid
 from pathlib import Path
@@ -155,6 +156,33 @@ def register_catalog_for_bundle(
         with get_session() as session:
             set_alias(session, row.id, alias)
     return str(row.id)
+
+
+def encode_jpeg(image: Image.Image, *, quality: int = 75) -> bytes:
+    """Return ``image`` encoded as JPEG bytes (PIL's default quality)."""
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def solid_jpeg(
+    *,
+    size: tuple[int, int] = (48, 48),
+    value: int | tuple[int, int, int] = 0,
+    quality: int = 75,
+) -> bytes:
+    """Return a JPEG of one colour, the upload most API tests need.
+
+    Args:
+        size: Height and width in pixels.
+        value: Grey level, or an RGB triple.
+        quality: JPEG quality.
+
+    Returns:
+        Encoded JPEG bytes.
+    """
+    array = np.full((*size, 3), value, dtype=np.uint8)
+    return encode_jpeg(Image.fromarray(array, mode="RGB"), quality=quality)
 
 
 def fixed_rgb_image(*, size: tuple[int, int] = (48, 48), seed: int = 0) -> Image.Image:

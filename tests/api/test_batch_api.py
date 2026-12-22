@@ -14,12 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 import fakeredis
-import numpy as np
 import pytest
 from celery.exceptions import Retry
 from fastapi.testclient import TestClient
 from kombu.exceptions import OperationalError
-from PIL import Image
 from prometheus_client import REGISTRY
 
 from api.services import batch_service
@@ -27,21 +25,18 @@ from api.settings import ApiSettings
 from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
-from tests.api.bundle_fixtures import register_catalog_for_bundle, write_bundle
+from tests.api.bundle_fixtures import (
+    register_catalog_for_bundle,
+    solid_jpeg,
+    write_bundle,
+)
 
 ClientFactory = Callable[..., TestClient]
 
 
-def _jpeg_bytes(*, size: tuple[int, int] = (48, 48), value: int = 0) -> bytes:
-    image = Image.fromarray(np.full((*size, 3), value, dtype=np.uint8), mode="RGB")
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG")
-    return buf.getvalue()
-
-
 def _files(count: int) -> list[tuple[str, tuple[str, bytes, str]]]:
     return [
-        ("files", (f"img-{i}.jpg", _jpeg_bytes(value=i * 10), "image/jpeg"))
+        ("files", (f"img-{i}.jpg", solid_jpeg(value=i * 10), "image/jpeg"))
         for i in range(count)
     ]
 
@@ -296,7 +291,7 @@ def test_zip_archive_is_expanded_into_images(client: TestClient) -> None:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         for i in range(3):
-            archive.writestr(f"photos/p{i}.jpg", _jpeg_bytes(value=i))
+            archive.writestr(f"photos/p{i}.jpg", solid_jpeg(value=i))
         archive.writestr("photos/", b"")
         archive.writestr("__MACOSX/photos/._p0.jpg", b"meta")
         archive.writestr("notes.txt", b"hello")
@@ -339,7 +334,7 @@ def test_batch_image_count_limit(make_client: ClientFactory) -> None:
 
 
 def test_batch_byte_limit(make_client: ClientFactory) -> None:
-    client = make_client(API_MAX_BATCH_BYTES=str(len(_jpeg_bytes()) * 2))
+    client = make_client(API_MAX_BATCH_BYTES=str(len(solid_jpeg()) * 2))
     response = client.post(
         "/api/v1/batch",
         files=_files(3),
