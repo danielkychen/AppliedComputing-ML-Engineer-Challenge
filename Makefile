@@ -54,8 +54,10 @@ test-unit: ## Run unit tests with coverage (same suite as ``make tests``)
 	uv run coverage run -m pytest tests/ -v
 	uv run coverage report --include=$(COVERAGE_INCLUDE) --show-missing --fail-under=90
 
-test-integration: ## Run tests/integration (needs Postgres/Redis when those tests land)
-	uv run pytest tests/integration -m integration -v
+# Loads .env when present (DATABASE_URL, REDIS_URL, ...); variables already set
+# in the shell win. Tests skip when Postgres or Redis is unreachable.
+test-integration: ## Run integration tests against real Postgres and Redis (env from .env)
+	uv run $(if $(wildcard .env),--env-file .env,) pytest -m integration -v
 
 test-e2e: ## Run tests/e2e against the Compose stack
 	uv run pytest tests/e2e -m e2e -v
