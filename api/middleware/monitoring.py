@@ -71,6 +71,32 @@ FALLBACK_TOTAL = Counter(
     labelnames=("model", "version", "from_format", "to_format"),
 )
 
+# Circuit breaker per model version and format (G5): 1 while open or
+# half-open, 0 once a run succeeds. livemax so any worker's open breaker shows.
+MODEL_BREAKER_OPEN = Gauge(
+    "model_breaker_open",
+    "Whether the circuit breaker for a model version and format is open.",
+    labelnames=("model", "version", "format"),
+    multiprocess_mode="livemax",
+)
+
+# Model version with no format serving in this worker (G5): 1 when every
+# format the version can use has an open breaker or failed to load. Decided
+# per worker, then merged with livemax: 1 if any live worker cannot serve it.
+MODEL_VERSION_UNAVAILABLE = Gauge(
+    "model_version_unavailable",
+    "Whether a model version has no format that can serve in a worker.",
+    labelnames=("model", "version"),
+    multiprocess_mode="livemax",
+)
+
+# Best-effort prediction log writes that failed (G5): inference still answered.
+PREDICTION_LOG_FAILURES_TOTAL = Counter(
+    "prediction_log_failures_total",
+    "Inference results that could not be written to the predictions table.",
+    labelnames=("model",),
+)
+
 # Result / metadata cache (G10).
 CACHE_REQUESTS_TOTAL = Counter(
     "cache_requests_total",
@@ -138,6 +164,44 @@ def inc_fallback(
         from_format=from_format,
         to_format=to_format,
     ).inc()
+
+
+def set_breaker_open(*, model: str, version: str, format: str, is_open: bool) -> None:
+    """Publish one circuit breaker's state (G5).
+
+    Args:
+        model: Serving model family name.
+        version: Bundle / registry version string.
+        format: Model format the breaker guards (``fp32`` or ``int8``).
+        is_open: ``True`` while the breaker is open or half-open.
+    """
+    MODEL_BREAKER_OPEN.labels(model=model, version=version, format=format).set(
+        1 if is_open else 0
+    )
+
+
+def set_model_version_unavailable(
+    *, model: str, version: str, unavailable: bool
+) -> None:
+    """Publish whether a model version can serve in this worker (G5).
+
+    Args:
+        model: Serving model family name.
+        version: Bundle / registry version string.
+        unavailable: ``True`` when no format of the version can serve.
+    """
+    MODEL_VERSION_UNAVAILABLE.labels(model=model, version=version).set(
+        1 if unavailable else 0
+    )
+
+
+def inc_prediction_log_failure(*, model: str) -> None:
+    """Count a prediction log write that failed while inference succeeded (G5).
+
+    Args:
+        model: Serving model family name.
+    """
+    PREDICTION_LOG_FAILURES_TOTAL.labels(model=model).inc()
 
 
 def record_cache_hit() -> None:
@@ -313,10 +377,14 @@ __all__ = [
     "HTTP_REQUEST_DURATION_SECONDS",
     "HTTP_REQUESTS_TOTAL",
     "INFERENCE_DURATION_SECONDS",
+    "MODEL_BREAKER_OPEN",
+    "MODEL_VERSION_UNAVAILABLE",
+    "PREDICTION_LOG_FAILURES_TOTAL",
     "PrometheusMiddleware",
     "RATE_LIMIT_REJECTIONS_TOTAL",
     "attach_metrics",
     "inc_fallback",
+    "inc_prediction_log_failure",
     "inc_rate_limit_rejection",
     "mark_worker_dead",
     "metrics_endpoint",
@@ -325,4 +393,6 @@ __all__ = [
     "record_cache_miss",
     "render_metrics",
     "set_batch_queue_depth",
+    "set_breaker_open",
+    "set_model_version_unavailable",
 ]

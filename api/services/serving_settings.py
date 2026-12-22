@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from api.services.circuit_breaker import BreakerSettings
 from models.serving_metadata import METADATA_FORMATS
 
 ENV_MODELS_DIR = "SERVING_MODELS_DIR"
@@ -31,12 +32,15 @@ class ServingSettings:
         format_overrides: Per-model default format, overriding metadata.
         version_pins: Per-model default version. Models without a pin serve
             their newest loaded version by default.
+        breaker: Circuit-breaker thresholds for each model version and
+            format (G5).
     """
 
     models_dir: Path
     intra_op_num_threads: int
     format_overrides: dict[str, str]
     version_pins: dict[str, str] = field(default_factory=dict)
+    breaker: BreakerSettings = field(default_factory=BreakerSettings)
 
 
 def parse_format_overrides(raw: str | None) -> dict[str, str]:

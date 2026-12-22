@@ -694,3 +694,61 @@ def test_crash_after_commit_does_not_duplicate_rows(
     assert {row.idempotency_key for row in rows} == {
         f"batch:{job_id}:{index}" for index in range(3)
     }
+
+
+class _FailingOrtSession:
+    """Stand-in ONNX Runtime session whose ``run`` always raises (G5)."""
+
+    def run(self, *_args: object, **_kwargs: object) -> list[object]:
+        raise RuntimeError("simulated ONNX Runtime failure")
+
+
+def _break_classifier(service) -> None:
+    """Make tiny_classifier's only format (FP32, no fallback) fail every run."""
+    bundle = service.get(task="classification", name="tiny_classifier")
+    bundle.sessions["fp32"].session = _FailingOrtSession()
+
+
+def test_unavailable_model_fails_items_not_the_inline_job(
+    client: TestClient,
+) -> None:
+    """G5: a model with no format left fails each item with model_unavailable."""
+    _break_classifier(client.app.state.model_service)
+
+    response = client.post(
+        "/api/v1/batch",
+        files=_files(2),
+        data={"task": "classify", "model": "tiny_classifier"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "completed"
+    assert (body["total"], body["processed"]) == (2, 2)
+    assert (body["succeeded"], body["failed"]) == (0, 2)
+    for item in body["items"]:
+        assert item["status"] == "failed"
+        assert item["error"]["code"] == "model_unavailable"
+        assert item["result"] is None
+    assert _batch_rows(body["job_id"]) == []
+
+
+def test_unavailable_model_fails_items_not_the_worker_job(
+    client: TestClient,
+) -> None:
+    """G5: on the worker, an open breaker is a per-item failure too."""
+    from api.worker import get_worker_resources
+
+    _break_classifier(get_worker_resources().service)
+
+    response = client.post(
+        "/api/v1/batch",
+        files=_files(3),
+        data={"task": "classify", "model": "tiny_classifier"},
+    )
+    assert response.status_code == 202, response.text
+    job = client.get(f"/api/v1/batch/{response.json()['job_id']}").json()
+
+    assert job["status"] == "completed"
+    assert (job["succeeded"], job["failed"]) == (0, 3)
+    assert {item["error"]["code"] for item in job["items"]} == {"model_unavailable"}

@@ -27,6 +27,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from api.services.circuit_breaker import BreakerSettings
 from api.services.serving_settings import (
     ServingSettings,
     parse_format_overrides,
@@ -40,6 +41,9 @@ ENV_MODELS_DIR = "SERVING_MODELS_DIR"
 ENV_INTRA_OP_THREADS = "SERVING_INTRA_OP_NUM_THREADS"
 ENV_FORMAT_OVERRIDES = "SERVING_FORMAT_OVERRIDES"
 ENV_VERSION_PINS = "SERVING_VERSION_PINS"
+ENV_BREAKER_FAILURES = "SERVING_BREAKER_FAILURES"
+ENV_BREAKER_WINDOW_SECONDS = "SERVING_BREAKER_WINDOW_SECONDS"
+ENV_BREAKER_COOLDOWN_SECONDS = "SERVING_BREAKER_COOLDOWN_SECONDS"
 
 ENV_MAX_IMAGE_BYTES = "API_MAX_IMAGE_BYTES"
 ENV_MIN_IMAGE_SIDE = "API_MIN_IMAGE_SIDE"
@@ -74,6 +78,9 @@ DEFAULT_TIER_LIMITS: dict[str, int] = {
 
 _DEFAULT_MODELS_DIR = Path("serving/models")
 _DEFAULT_INTRA_OP_THREADS = 0
+_DEFAULT_BREAKER_FAILURES = 5
+_DEFAULT_BREAKER_WINDOW_SECONDS = 60
+_DEFAULT_BREAKER_COOLDOWN_SECONDS = 30
 _DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 _DEFAULT_MIN_IMAGE_SIDE = 16
 _DEFAULT_MAX_IMAGE_SIDE = 4096
@@ -326,7 +333,7 @@ class BatchSettings:
 
 
 class ApiSettings(BaseSettings):
-    """Serving, upload, API-key, rate-limit, Redis and batch settings.
+    """Serving, circuit-breaker, upload, API-key, rate-limit, Redis and batch settings.
 
     Field names map to the historical environment variables
     (``serving_models_dir`` ← ``SERVING_MODELS_DIR``, and so on). Unknown
@@ -344,6 +351,11 @@ class ApiSettings(BaseSettings):
     serving_intra_op_num_threads: int = Field(default=_DEFAULT_INTRA_OP_THREADS)
     serving_format_overrides: str = Field(default="")
     serving_version_pins: str = Field(default="")
+    serving_breaker_failures: int = Field(default=_DEFAULT_BREAKER_FAILURES)
+    serving_breaker_window_seconds: int = Field(default=_DEFAULT_BREAKER_WINDOW_SECONDS)
+    serving_breaker_cooldown_seconds: int = Field(
+        default=_DEFAULT_BREAKER_COOLDOWN_SECONDS
+    )
 
     api_max_image_bytes: int = Field(default=_DEFAULT_MAX_IMAGE_BYTES)
     api_min_image_side: int = Field(default=_DEFAULT_MIN_IMAGE_SIDE)
@@ -385,6 +397,36 @@ class ApiSettings(BaseSettings):
     def _intra_op_threads(cls, value: Any) -> int:
         return _parse_non_negative_int(
             ENV_INTRA_OP_THREADS, value, _DEFAULT_INTRA_OP_THREADS
+        )
+
+    @field_validator("serving_breaker_failures", mode="before")
+    @classmethod
+    def _breaker_failures(cls, value: Any) -> int:
+        return _parse_positive_int(
+            ENV_BREAKER_FAILURES,
+            value,
+            _DEFAULT_BREAKER_FAILURES,
+            strip_comment=True,
+        )
+
+    @field_validator("serving_breaker_window_seconds", mode="before")
+    @classmethod
+    def _breaker_window(cls, value: Any) -> int:
+        return _parse_positive_int(
+            ENV_BREAKER_WINDOW_SECONDS,
+            value,
+            _DEFAULT_BREAKER_WINDOW_SECONDS,
+            strip_comment=True,
+        )
+
+    @field_validator("serving_breaker_cooldown_seconds", mode="before")
+    @classmethod
+    def _breaker_cooldown(cls, value: Any) -> int:
+        return _parse_positive_int(
+            ENV_BREAKER_COOLDOWN_SECONDS,
+            value,
+            _DEFAULT_BREAKER_COOLDOWN_SECONDS,
+            strip_comment=True,
         )
 
     @field_validator(
@@ -559,6 +601,11 @@ class ApiSettings(BaseSettings):
             intra_op_num_threads=self.serving_intra_op_num_threads,
             format_overrides=dict(self._format_overrides),
             version_pins=dict(self._version_pins),
+            breaker=BreakerSettings(
+                failure_threshold=self.serving_breaker_failures,
+                window_seconds=float(self.serving_breaker_window_seconds),
+                cooldown_seconds=float(self.serving_breaker_cooldown_seconds),
+            ),
         )
 
     @property
