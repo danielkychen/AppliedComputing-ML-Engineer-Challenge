@@ -53,7 +53,7 @@ def read_image_upload(
         ``(RGB PIL image, raw bytes, content_type)``.
 
     Raises:
-        HTTPException: 400/413/415 for empty, oversized, mislabelled, or
+        InvalidImage: 400/413/415 for empty, oversized, mislabelled, or
             invalid uploads.
     """
     resolved = limits if limits is not None else load_upload_limits()

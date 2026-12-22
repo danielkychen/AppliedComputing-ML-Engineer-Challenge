@@ -8,10 +8,11 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 from PIL import Image
 from starlette.datastructures import Headers
 
+from api.exceptions import InvalidImage, InvalidRequest
 from api.utils import validators
 from api.utils.image_processing import read_image_upload
 from api.utils.validators import (
@@ -137,44 +138,45 @@ def test_mpo_labelled_as_jpeg_is_accepted() -> None:
 
 def test_png_labelled_as_jpeg_is_rejected() -> None:
     raw = _png_bytes((32, 32))
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(InvalidImage) as exc_info:
         decode_and_validate_image(
             raw,
             content_type="image/jpeg",
             limits=_tight_limits(),
         )
     assert exc_info.value.status_code == 415
-    assert "does not match" in str(exc_info.value.detail).lower()
+    assert exc_info.value.code == "unsupported_media_type"
+    assert "does not match" in exc_info.value.message.lower()
 
 
 def test_tiny_image_is_rejected() -> None:
     raw = _png_bytes((8, 8))
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(InvalidImage) as exc_info:
         decode_and_validate_image(
             raw,
             content_type="image/png",
             limits=_tight_limits(min_image_side=16),
         )
     assert exc_info.value.status_code == 400
-    assert "too small" in str(exc_info.value.detail).lower()
+    assert "too small" in exc_info.value.message.lower()
 
 
 def test_oversized_side_is_rejected() -> None:
     raw = _png_bytes((80, 32))
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(InvalidImage) as exc_info:
         decode_and_validate_image(
             raw,
             content_type="image/png",
             limits=_tight_limits(max_image_side=64, max_image_pixels=80 * 32),
         )
     assert exc_info.value.status_code == 400
-    assert "too large" in str(exc_info.value.detail).lower()
+    assert "too large" in exc_info.value.message.lower()
 
 
 def test_decompression_bomb_is_rejected() -> None:
     # Encode a 128x128 PNG, then enforce a 64-pixel decode ceiling.
     raw = _png_bytes((128, 128))
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(InvalidImage) as exc_info:
         decode_and_validate_image(
             raw,
             content_type="image/png",
@@ -184,20 +186,20 @@ def test_decompression_bomb_is_rejected() -> None:
             ),
         )
     assert exc_info.value.status_code == 400
-    assert "safe decode" in str(exc_info.value.detail).lower()
+    assert "safe decode" in exc_info.value.message.lower()
 
 
 def test_truncated_file_is_rejected() -> None:
     raw = _jpeg_bytes((48, 48))
     truncated = raw[: max(32, len(raw) // 4)]
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(InvalidImage) as exc_info:
         decode_and_validate_image(
             truncated,
             content_type="image/jpeg",
             limits=_tight_limits(),
         )
     assert exc_info.value.status_code == 400
-    detail = str(exc_info.value.detail).lower()
+    detail = exc_info.value.message.lower()
     assert "failed to decode" in detail or "not a valid image" in detail
 
 
@@ -216,11 +218,11 @@ def test_read_image_upload_wires_validators(
     assert content_type == "image/png"
     assert raw.startswith(b"\x89PNG")
 
-    with pytest.raises(HTTPException) as mismatch:
+    with pytest.raises(InvalidImage) as mismatch:
         read_image_upload(_upload(_png_bytes((32, 32)), "image/jpeg", "lie.jpg"))
     assert mismatch.value.status_code == 415
 
-    with pytest.raises(HTTPException) as tiny:
+    with pytest.raises(InvalidImage) as tiny:
         read_image_upload(_upload(_png_bytes((8, 8)), "image/png", "tiny.png"))
     assert tiny.value.status_code == 400
 
@@ -229,16 +231,17 @@ def test_validate_batch_limits() -> None:
     limits = _tight_limits(max_batch_images=2, max_batch_bytes=100)
     validate_batch_limits(image_count=2, total_bytes=50, limits=limits)
 
-    with pytest.raises(HTTPException) as count_exc:
+    with pytest.raises(InvalidRequest) as count_exc:
         validate_batch_limits(image_count=3, total_bytes=10, limits=limits)
     assert count_exc.value.status_code == 400
-    assert "max is 2" in str(count_exc.value.detail)
+    assert "max is 2" in count_exc.value.message
 
-    with pytest.raises(HTTPException) as size_exc:
+    with pytest.raises(InvalidRequest) as size_exc:
         validate_batch_limits(image_count=1, total_bytes=101, limits=limits)
     assert size_exc.value.status_code == 413
+    assert size_exc.value.code == "payload_too_large"
 
-    with pytest.raises(HTTPException) as empty_exc:
+    with pytest.raises(InvalidRequest) as empty_exc:
         validate_batch_limits(image_count=0, total_bytes=0, limits=limits)
     assert empty_exc.value.status_code == 400
 

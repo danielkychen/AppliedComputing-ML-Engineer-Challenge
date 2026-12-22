@@ -108,6 +108,20 @@ class ModelUnavailable(APIError):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
 
+class JobNotFound(APIError):
+    """Raised when a batch job id is unknown or its results have expired."""
+
+    code = "job_not_found"
+    status_code = status.HTTP_404_NOT_FOUND
+
+
+class BatchUnavailable(APIError):
+    """Raised when the batch job store or queue (Redis, Celery) is unreachable."""
+
+    code = "batch_unavailable"
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+
 def error_body(
     *,
     code: str,

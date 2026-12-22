@@ -156,6 +156,8 @@ IMAGE_ALLOWED_IMPORTS = frozenset(
         "alembic",
         "redis",
         "limits",
+        "celery",  # G11; Redis transport uses redis and packaging
+        "kombu",
         # Hard transitive imports of the packages above.
         "deprecated",  # limits
         "wrapt",  # limits, via deprecated
@@ -175,6 +177,13 @@ IMAGE_ALLOWED_IMPORTS = frozenset(
         "markupsafe",
         "greenlet",
         "opentelemetry",  # fastapi depends on opentelemetry-api
+        "billiard",  # celery
+        "vine",  # celery, kombu
+        "amqp",  # kombu
+        "click",  # celery
+        "dateutil",  # celery (python-dateutil)
+        "six",  # python-dateutil
+        "tzlocal",  # celery
     }
 )
 
@@ -258,6 +267,10 @@ def _run_api_main_image_import(
         module = importlib.import_module("api.main")
         assert hasattr(module, "app")
         assert "torch" not in sys.modules
+        # The batch worker (G11) loads its config and the Redis transport.
+        worker = importlib.import_module("api.worker")
+        assert worker.celery_app.conf.broker_url.startswith("redis://")
+        importlib.import_module("kombu.transport.redis")
         print("import-ok")
         """
     )

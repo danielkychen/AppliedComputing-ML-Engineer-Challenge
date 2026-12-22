@@ -11,11 +11,13 @@ from api.middleware.monitoring import attach_metrics, mark_worker_dead
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.request_logging import RequestLoggingMiddleware
 from api.models.schemas import HealthResponse
+from api.routers import batch as batch_routes
 from api.routers import catalog as catalog_routes
 from api.routers import classification as classification_routes
 from api.routers import detection as detection_routes
 from api.routers import models as models_routes
 from api.routers import predictions as predictions_routes
+from api.services.batch_service import batch_store_from_settings
 from api.services.model_service import ModelService
 from api.settings import load_api_settings
 from api.utils.logging import setup_logging
@@ -40,6 +42,7 @@ async def lifespan(app: FastAPI):
     service = ModelService(api_settings.serving)
     service.load_all(api_settings.serving)
     app.state.model_service = service
+    app.state.batch_store = batch_store_from_settings(api_settings)
     # Configure after migrations so Alembic ``fileConfig`` cannot disable
     # ``api.access``, and after pytest capture has replaced ``sys.stdout``.
     setup_logging()
@@ -59,6 +62,7 @@ app.add_middleware(RequestLoggingMiddleware)
 app.include_router(classification_routes.router, prefix=API_V1_PREFIX)
 app.include_router(detection_routes.router, prefix=API_V1_PREFIX)
 app.include_router(models_routes.router, prefix=API_V1_PREFIX)
+app.include_router(batch_routes.router, prefix=API_V1_PREFIX)
 app.include_router(catalog_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
 app.include_router(predictions_routes.router, prefix=f"{API_V1_PREFIX}/catalog")
 attach_metrics(app, path=f"{API_V1_PREFIX}/metrics")

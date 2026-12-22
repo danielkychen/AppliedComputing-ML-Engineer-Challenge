@@ -423,8 +423,15 @@ def log_inference_prediction(
     latency_ms: float,
     request_id: str | None,
     idempotency_key: str | None,
+    job_id: str | None = None,
+    source: str = "api",
 ) -> tuple[Prediction, bool]:
-    """Persist an inference result; ``created`` is False on idempotent replay."""
+    """Persist an inference result; ``created`` is False on idempotent replay.
+
+    ``job_id`` and ``source="batch"`` tag rows written by batch jobs (G11).
+    The correlation id comes from :func:`get_request_id`; the batch worker
+    sets it from the request that submitted the job.
+    """
     catalog = require_catalog_for_bundle(session, bundle)
     session_wrap = bundle.session_for()
     payload = PredictionCreate(
@@ -434,10 +441,11 @@ def log_inference_prediction(
         request_id=(request_id or "").strip() or None,
         correlation_id=get_request_id(),
         idempotency_key=(idempotency_key or "").strip() or None,
+        job_id=job_id,
         prediction=prediction,
         confidence=confidence,
         latency_ms=float(latency_ms),
-        source="api",
+        source=source,
     )
     try:
         return insert_prediction(session, payload)
@@ -614,7 +622,7 @@ def _set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> N
 
 def run_inference(
     *,
-    request: RequestWithState,
+    request: RequestWithState | None,
     session: Session,
     service: ModelService,
     image: Image.Image,
@@ -625,11 +633,14 @@ def run_inference(
     request_id: str | None,
     idempotency_key: str | None,
     run: InferenceRunner,
+    job_id: str | None = None,
+    source: str = "api",
 ) -> InferenceResponse:
     """Resolve a bundle, replay idempotent requests, run, log, and respond.
 
     Args:
-        request: Current HTTP request (used for access-log state).
+        request: Current HTTP request (used for access-log state), or
+            ``None`` in the batch worker, which has no request.
         session: Open catalog session.
         service: Startup-loaded model registry.
         image: Decoded RGB upload.
@@ -640,6 +651,8 @@ def run_inference(
         request_id: Optional client request id for idempotent replay.
         idempotency_key: Optional idempotency key.
         run: Task-specific runner (``run_classify`` or ``run_detect``).
+        job_id: Batch job id stored on the prediction row (G11).
+        source: Prediction source, ``api`` or ``batch``.
 
     Returns:
         Inference response for a fresh run or an idempotent replay.
@@ -651,7 +664,8 @@ def run_inference(
         name=name,
         version=version,
     )
-    _set_access_log_fields(request, bundle)
+    if request is not None:
+        _set_access_log_fields(request, bundle)
     catalog = require_catalog_for_bundle(session, bundle)
     replay = None
     if (request_id or "").strip() or (idempotency_key or "").strip():
@@ -674,6 +688,8 @@ def run_inference(
         latency_ms=latency_ms,
         request_id=request_id,
         idempotency_key=idempotency_key,
+        job_id=job_id,
+        source=source,
     )
     if not created:
         return response_from_replay(row=row, catalog=catalog)
