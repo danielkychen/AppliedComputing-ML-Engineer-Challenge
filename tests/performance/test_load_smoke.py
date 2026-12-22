@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from scripts import run_load_test
 from tests.performance.conftest import (
     REPO_ROOT,
@@ -100,6 +102,32 @@ def test_load_test_smoke_covers_endpoints_and_cache_phases(
 
     assert "| repeat |" in (results_dir / "summary.md").read_text()
     assert summary["machine"]["logical_cpus"]
+
+
+def test_load_test_fails_when_models_cannot_be_discovered(
+    smoke_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nothing listens on this port, so GET /api/v1/models fails. With no
+    # LOAD_*_MODELS set the run must fail instead of testing one default model.
+    monkeypatch.delenv("LOAD_CLASSIFY_MODELS", raising=False)
+    monkeypatch.delenv("LOAD_DETECT_MODELS", raising=False)
+
+    exit_code = run_load_test.main(
+        [
+            "--users",
+            "1",
+            "--duration",
+            SMOKE_DURATION,
+            "--target-url",
+            f"http://127.0.0.1:{free_port()}",
+            "--results-dir",
+            str(tmp_path / "load"),
+            "--phases",
+            "repeat",
+        ]
+    )
+
+    assert exit_code == 1
 
 
 def test_profile_serve_smoke_records_memory_under_load(

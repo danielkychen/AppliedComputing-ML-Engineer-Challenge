@@ -72,21 +72,34 @@ _MODELS: dict[str, tuple[str | None, ...]] = {
 }
 
 
-def _discover_models(base_url: str) -> None:
-    """Fill blank model lists from ``GET /api/v1/models``."""
+def _discover_models(base_url: str) -> bool:
+    """Fill blank model lists from ``GET /api/v1/models``.
+
+    Returns:
+        ``False`` when a list was blank and the API could not be asked, so
+        the run would cover only the default model instead of every model.
+    """
     import requests
 
+    blank = [kind for kind, configured in _MODELS.items() if not configured]
+    if not blank:
+        return True
     try:
         response = requests.get(f"{base_url}{MODELS_PATH}", timeout=10)
         response.raise_for_status()
         listed = models_by_task(response.json())
     except (requests.RequestException, ValueError) as exc:
-        _logger.warning("could not list models from %s: %s", MODELS_PATH, exc)
-        listed = {}
-    for kind, configured in _MODELS.items():
-        if not configured:
-            _MODELS[kind] = listed.get(kind) or (None,)
+        _logger.error(
+            "could not list models from %s (%s); set LOAD_CLASSIFY_MODELS and "
+            "LOAD_DETECT_MODELS to run without discovery",
+            MODELS_PATH,
+            exc,
+        )
+        return False
+    for kind in blank:
+        _MODELS[kind] = listed.get(kind) or (None,)
     _logger.info("load-test models: %s", _MODELS)
+    return True
 
 
 def _scrape_cache_counts(base_url: str) -> dict[str, float] | None:
@@ -107,7 +120,13 @@ def _on_test_start(environment: Any, **_kwargs: Any) -> None:
     """Pick the models and record the server's cache counters."""
     global _METRICS_AT_START
     base_url = (environment.host or CONFIG.target_url).rstrip("/")
-    _discover_models(base_url)
+    if not _discover_models(base_url):
+        # 2, not 1: run_load_test reads 1 as "ran, some requests failed".
+        environment.process_exit_code = 2
+        # quit() from a listener would stop the run before it starts cleanly;
+        # run it in its own greenlet.
+        gevent.spawn(environment.runner.quit)
+        return
     _METRICS_AT_START = _scrape_cache_counts(base_url)
     if not CONFIG.api_key:
         _logger.warning("no LOAD_API_KEY or API_KEY set; requests will get 401")

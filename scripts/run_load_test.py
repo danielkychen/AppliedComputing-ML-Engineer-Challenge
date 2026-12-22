@@ -453,7 +453,9 @@ def main(argv: list[str] | None = None) -> int:
         failed); 1 otherwise.
     """
     args = parse_args(argv)
-    results_dir: Path = args.results_dir
+    # Absolute, because Locust runs with cwd=REPO_ROOT and must write where
+    # this process reads.
+    results_dir: Path = args.results_dir.resolve()
     results_dir.mkdir(parents=True, exist_ok=True)
     started_at = datetime.now(UTC).isoformat(timespec="seconds")
     results = [

@@ -271,6 +271,24 @@ def test_main_writes_summary_and_fails_on_errors_when_asked(
     assert (tmp_path / "summary.md").read_text().startswith("Run at ")
 
 
+def test_main_gives_locust_an_absolute_results_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Path] = []
+
+    def fake_run_phase(phase: str, *, results_dir: Path, **_kwargs):
+        seen.append(results_dir)
+        return run_load_test.PhaseResult(phase=phase, returncode=2)
+
+    monkeypatch.setattr(run_load_test, "run_phase", fake_run_phase)
+    monkeypatch.chdir(tmp_path)
+
+    run_load_test.main(["--results-dir", "load", "--phases", "repeat"])
+
+    # Locust runs with cwd=REPO_ROOT, so a relative path would split outputs.
+    assert seen == [tmp_path / "load"]
+
+
 def test_main_fails_when_a_phase_wrote_no_stats(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
