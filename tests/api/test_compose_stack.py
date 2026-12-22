@@ -24,6 +24,7 @@ from api.settings import ApiSettings
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _COMPOSE_FILE = _REPO_ROOT / "docker-compose.yml"
 _ENV_EXAMPLE = _REPO_ROOT / ".env.example"
+_LOAD_OVERRIDE = _REPO_ROOT / "tests" / "performance" / "docker-compose.load.yml"
 _CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _DASHBOARD_PROVIDERS = (
     _REPO_ROOT / "monitoring" / "grafana" / "provisioning" / "dashboards"
@@ -225,6 +226,17 @@ def test_grafana_mounts_match_provisioning(
     assert (
         f"./monitoring/grafana/dashboards:{path}:ro" in services["grafana"]["volumes"]
     )
+
+
+def test_load_test_override_targets_stack_services(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    # H3's override must name services that exist here: an override for a
+    # renamed service silently adds a broken one instead of changing ml-api.
+    override = yaml.safe_load(_LOAD_OVERRIDE.read_text())["services"]
+    assert set(override) <= set(services), set(override) - set(services)
+    assert override["ml-api"]["container_name"] == "ml-api-load"
+    assert "RATE_LIMIT_TIERS" in override["ml-api"]["environment"]
 
 
 def test_every_variable_is_documented_in_env_example() -> None:
