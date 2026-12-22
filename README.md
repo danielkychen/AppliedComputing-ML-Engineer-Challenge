@@ -109,7 +109,7 @@ make dataset-seed
 ├── pyproject.toml       # Project metadata and dependencies
 ├── uv.lock              # Locked dependency versions
 ├── Dockerfile           # Link to docker/ml-api/Dockerfile (API image)
-└── docker-compose.yml   # Service orchestration
+└── docker-compose.yml   # Local stack: gateway, ml-api, worker, redis, postgres, monitoring
 ```
 
 ## Make targets
@@ -126,8 +126,8 @@ make dataset-seed
 | `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`SHIPPED=1` for ResNet/EfficientNet/YOLO starters in `docs/`) |
 | `make run-list` | List catalog training runs |
 | `make job-list` | List catalog optimize/validate/A-B/drift/regression runs |
-| `make api-up` | Build/start Compose `postgres` + catalog `api` (waits until healthy) |
-| `make api-down` | Stop the Compose catalog API |
+| `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
+| `make api-down` | Stop the Compose stack except Postgres |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
 | `make tests` | Run the unit pytest suite with coverage for `models` and `api` |
 | `make test-unit` | Same unit suite as `make tests` |
@@ -448,7 +448,7 @@ make db-up             # docker compose up -d --wait postgres
 make db-init           # alembic upgrade head (re-run after pulling new revisions)
 make dataset-seed      # register CIFAR-100, Tiny-ImageNet, and COCO sample defaults
 make dataset-list
-make api-up            # Compose API + Postgres → http://127.0.0.1:8000
+make api-up            # Compose stack, through the gateway → http://127.0.0.1:8000
 # or: make api-dev     # host uvicorn (uses DATABASE_URL → localhost)
 # Mutating routes require API_KEY (set it in .env).
 curl -s http://127.0.0.1:8000/health | jq .
@@ -456,9 +456,27 @@ curl -s http://127.0.0.1:8000/health | jq .
 
 If `docker` fails with permission denied on `/var/run/docker.sock`, add your user to the `docker` group and open a new login shell (`newgrp docker` or log out/in).
 
+### Local Compose stack
+
+`docker-compose.yml` runs the whole serving stack. All public traffic goes through the Nginx `gateway`, published on `GATEWAY_PORT` (default 8000); `ml-api`, `worker` and `redis` are reachable only on the internal `backend` network. Postgres keeps its published port (`POSTGRES_PORT`, default 5432) for Part 1 training and host tools, and its service name, image, credentials and `pgdata` volume are unchanged.
+
+| Service | Image | Health check | Default limits |
+| --- | --- | --- | --- |
+| `gateway` | `docker/gateway` (I3) | `/nginx-health` (Dockerfile) | 0.25 CPU, 64 MB |
+| `ml-api` | `docker/ml-api` (I1) | `/health` (Dockerfile) | 1 CPU, 1.5 GB |
+| `worker` | `docker/worker` (I2), built on `ml-api` | `celery inspect ping` (Dockerfile) | 1 CPU, 1 GB |
+| `redis` | `redis:7.4.10-alpine`, AOF on | `redis-cli ping` | 0.25 CPU, 256 MB |
+| `postgres` | `postgres:16` | `pg_isready` | 1 CPU, 512 MB |
+| `prometheus` (profile `monitoring`) | `prom/prometheus:v3.5.0` | `/-/ready` | 0.5 CPU, 512 MB |
+| `grafana` (profile `monitoring`) | `grafana/grafana:12.4.2`, on `127.0.0.1:3000` | `/api/health` | 0.5 CPU, 384 MB |
+
+Every setting comes from `.env`; `.env.example` lists each one with its default, including the limits. Prometheus and Grafana sit behind the `monitoring` profile so the default stack stays small next to a training run on the 2-core, 7.5 GB laptop. Start them with `COMPOSE_PROFILES=monitoring make api-up` or `docker compose --profile monitoring up -d --wait`.
+
+To try the stack while training uses the Compose Postgres, run it as another project with other host ports, so the training database is not touched: `GATEWAY_PORT=8001 POSTGRES_PORT=5433 docker compose -p ml-dev up -d --build --wait`. The first `make db-up` after pulling this change recreates the `postgres` container once (new network and limits; the data in `pgdata` stays), so run it between training runs.
+
 `make api-up` builds the `ml-api` image from `docker/ml-api/Dockerfile` (the root `Dockerfile` links to it). The build uses a BuildKit cache mount for uv, so it needs BuildKit: install the Docker buildx plugin (`docker buildx version` should print a version). Without it the build fails with "the --mount option requires BuildKit". Serving bundles are mounted read-only from `./serving/models` (override with `SERVING_MODELS_HOST_DIR`), and `UVICORN_WORKERS` sets the worker count.
 
-The Celery batch worker has its own image, `docker/worker/Dockerfile`, built on top of the `ml-api` image so both share one dependency install and the same code. `make worker-image` builds `ml-api` and then `worker`; rebuild both after code changes. The worker runs `celery -A api.worker worker` as a non-root user with a `celery inspect ping` health check, reads `REDIS_URL` (or `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND`), `DATABASE_URL` and the bundles at `SERVING_MODELS_DIR`, and takes extra worker options as arguments (`docker run worker --concurrency=2`). The full Compose stack (I4) adds it as a service.
+The Celery batch worker has its own image, `docker/worker/Dockerfile`, built on top of the `ml-api` image so both share one dependency install and the same code. `make worker-image` builds `ml-api` and then `worker`; rebuild both after code changes. The worker runs `celery -A api.worker worker` as a non-root user with a `celery inspect ping` health check, reads `REDIS_URL` (or `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND`), `DATABASE_URL` and the bundles at `SERVING_MODELS_DIR`, and takes extra worker options as arguments (`docker run worker --concurrency=2`). In the Compose stack, the `worker` service builds from the `ml-api` service's image (`additional_contexts`), so `make api-up` rebuilds both together.
 
 Register a custom root and fetch it:
 

@@ -170,11 +170,15 @@ job-list: ## List catalog later-job runs (optimize/validate/A-B/drift/regression
 api-dev: ## Run catalog API locally (uvicorn; expects Postgres on DATABASE_URL)
 	uv run uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
 
-api-up: ## Build the ml-api image (docker/ml-api) and start it with Compose postgres (waits for healthy)
-	docker compose up -d --build --wait api
+# Services of the API stack (I4). Postgres is left out of api-down because
+# Part 1 training shares it; db-down stops it.
+API_STACK_SERVICES := gateway ml-api worker redis prometheus grafana
 
-api-down: ## Stop the Compose ml-api service (Postgres left running; use db-down to stop it)
-	docker compose stop api
+api-up: ## Build and start the Compose stack (gateway, ml-api, worker, redis, postgres) and wait until healthy; add COMPOSE_PROFILES=monitoring for Prometheus + Grafana
+	docker compose up -d --build --wait
+
+api-down: ## Stop the Compose API stack (Postgres left running; use db-down to stop it)
+	docker compose stop $(API_STACK_SERVICES)
 
 worker-image: ## Build the ml-api image, then the Celery worker image on top of it (docker/worker)
 	docker build -f docker/ml-api/Dockerfile -t ml-api .

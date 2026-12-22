@@ -1,6 +1,6 @@
 # Monitoring
 
-Prometheus scrape config, alert rules and Grafana provisioning for the ML API (PR I5). The Compose services that run them come in I4.
+Prometheus scrape config, alert rules and Grafana provisioning for the ML API (PR I5). The `prometheus` and `grafana` services in `docker-compose.yml` (I4) run them behind the `monitoring` profile: `docker compose --profile monitoring up -d --wait`. Grafana listens on `127.0.0.1:${GRAFANA_PORT:-3000}` with read-only anonymous access; Prometheus is reachable only inside the stack.
 
 ## Files
 

@@ -382,11 +382,12 @@ def test_compose_yaml_valid() -> None:
     assert "postgres" in compose["services"]
     assert compose["services"]["postgres"]["image"] == "postgres:16"
     assert "pgdata" in compose.get("volumes", {})
-    api = compose["services"]["api"]
-    assert api["build"]["dockerfile"] == "docker/ml-api/Dockerfile"
-    assert "postgres" in api["depends_on"]
-    assert "DATABASE_URL" in api["environment"]
-    assert "@postgres:5432/" in api["environment"]["DATABASE_URL"]
+    for name in ("ml-api", "worker"):
+        service = compose["services"][name]
+        assert service["depends_on"]["postgres"]["condition"] == "service_healthy"
+        assert "@postgres:5432/" in service["environment"]["DATABASE_URL"]
+    ml_api = compose["services"]["ml-api"]
+    assert ml_api["build"]["dockerfile"] == "docker/ml-api/Dockerfile"
 
 
 def test_ping_db_sqlite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
