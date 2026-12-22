@@ -1,0 +1,1158 @@
+{
+  "info": {
+    "name": "Applied Computing ML Catalog API",
+    "description": "Image classification and object detection on ONNX Runtime, with batch jobs,\nmodel versions, a model catalog and a prediction log.\n\n* **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,\n  datasets and catalog models, and the health check, need no key.\n* **Errors:** every error has the body\n  `{\"error\": {\"code\", \"message\", \"request_id\"}}`.\n* **Guide:** `docs/api/README.md` covers tiers and rate limits, the batch\n  flow, caching, fallbacks and model versions, with `curl` examples.\n",
+    "version": "0.1.0",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "health",
+      "item": [
+        {
+          "name": "Health /health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Report model, catalog database and Redis health.\n\nAnswers 200 while anything can serve (``ok`` or ``degraded``) and 503 only\nwhen no loaded model can, so a degraded instance stays in rotation. Needs\nno API key and is exempt from rate limits.\n\nThe database ping runs in a worker thread and the Redis ping uses the\nshared async pool, both at the same time.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Health /api/v1/health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "health"
+              ]
+            },
+            "description": "Report model, catalog database and Redis health.\n\nAnswers 200 while anything can serve (``ok`` or ``degraded``) and 503 only\nwhen no loaded model can, so a degraded instance stays in rotation. Needs\nno API key and is exempt from rate limits.\n\nThe database ping runs in a worker thread and the Redis ping uses the\nshared async pool, both at the same time.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "models",
+      "item": [
+        {
+          "name": "List Serving Models",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/models",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "models"
+              ]
+            },
+            "description": "List loaded models with versions, formats, load state and metrics.\n\n``default_version`` is the version that serves ``/classify`` and\n``/detect`` requests without a ``version`` field: the one pinned in\n``SERVING_VERSION_PINS``, else the newest loaded version. ``cached`` says\nwhether the list came from the Redis cache.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 429]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "inference",
+      "item": [
+        {
+          "name": "Classify Image",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/classify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "classify"
+              ]
+            },
+            "description": "Classify an image with a loaded ONNX classifier bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "description": "RGB image to classify",
+                  "type": "file",
+                  "src": "docs/api/sample.jpg"
+                },
+                {
+                  "key": "model_id",
+                  "description": "Optional catalog model UUID from bundle metadata",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "model",
+                  "description": "Serving model name, as listed by GET /api/v1/models",
+                  "type": "text",
+                  "value": "efficientnet_b0_tiny_imagenet",
+                  "disabled": false
+                },
+                {
+                  "key": "name",
+                  "description": "Older alias for model",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "version",
+                  "description": "Serving model version; defaults to the pinned version, else the newest",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "top_k",
+                  "description": "Classification: number of top classes to return",
+                  "type": "text",
+                  "value": "5",
+                  "disabled": true
+                },
+                {
+                  "key": "request_id",
+                  "description": "Client request id stored on the prediction row; a retry with the same id replays the stored prediction",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "idempotency_key",
+                  "description": "A retry with the same key replays the stored prediction instead of running inference again",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 400, 401, 404, 413, 415, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Detect Image",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detect",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "detect"
+              ]
+            },
+            "description": "Detect objects with a loaded ONNX YOLO bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "description": "RGB image for detection",
+                  "type": "file",
+                  "src": "docs/api/sample.jpg"
+                },
+                {
+                  "key": "model_id",
+                  "description": "Optional catalog model UUID from bundle metadata",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "model",
+                  "description": "Serving model name, as listed by GET /api/v1/models",
+                  "type": "text",
+                  "value": "yolov8n",
+                  "disabled": false
+                },
+                {
+                  "key": "name",
+                  "description": "Older alias for model",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "version",
+                  "description": "Serving model version; defaults to the pinned version, else the newest",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "conf",
+                  "description": "Detection: YOLO confidence threshold",
+                  "type": "text",
+                  "value": "0.25",
+                  "disabled": true
+                },
+                {
+                  "key": "iou",
+                  "description": "Detection: YOLO NMS IoU threshold",
+                  "type": "text",
+                  "value": "0.45",
+                  "disabled": true
+                },
+                {
+                  "key": "request_id",
+                  "description": "Client request id stored on the prediction row; a retry with the same id replays the stored prediction",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "idempotency_key",
+                  "description": "A retry with the same key replays the stored prediction instead of running inference again",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 400, 401, 404, 413, 415, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "batch",
+      "item": [
+        {
+          "name": "Submit Batch",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/batch",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "batch"
+              ]
+            },
+            "description": "Run a batch of images through one model, inline or on the worker.\n\nBatches of up to ``BATCH_INLINE_MAX_IMAGES`` images (default 8) run in the\nrequest and return 200 with every result. Larger batches return 202 with\na job id; poll ``GET /api/v1/batch/{job_id}``. One bad image fails only its\nown item.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "files",
+                  "description": "Images, or zip archives of images, in batch order",
+                  "type": "file",
+                  "src": [
+                    "docs/api/sample.jpg",
+                    "docs/api/sample.jpg"
+                  ]
+                },
+                {
+                  "key": "task",
+                  "description": "Run every image through classify or detect",
+                  "type": "text",
+                  "value": "classify",
+                  "disabled": false
+                },
+                {
+                  "key": "model_id",
+                  "description": "Optional catalog model UUID from bundle metadata",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "model",
+                  "description": "Serving model name, as listed by GET /api/v1/models",
+                  "type": "text",
+                  "value": "efficientnet_b0_tiny_imagenet",
+                  "disabled": false
+                },
+                {
+                  "key": "name",
+                  "description": "Older alias for model",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "version",
+                  "description": "Serving model version; defaults to the pinned version, else the newest",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "top_k",
+                  "description": "Classification: number of top classes to return",
+                  "type": "text",
+                  "value": "5",
+                  "disabled": true
+                },
+                {
+                  "key": "conf",
+                  "description": "Detection: YOLO confidence threshold",
+                  "type": "text",
+                  "value": "0.25",
+                  "disabled": true
+                },
+                {
+                  "key": "iou",
+                  "description": "Detection: YOLO NMS IoU threshold",
+                  "type": "text",
+                  "value": "0.45",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 202, 400, 401, 404, 413, 422, 429, 503]);",
+                  "});",
+                  "if (pm.response.code === 202) {",
+                  "    pm.collectionVariables.set(\"job_id\", pm.response.json().job_id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Batch",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/batch/:job_id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "batch",
+                ":job_id"
+              ],
+              "variable": [
+                {
+                  "key": "job_id",
+                  "value": "{{job_id}}",
+                  "description": "Job id from POST /api/v1/batch"
+                }
+              ]
+            },
+            "description": "Return a queued batch job's status, progress and results.\n\nResults stay in Redis for ``BATCH_RESULT_TTL_SECONDS``; after that the job\nreturns 404."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "datasets",
+      "item": [
+        {
+          "name": "List Registered Datasets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/datasets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "datasets"
+              ],
+              "query": [
+                {
+                  "key": "slug",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "100",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "description": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "List registered datasets.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register Dataset",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/datasets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "datasets"
+              ]
+            },
+            "description": "Register a dataset in the operational catalog.\n\nReturns 201 for a new dataset and 200 when the same slug, version and\ncontent hash already exist. ``root_uri`` must exist on the API host.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"slug\": \"tiny-imagenet\",\n  \"version\": \"1\",\n  \"display_name\": \"Tiny ImageNet 200\",\n  \"format\": \"tiny_imagenet\",\n  \"root_uri\": \"datasets/tiny-imagenet-200\",\n  \"split_default\": \"train\",\n  \"num_classes\": 200,\n  \"notes\": \"Registered from the API docs example\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 409, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Dataset By Slug",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/datasets/by-slug/:slug",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "datasets",
+                "by-slug",
+                ":slug"
+              ],
+              "query": [
+                {
+                  "key": "version",
+                  "value": "1",
+                  "description": "",
+                  "disabled": true
+                }
+              ],
+              "variable": [
+                {
+                  "key": "slug",
+                  "value": "{{slug}}",
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Fetch a dataset by slug and version.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Dataset",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/datasets/:dataset_id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "datasets",
+                ":dataset_id"
+              ],
+              "variable": [
+                {
+                  "key": "dataset_id",
+                  "value": "{{dataset_id}}",
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Fetch a dataset by id.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "catalog models",
+      "item": [
+        {
+          "name": "List Registered Models",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/models",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "models"
+              ],
+              "query": [
+                {
+                  "key": "name",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "active",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "alias",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "100",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "description": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "List registered model records.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Model",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/models/:model_id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "models",
+                ":model_id"
+              ],
+              "variable": [
+                {
+                  "key": "model_id",
+                  "value": "{{model_id}}",
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Fetch a model by id.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set Model Alias",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/models/:model_id/alias",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "models",
+                ":model_id",
+                "alias"
+              ],
+              "variable": [
+                {
+                  "key": "model_id",
+                  "value": "{{model_id}}",
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Set a catalog alias (Postgres source of truth).\n\nThe alias moves from any other model with the same name. Setting\n``production_ready`` requires a passing evaluation.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"alias\": \"challenger\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Retire Registered Model",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/models/:model_id/retire",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "models",
+                ":model_id",
+                "retire"
+              ],
+              "variable": [
+                {
+                  "key": "model_id",
+                  "value": "{{model_id}}",
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Retire a model record and clear its alias."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "predictions",
+      "item": [
+        {
+          "name": "List Logged Predictions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/predictions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "predictions"
+              ],
+              "query": [
+                {
+                  "key": "model_id",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "request_id",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "correlation_id",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "source",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "100",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "description": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "List predictions newest-first. Requires ``X-API-Key``."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Prediction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/predictions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "predictions"
+              ]
+            },
+            "description": "Log a single prediction (idempotent when key/request replayed).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model_id\": \"6b1f0c3e-2d4a-4f8b-9c7e-1a2b3c4d5e6f\",\n  \"model_name\": \"efficientnet_b0_tiny_imagenet\",\n  \"dataset_id\": \"c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f\",\n  \"request_id\": \"3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b\",\n  \"idempotency_key\": \"client-7f3a-0001\",\n  \"input_uri\": \"s3://example-bucket/uploads/goldfish.jpg\",\n  \"prediction\": {\n    \"label\": 1,\n    \"label_name\": \"goldfish\",\n    \"confidence\": 0.87\n  },\n  \"confidence\": 0.87,\n  \"latency_ms\": 18.4,\n  \"source\": \"offline\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Predictions Batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/predictions/batch",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "predictions",
+                "batch"
+              ]
+            },
+            "description": "Log many predictions in one transaction with per-item idempotency.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"model_id\": \"6b1f0c3e-2d4a-4f8b-9c7e-1a2b3c4d5e6f\",\n      \"model_name\": \"efficientnet_b0_tiny_imagenet\",\n      \"dataset_id\": \"c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f\",\n      \"request_id\": \"3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b\",\n      \"idempotency_key\": \"client-7f3a-0001\",\n      \"input_uri\": \"s3://example-bucket/uploads/goldfish.jpg\",\n      \"prediction\": {\n        \"label\": 1,\n        \"label_name\": \"goldfish\",\n        \"confidence\": 0.87\n      },\n      \"confidence\": 0.87,\n      \"latency_ms\": 18.4,\n      \"source\": \"offline\"\n    },\n    {\n      \"model_id\": \"6b1f0c3e-2d4a-4f8b-9c7e-1a2b3c4d5e6f\",\n      \"model_name\": \"efficientnet_b0_tiny_imagenet\",\n      \"dataset_id\": \"c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f\",\n      \"request_id\": \"3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b\",\n      \"idempotency_key\": \"client-7f3a-0002\",\n      \"input_uri\": \"s3://example-bucket/uploads/goldfish.jpg\",\n      \"prediction\": {\n        \"label\": 31,\n        \"label_name\": \"tree frog\",\n        \"confidence\": 0.74\n      },\n      \"confidence\": 0.74,\n      \"latency_ms\": 18.4,\n      \"source\": \"offline\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Prediction",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/catalog/predictions/:prediction_id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "catalog",
+                "predictions",
+                ":prediction_id"
+              ],
+              "variable": [
+                {
+                  "key": "prediction_id",
+                  "value": "{{prediction_id}}",
+                  "description": ""
+                }
+              ]
+            },
+            "description": "Fetch one prediction by id. Requires ``X-API-Key``."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 404, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000",
+      "description": "Gateway base URL (make api-up publishes it on port 8000)"
+    },
+    {
+      "key": "apiKey",
+      "value": "",
+      "description": "Plaintext API key from API_KEY or one hashed in API_KEYS"
+    },
+    {
+      "key": "job_id",
+      "value": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+      "description": "Path parameter, first used by /api/v1/batch/{job_id}"
+    },
+    {
+      "key": "slug",
+      "value": "tiny-imagenet",
+      "description": "Path parameter, first used by /api/v1/catalog/datasets/by-slug/{slug}"
+    },
+    {
+      "key": "dataset_id",
+      "value": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+      "description": "Path parameter, first used by /api/v1/catalog/datasets/{dataset_id}"
+    },
+    {
+      "key": "model_id",
+      "value": "6b1f0c3e-2d4a-4f8b-9c7e-1a2b3c4d5e6f",
+      "description": "Path parameter, first used by /api/v1/catalog/models/{model_id}"
+    },
+    {
+      "key": "prediction_id",
+      "value": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b",
+      "description": "Path parameter, first used by /api/v1/catalog/predictions/{prediction_id}"
+    }
+  ],
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {
+        "key": "key",
+        "value": "X-API-Key",
+        "type": "string"
+      },
+      {
+        "key": "value",
+        "value": "{{apiKey}}",
+        "type": "string"
+      },
+      {
+        "key": "in",
+        "value": "header",
+        "type": "string"
+      }
+    ]
+  }
+}

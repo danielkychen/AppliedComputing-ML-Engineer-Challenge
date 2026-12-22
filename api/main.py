@@ -10,6 +10,14 @@ from api.exceptions import register_exception_handlers
 from api.middleware.monitoring import attach_metrics, mark_worker_dead
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.request_logging import RequestLoggingMiddleware
+from api.openapi import (
+    API_DESCRIPTION,
+    API_TITLE,
+    API_VERSION,
+    INTERNAL_ERROR,
+    TAGS_METADATA,
+    error_responses,
+)
 from api.routers import batch as batch_routes
 from api.routers import catalog as catalog_routes
 from api.routers import classification as classification_routes
@@ -63,8 +71,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Applied Computing ML Catalog API",
-    version="0.1.0",
+    title=API_TITLE,
+    version=API_VERSION,
+    description=API_DESCRIPTION,
+    openapi_tags=TAGS_METADATA,
+    # Every route can fail unexpectedly; G7 answers with this body.
+    responses=error_responses(INTERNAL_ERROR),
     lifespan=lifespan,
 )
 register_exception_handlers(app)
