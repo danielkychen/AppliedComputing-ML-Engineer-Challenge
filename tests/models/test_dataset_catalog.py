@@ -348,10 +348,37 @@ def test_dataset_cli_register_list_get(
 def test_dataset_cli_seed(catalog_db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from tests.models.conftest import ensure_default_dataset_roots
 
-    ensure_default_dataset_roots(Path.cwd())
-    assert dataset_cli_main(["seed", "--json"]) == 0
+    ensure_default_dataset_roots(catalog_db)
+    assert dataset_cli_main(["seed", "--json", "--base", str(catalog_db)]) == 0
     rows = json.loads(capsys.readouterr().out)
     assert len(rows) == 4
+    for row in rows:
+        assert Path(row["root_uri"]).is_relative_to(catalog_db.resolve())
+
+
+def test_dataset_cli_seed_base_defaults_to_repo_root(
+    catalog_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without ``--base`` the seed command keeps resolving from the repo root."""
+    seen: dict[str, object] = {}
+
+    def fake_seed(_session: object, **kwargs: object) -> list:
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr("models.dataset_cli.seed_default_datasets", fake_seed)
+    assert dataset_cli_main(["seed"]) == 0
+    assert seen == {"require_exists": True, "base": None}
+
+
+def test_dataset_cli_seed_missing_base_fails(
+    catalog_db: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Seeding against a base without dataset roots reports the missing root."""
+    empty = catalog_db / "empty_base"
+    assert dataset_cli_main(["seed", "--base", str(empty)]) == 1
+    assert "Dataset root not found" in capsys.readouterr().err
+    assert dataset_cli_main(["seed", "--allow-missing", "--base", str(empty)]) == 0
 
 
 def test_dataset_cli_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -582,5 +609,5 @@ def test_dataset_cli_text_and_errors(
     assert dataset_cli_main(["get", "--slug", "missing"]) == 1
     from tests.models.conftest import ensure_default_dataset_roots
 
-    ensure_default_dataset_roots(Path.cwd())
-    assert dataset_cli_main(["seed"]) == 0
+    ensure_default_dataset_roots(catalog_db)
+    assert dataset_cli_main(["seed", "--base", str(catalog_db)]) == 0

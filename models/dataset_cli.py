@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from models.db.repositories.datasets import (
     DatasetAlreadyExistsError,
@@ -125,6 +126,7 @@ def _cmd_seed(args: argparse.Namespace) -> int:
             rows = seed_default_datasets(
                 session,
                 require_exists=not args.allow_missing,
+                base=args.base,
             )
             payloads = [_dataset_to_dict(r) for r in rows]
         except (DatasetHashMismatchError, FileNotFoundError, RuntimeError) as exc:
@@ -207,6 +209,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-exists",
         action="store_true",
         help="Fail if default roots are missing on disk (default)",
+    )
+    seed.add_argument(
+        "--base",
+        type=Path,
+        default=None,
+        help=(
+            "Directory that relative default dataset roots resolve against "
+            "(default: the repository root)"
+        ),
     )
     seed.set_defaults(func=_cmd_seed)
 
