@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -10,18 +10,21 @@ from typing import Any, Literal, Protocol
 import cv2
 import numpy as np
 from PIL import Image
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
-from api.exceptions import APIError, InvalidRequest, ModelNotFound, ModelUnavailable
-from api.middleware.monitoring import observe_inference_duration
+from api.exceptions import APIError, InvalidRequest, ModelNotFound
+from api.middleware.monitoring import inc_prediction_log_failure
 from api.models.responses import (
     InferenceResponse,
     response_from_bundle,
     response_from_replay,
 )
+from api.services.fallback import run_with_fallback, serving_format
 from api.services.model_service import (
     AmbiguousBundleRequest,
     BundleNotFound,
+    CatalogEntry,
     LoadedBundle,
     ModelService,
 )
@@ -36,6 +39,8 @@ from models.db.repositories.predictions import (
 )
 from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction, PredictionCreate
+
+logger = logging.getLogger(__name__)
 
 ModelKind = Literal["classification", "object_detection"]
 InferenceRunner = Callable[
@@ -192,22 +197,13 @@ def run_classify(
 
     Returns:
         ``(prediction, top1_confidence, latency_ms)``.
+
+    Raises:
+        ModelUnavailable: No format of the version can serve (G5).
     """
-    try:
-        session_wrap = bundle.session_for()
-    except KeyError as exc:
-        raise ModelUnavailable(str(exc)) from exc
     prepared = preprocess_image(bundle, image)
-    started = time.perf_counter()
-    outputs = session_wrap.session.run(None, {session_wrap.input_name: prepared.tensor})
-    latency_ms = (time.perf_counter() - started) * 1000.0
-    observe_inference_duration(
-        model=bundle.name,
-        version=bundle.version,
-        format=session_wrap.format,
-        duration_seconds=latency_ms / 1000.0,
-    )
-    logits = np.asarray(outputs[0], dtype=np.float32)
+    result = run_with_fallback(bundle, prepared.tensor)
+    logits = np.asarray(result.outputs[0], dtype=np.float32)
     if logits.ndim == 2:
         logits = logits[0]
     elif logits.ndim != 1:
@@ -234,10 +230,11 @@ def run_classify(
         "confidence": best["confidence"],
         "top_k": top,
         "num_classes": int(probs.size),
-        "format": session_wrap.format,
+        "format": result.session.format,
+        "degraded": result.degraded,
         "version": bundle.version,
     }
-    return payload, float(best["confidence"]), latency_ms
+    return payload, float(best["confidence"]), result.latency_ms
 
 
 def run_detect(
@@ -257,11 +254,10 @@ def run_detect(
 
     Returns:
         ``(prediction, max_confidence, latency_ms)``.
+
+    Raises:
+        ModelUnavailable: No format of the version can serve (G5).
     """
-    try:
-        session_wrap = bundle.session_for()
-    except KeyError as exc:
-        raise ModelUnavailable(str(exc)) from exc
     prepared = preprocess_image(bundle, image)
     if prepared.letterbox is None:
         raise APIError(
@@ -269,16 +265,8 @@ def run_detect(
             code="internal_error",
             status_code=500,
         )
-    started = time.perf_counter()
-    outputs = session_wrap.session.run(None, {session_wrap.input_name: prepared.tensor})
-    latency_ms = (time.perf_counter() - started) * 1000.0
-    observe_inference_duration(
-        model=bundle.name,
-        version=bundle.version,
-        format=session_wrap.format,
-        duration_seconds=latency_ms / 1000.0,
-    )
-    raw = np.asarray(outputs[0], dtype=np.float32)
+    result = run_with_fallback(bundle, prepared.tensor)
+    raw = np.asarray(result.outputs[0], dtype=np.float32)
     detections = decode_yolo_nms(
         raw,
         conf_thres=float(conf),
@@ -291,10 +279,11 @@ def run_detect(
         "task": "detect",
         "detections": detections,
         "count": len(detections),
-        "format": session_wrap.format,
+        "format": result.session.format,
+        "degraded": result.degraded,
         "version": bundle.version,
     }
-    return payload, max_conf, latency_ms
+    return payload, max_conf, result.latency_ms
 
 
 def decode_yolo_nms(
@@ -365,30 +354,76 @@ def decode_yolo_nms(
     return detections
 
 
-def require_catalog_for_bundle(session: Session, bundle: LoadedBundle) -> ModelRecord:
+def require_catalog_for_bundle(
+    session: Session, bundle: LoadedBundle
+) -> CatalogEntry | None:
     """Return the catalog row that matches ``bundle.model_id``.
 
     Prediction unique indexes and idempotent replay are keyed on a catalog
     ``model_id``. Serving a bundle whose id is missing from the catalog would
     store a null ``model_id`` and miss later retries.
 
+    The row is read once (at startup, through :func:`resolve_catalog_rows`)
+    and cached on the bundle, so inference does not read the catalog on every
+    request (G5). The cached alias is the one at that time.
+
     Args:
-        session: Open catalog session.
+        session: Open catalog session, used only until the row is cached.
         bundle: Loaded serving bundle.
 
     Returns:
-        Matching catalog model row.
+        The catalog row, or ``None`` when it is not cached yet and the
+        catalog is unreachable: inference then serves without logging.
 
     Raises:
-        ModelNotFound: The bundle id is not a catalog model.
+        ModelNotFound: The catalog answered and the bundle id is not in it.
     """
+    if bundle.catalog is not None:
+        return bundle.catalog
     try:
-        return get_model_by_id(session, bundle.model_id)
+        row = get_model_by_id(session, bundle.model_id)
     except (ModelNotFoundError, ValueError) as exc:
         raise ModelNotFound(
             f"Catalog model {bundle.model_id!r} for bundle "
             f"{bundle.name}/{bundle.version} was not found"
         ) from exc
+    except SQLAlchemyError as exc:
+        _rollback_quietly(session)
+        logger.warning(
+            "Catalog unreachable resolving %s/%s (%s); serving without a catalog row",
+            bundle.name,
+            bundle.version,
+            type(exc).__name__,
+        )
+        return None
+    bundle.catalog = CatalogEntry(id=row.id, name=row.name, alias=row.alias)
+    return bundle.catalog
+
+
+def resolve_catalog_rows(session: Session, bundles: list[LoadedBundle]) -> None:
+    """Cache each bundle's catalog row at startup (G5).
+
+    Bundles without a catalog row only log a warning: their requests return
+    404, as before. When the catalog is unreachable, rows stay unresolved and
+    the first request to each bundle tries again.
+
+    Args:
+        session: Open catalog session.
+        bundles: Loaded serving bundles.
+    """
+    for bundle in bundles:
+        try:
+            require_catalog_for_bundle(session, bundle)
+        except ModelNotFound as exc:
+            logger.warning("%s; requests to it return 404", exc)
+
+
+def _rollback_quietly(session: Session) -> None:
+    """Roll back after a database error without raising a second one."""
+    try:
+        session.rollback()
+    except SQLAlchemyError:
+        logger.debug("Rollback after a catalog error also failed", exc_info=True)
 
 
 def lookup_idempotent_inference(
@@ -398,19 +433,30 @@ def lookup_idempotent_inference(
     request_id: str | None,
     idempotency_key: str | None,
 ) -> tuple[Prediction, ModelRecord] | None:
-    """Return ``(prediction, catalog row)`` when a retry should short-circuit."""
-    existing = find_idempotent_prediction(
-        session,
-        model_id=model_id,
-        request_id=request_id,
-        idempotency_key=idempotency_key,
-    )
-    if existing is None:
-        return None
+    """Return ``(prediction, catalog row)`` when a retry should short-circuit.
+
+    Best effort (G5): when the catalog is unreachable the lookup is skipped,
+    and the request runs inference again rather than failing.
+    """
     try:
+        existing = find_idempotent_prediction(
+            session,
+            model_id=model_id,
+            request_id=request_id,
+            idempotency_key=idempotency_key,
+        )
+        if existing is None:
+            return None
         catalog = get_model_by_id(session, model_id)
     except ModelNotFoundError as exc:
         raise ModelNotFound(str(exc)) from exc
+    except SQLAlchemyError as exc:
+        _rollback_quietly(session)
+        logger.warning(
+            "Idempotent replay lookup skipped, catalog unreachable (%s)",
+            type(exc).__name__,
+        )
+        return None
     return existing, catalog
 
 
@@ -425,15 +471,27 @@ def log_inference_prediction(
     idempotency_key: str | None,
     job_id: str | None = None,
     source: str = "api",
-) -> tuple[Prediction, bool]:
+) -> tuple[Prediction | None, bool]:
     """Persist an inference result; ``created`` is False on idempotent replay.
 
     ``job_id`` and ``source="batch"`` tag rows written by batch jobs (G11).
     The correlation id comes from :func:`get_request_id`; the batch worker
     sets it from the request that submitted the job.
+
+    The write is best effort (G5): when the catalog is unreachable, it logs a
+    warning, counts ``prediction_log_failures_total`` and returns no row, so
+    the request (or batch item) still answers.
     """
     catalog = require_catalog_for_bundle(session, bundle)
-    session_wrap = bundle.session_for()
+    if catalog is None:
+        _record_log_failure(bundle, "catalog row unresolved")
+        return None, True
+    used = prediction.get("format")
+    session_wrap = (
+        bundle.sessions[used]
+        if used in bundle.sessions
+        else next(iter(bundle.sessions.values()))
+    )
     payload = PredictionCreate(
         model_id=catalog.id,
         model_name=bundle.name,
@@ -453,6 +511,21 @@ def log_inference_prediction(
         raise ModelNotFound(str(exc)) from exc
     except ValueError as exc:
         raise InvalidRequest(str(exc)) from exc
+    except SQLAlchemyError as exc:
+        _rollback_quietly(session)
+        _record_log_failure(bundle, type(exc).__name__)
+        return None, True
+
+
+def _record_log_failure(bundle: LoadedBundle, reason: str) -> None:
+    """Warn and count a prediction log write that did not happen."""
+    inc_prediction_log_failure(model=bundle.name)
+    logger.warning(
+        "Prediction for %s/%s not logged (%s); serving the result anyway",
+        bundle.name,
+        bundle.version,
+        reason,
+    )
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
@@ -614,10 +687,23 @@ def _map_letterbox_to_original(
 
 
 def _set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> None:
-    """Record model, version and format on request state for the access log."""
+    """Record model, version and format on request state for the access log.
+
+    The format is the one expected before the run; :func:`_set_access_log_result`
+    replaces it with the format that answered.
+    """
     request.state.model = bundle.name
     request.state.version = bundle.version
-    request.state.format = bundle.session_for().format
+    request.state.format = serving_format(bundle)
+
+
+def _set_access_log_result(
+    request: RequestWithState, prediction: dict[str, Any]
+) -> None:
+    """Record the format that answered, and whether it was a fallback (G5)."""
+    if prediction.get("format"):
+        request.state.format = prediction["format"]
+    request.state.degraded = bool(prediction.get("degraded", False))
 
 
 def run_inference(
@@ -668,7 +754,8 @@ def run_inference(
         _set_access_log_fields(request, bundle)
     catalog = require_catalog_for_bundle(session, bundle)
     replay = None
-    if (request_id or "").strip() or (idempotency_key or "").strip():
+    has_retry_key = (request_id or "").strip() or (idempotency_key or "").strip()
+    if catalog is not None and has_retry_key:
         replay = lookup_idempotent_inference(
             session,
             model_id=str(catalog.id),
@@ -680,6 +767,8 @@ def run_inference(
         return response_from_replay(row=row, catalog=catalog)
 
     prediction, confidence, latency_ms = run(bundle, image)
+    if request is not None:
+        _set_access_log_result(request, prediction)
     row, created = log_inference_prediction(
         session,
         bundle=bundle,
@@ -698,7 +787,7 @@ def run_inference(
         prediction=prediction,
         confidence=confidence,
         latency_ms=latency_ms,
-        prediction_id=row.id,
-        request_id=row.request_id,
-        alias=catalog.alias,
+        prediction_id=row.id if row is not None else None,
+        request_id=row.request_id if row is not None else request_id,
+        alias=catalog.alias if catalog is not None else None,
     )

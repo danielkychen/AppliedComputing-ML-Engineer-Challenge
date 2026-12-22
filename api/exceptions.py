@@ -57,6 +57,7 @@ class APIError(Exception):
         *,
         code: str | None = None,
         status_code: int | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Create an API error.
 
@@ -64,9 +65,11 @@ class APIError(Exception):
             message: User-facing explanation of the failure.
             code: Machine-readable code; defaults to the class ``code``.
             status_code: HTTP status; defaults to the class ``status_code``.
+            headers: Extra response headers, for example ``Retry-After``.
         """
         super().__init__(message)
         self.message = message
+        self.headers = dict(headers) if headers else None
         if code is not None:
             self.code = code
         if status_code is not None:
@@ -220,6 +223,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 message=exc.message,
                 request_id=resolve_request_id(request),
             ),
+            headers=exc.headers,
         )
 
     @app.exception_handler(StarletteHTTPException)

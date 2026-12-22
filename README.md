@@ -570,7 +570,7 @@ curl -s 'http://127.0.0.1:8000/api/v1/catalog/predictions?model_id=<uuid>' | jq 
 ```bash
 make db-up && make db-init && make dataset-seed
 make api-up
-curl -s http://127.0.0.1:8000/health | jq .   # {"status":"ok","database":"ok"}
+curl -s http://127.0.0.1:8000/health | jq .   # status, database, redis, models, warnings
 
 # Train inserts a model_records row (still logs MLflow as telemetry).
 make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet.yml

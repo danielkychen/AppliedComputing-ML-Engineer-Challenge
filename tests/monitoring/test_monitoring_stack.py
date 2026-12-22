@@ -297,7 +297,17 @@ def test_dashboard_covers_required_series() -> None:
         "cache_requests_total",
         "rate_limit_rejections_total",
         "batch_queue_depth",
+        "model_version_unavailable",
+        "model_breaker_open",
     } <= used
+
+
+def test_breaker_alert_uses_the_per_worker_version_gauge() -> None:
+    """G5: availability is decided per worker, never by merging format gauges."""
+    [rule] = [rule for rule in _alert_rules() if rule["alert"] == "ModelBreakerOpen"]
+    metrics = _parse_promql(rule["expr"])[0]
+    assert set(metrics) == {"model_version_unavailable"}
+    assert monitoring.MODEL_VERSION_UNAVAILABLE._multiprocess_mode == "livemax"
 
 
 def test_grafana_provisioning_points_at_prometheus() -> None:

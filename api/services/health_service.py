@@ -1,0 +1,203 @@
+"""Health report for ``/health``: models, catalog database and Redis (G5).
+
+The overall status is:
+
+- ``unavailable`` when models are loaded and none of them can serve;
+- ``degraded`` when any model serves a fallback format or cannot serve, or
+  the catalog database or Redis is unreachable;
+- ``ok`` otherwise.
+
+A disabled catalog database is a deployment choice, not a degradation.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Literal
+
+import redis.asyncio as redis_asyncio
+from redis.exceptions import RedisError
+
+from api.services.fallback import ServingStatus, publish_version_state
+from api.services.model_service import ModelService
+from models.db.session import ping_db
+from models.db.settings import DatabaseSettings
+
+logger = logging.getLogger(__name__)
+
+PING_TIMEOUT_SECONDS = 0.5
+
+DatabaseState = Literal["ok", "disabled", "unreachable"]
+RedisState = Literal["ok", "unreachable"]
+OverallStatus = Literal["ok", "degraded", "unavailable"]
+
+
+@dataclass(frozen=True)
+class ModelHealth:
+    """Serving status of one model version.
+
+    Attributes:
+        model: Bundle name.
+        version: Bundle version.
+        status: ``ok``, ``degraded`` or ``unavailable``.
+        format: Format the next request would use, or ``None``.
+        default_format: The version's configured default format.
+        retry_after_seconds: Seconds until a breaker turns half-open, when
+            the version is unavailable.
+        reasons: Why formats are skipped, empty when ``ok``.
+    """
+
+    model: str
+    version: str
+    status: ServingStatus
+    format: str | None
+    default_format: str
+    retry_after_seconds: int | None
+    reasons: list[str]
+
+
+@dataclass(frozen=True)
+class HealthReport:
+    """Combined health of models, the catalog database and Redis.
+
+    Attributes:
+        status: Overall ``ok``, ``degraded`` or ``unavailable``.
+        database: ``ok``, ``disabled`` or ``unreachable``.
+        redis: ``ok`` or ``unreachable``.
+        models: One entry per loaded model version.
+        warnings: Human-readable notes on what is degraded.
+    """
+
+    status: OverallStatus
+    database: DatabaseState
+    redis: RedisState
+    models: list[ModelHealth]
+    warnings: list[str]
+
+
+def check_database(settings: DatabaseSettings) -> DatabaseState:
+    """Ping the catalog database with ``SELECT 1``.
+
+    Args:
+        settings: Catalog database settings loaded at startup.
+
+    Returns:
+        ``disabled`` when the catalog is off, else ``ok`` or ``unreachable``.
+    """
+    if not settings.enabled:
+        return "disabled"
+    try:
+        ping_db(settings)
+    except Exception as exc:  # noqa: BLE001 — any driver failure is "unreachable"
+        logger.warning("Health: catalog database unreachable (%s)", type(exc).__name__)
+        return "unreachable"
+    return "ok"
+
+
+async def check_redis(url: str, *, timeout: float = PING_TIMEOUT_SECONDS) -> RedisState:
+    """Ping Redis with a short timeout.
+
+    Args:
+        url: Redis URL from ``REDIS_URL``.
+        timeout: Connect, read and overall timeout in seconds.
+
+    Returns:
+        ``ok`` or ``unreachable``.
+    """
+    client = redis_asyncio.Redis.from_url(
+        url, socket_connect_timeout=timeout, socket_timeout=timeout
+    )
+    try:
+        await asyncio.wait_for(client.ping(), timeout=timeout)
+    except (RedisError, OSError, TimeoutError) as exc:
+        logger.warning("Health: Redis unreachable (%s)", type(exc).__name__)
+        return "unreachable"
+    finally:
+        await client.aclose()
+    return "ok"
+
+
+def model_health(service: ModelService | None) -> list[ModelHealth]:
+    """Return the serving status of every loaded model version.
+
+    Also refreshes this worker's ``model_version_unavailable`` gauge, so a
+    version whose cool-down has passed stops reading as unavailable even
+    before its next request.
+
+    Args:
+        service: The model registry, or ``None`` before startup loads it.
+
+    Returns:
+        One entry per loaded bundle, sorted by name then version.
+    """
+    if service is None:
+        return []
+    entries: list[ModelHealth] = []
+    for bundle in service.bundles:
+        status = publish_version_state(bundle)
+        entries.append(
+            ModelHealth(
+                model=bundle.name,
+                version=bundle.version,
+                status=status.status,
+                format=status.format,
+                default_format=bundle.default_format,
+                retry_after_seconds=status.retry_after_seconds,
+                reasons=status.reasons,
+            )
+        )
+    return entries
+
+
+def build_health_report(
+    *,
+    database: DatabaseState,
+    redis: RedisState,
+    models: list[ModelHealth],
+) -> HealthReport:
+    """Combine component checks into one report with an overall status.
+
+    Args:
+        database: Result of :func:`check_database`.
+        redis: Result of :func:`check_redis`.
+        models: Result of :func:`model_health`.
+
+    Returns:
+        The health report.
+    """
+    warnings: list[str] = []
+    if database == "unreachable":
+        warnings.append(
+            "catalog database unreachable: inference serves without logging "
+            "predictions or replaying idempotent requests"
+        )
+    if redis == "unreachable":
+        warnings.append(
+            "redis unreachable: rate limits count per worker in memory and "
+            "Redis-backed features are off"
+        )
+    for entry in models:
+        if entry.status == "ok":
+            continue
+        label = f"{entry.model}/{entry.version}"
+        detail = "; ".join(entry.reasons)
+        if entry.status == "degraded":
+            warnings.append(f"{label} serving fallback format {entry.format}: {detail}")
+        else:
+            warnings.append(f"{label} unavailable: {detail}")
+
+    if models and all(entry.status == "unavailable" for entry in models):
+        status: OverallStatus = "unavailable"
+    elif warnings:
+        status = "degraded"
+    else:
+        status = "ok"
+    return HealthReport(
+        status=status,
+        database=database,
+        redis=redis,
+        models=models,
+        warnings=warnings,
+    )

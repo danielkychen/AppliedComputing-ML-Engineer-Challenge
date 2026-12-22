@@ -430,12 +430,18 @@ def test_api_conflict_and_not_found(api_client: TestClient, catalog_db: Path) ->
     assert missing.status_code == 404
 
 
-def test_api_health(api_client: TestClient) -> None:
+async def _redis_ok(_url: str, **_kwargs: object) -> str:
+    return "ok"
+
+
+def test_api_health(api_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("api.services.health_service.check_redis", _redis_ok)
     resp = api_client.get("/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
     assert body["database"] == "ok"
+    assert body["redis"] == "ok"
 
     versioned = api_client.get("/api/v1/health")
     assert versioned.status_code == 200
@@ -500,24 +506,24 @@ def test_api_disabled_when_database_disabled(
 def test_api_health_unreachable_db(
     catalog_db: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import api.main as api_main
+    """A database outage degrades health but keeps the instance in rotation (G5)."""
     from api.main import app
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr(api_main, "ping_db", boom)
+    monkeypatch.setattr("api.services.health_service.ping_db", boom)
+    monkeypatch.setattr("api.services.health_service.check_redis", _redis_ok)
     reset_engine()
     init_db(load_database_settings())
     with TestClient(app) as client:
         resp = client.get("/health", headers={"X-Request-ID": "health-down"})
     reset_engine()
-    assert resp.status_code == 503
-    error = resp.json()["error"]
-    assert error["code"] == "service_unavailable"
-    assert error["request_id"] == "health-down"
-    assert "unreachable" in error["message"]
-    assert "degraded" in error["message"]
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["database"] == "unreachable"
+    assert any("catalog database unreachable" in w for w in body["warnings"])
 
 
 def test_dataset_root_policy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

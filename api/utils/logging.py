@@ -49,6 +49,7 @@ ACCESS_LOG_FIELD_NAMES: Final[tuple[str, ...]] = (
     "model",
     "version",
     "format",
+    "degraded",
     "cache_hit",
     "user_tier",
 )
