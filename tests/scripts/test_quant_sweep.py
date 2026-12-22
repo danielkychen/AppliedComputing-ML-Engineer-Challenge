@@ -412,6 +412,44 @@ def test_letterbox_yolo_image_is_square_unit_tensor():
     assert float(tensor.min()) >= 0.0
 
 
+def test_letterbox_yolo_image_matches_serving_letterbox():
+    """INT8 calibration uses the same OpenCV letterbox as YOLO serving."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from api.services.inference_service import preprocess_image
+
+    rng = np.random.default_rng(29)
+    image = Image.fromarray(
+        rng.integers(0, 256, size=(50, 80, 3), dtype=np.uint8),
+        mode="RGB",
+    )
+    calibrated = letterbox_yolo_image(image, 64)
+    bundle = SimpleNamespace(
+        metadata={
+            "resize": {
+                "mode": "letterbox",
+                "height": 64,
+                "width": 64,
+                "fill": 114,
+            },
+            "normalize": {
+                "mean": [0.0, 0.0, 0.0],
+                "std": [1.0, 1.0, 1.0],
+                "max_pixel_value": 255.0,
+            },
+        }
+    )
+    served = preprocess_image(bundle, image).tensor[0]
+    np.testing.assert_allclose(
+        calibrated.numpy(),
+        served,
+        atol=1e-6,
+        rtol=0.0,
+    )
+
+
 def test_onnx_input_name_reads_graph_and_falls_back(tmp_path: Path):
     dummy = tmp_path / "dummy.onnx"
     dummy.write_bytes(b"not-onnx")

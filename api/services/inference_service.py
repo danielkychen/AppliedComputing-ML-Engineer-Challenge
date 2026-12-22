@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+import cv2
 import numpy as np
 from PIL import Image
 from sqlmodel import Session
@@ -51,7 +52,12 @@ class RequestWithState(Protocol):
 
 @dataclass(frozen=True)
 class LetterboxInfo:
-    """Letterbox scale and padding used to map boxes back to the source image."""
+    """Letterbox scale and padding used to map boxes back to the source image.
+
+    ``gain_x`` and ``gain_y`` are the rounded resize ratios Ultralytics uses
+    when scaling boxes. They are omitted only by older callers, which fall
+    back to ``scale``.
+    """
 
     scale: float
     pad_x: int
@@ -60,6 +66,8 @@ class LetterboxInfo:
     orig_height: int
     input_width: int
     input_height: int
+    gain_x: float | None = None
+    gain_y: float | None = None
 
 
 @dataclass(frozen=True)
@@ -129,8 +137,12 @@ def preprocess_image(bundle: LoadedBundle, image: Image.Image) -> PreprocessResu
         fill = int(resize.get("fill", 114))
         array, letterbox = _letterbox_rgb(rgb, height=height, width=width, fill=fill)
     else:
-        resampling = getattr(Image, "Resampling", Image).BILINEAR
-        resized = rgb.resize((width, height), resampling)
+        rgb_array = np.asarray(rgb, dtype=np.uint8)
+        resized = cv2.resize(
+            rgb_array,
+            (width, height),
+            interpolation=cv2.INTER_LINEAR,
+        )
         array = np.asarray(resized, dtype=np.float32)
 
     max_pixel = float(normalize.get("max_pixel_value", 255.0))
@@ -213,7 +225,7 @@ def run_detect(
     conf: float = 0.25,
     iou: float = 0.45,
 ) -> tuple[dict[str, Any], float | None, float]:
-    """Run detector ONNX inference with NumPy decode and NMS.
+    """Run detector ONNX inference with NumPy decode and OpenCV NMS.
 
     Args:
         bundle: Loaded object-detection bundle.
@@ -272,7 +284,7 @@ def decode_yolo_nms(
     letterbox: LetterboxInfo | None = None,
     max_det: int = 300,
 ) -> list[dict[str, Any]]:
-    """Decode a YOLO ONNX output tensor and apply class-aware NMS.
+    """Decode a YOLO ONNX output tensor and apply class-aware OpenCV NMS.
 
     Accepts Ultralytics-style outputs with shape ``(1, 4+nc, N)`` or
     ``(1, N, 4+nc)`` (xywh plus class scores).
@@ -430,25 +442,45 @@ def _letterbox_rgb(
     width: int,
     fill: int,
 ) -> tuple[np.ndarray, LetterboxInfo]:
-    """Letterbox an RGB image onto a ``height`` x ``width`` canvas."""
-    orig_w, orig_h = image.size
+    """Letterbox an RGB image onto a ``height`` x ``width`` canvas.
+
+    Matches Ultralytics inference ``LetterBox``: OpenCV linear resize,
+    scale-up of small images, centred padding with ``round(pad/2 ± 0.1)``,
+    and a constant fill (default 114). Box mapping uses the rounded
+    per-axis gains, not the unrounded ``scale``.
+    """
+    rgb = np.asarray(image, dtype=np.uint8)
+    orig_h, orig_w = rgb.shape[:2]
     scale = min(width / max(orig_w, 1), height / max(orig_h, 1))
-    new_w = max(1, int(round(orig_w * scale)))
-    new_h = max(1, int(round(orig_h * scale)))
-    resampling = getattr(Image, "Resampling", Image).BILINEAR
-    resized = image.resize((new_w, new_h), resampling)
-    canvas = Image.new("RGB", (width, height), (fill, fill, fill))
-    pad_x = (width - new_w) // 2
-    pad_y = (height - new_h) // 2
-    canvas.paste(resized, (pad_x, pad_y))
+    new_w = max(int(round(orig_w * scale)), 1)
+    new_h = max(int(round(orig_h * scale)), 1)
+    if (orig_w, orig_h) != (new_w, new_h):
+        rgb = cv2.resize(rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    dw = (width - new_w) / 2.0
+    dh = (height - new_h) / 2.0
+    top = int(round(dh - 0.1))
+    bottom = int(round(dh + 0.1))
+    left = int(round(dw - 0.1))
+    right = int(round(dw + 0.1))
+    canvas = cv2.copyMakeBorder(
+        rgb,
+        top,
+        bottom,
+        left,
+        right,
+        cv2.BORDER_CONSTANT,
+        value=(int(fill), int(fill), int(fill)),
+    )
     info = LetterboxInfo(
         scale=float(scale),
-        pad_x=int(pad_x),
-        pad_y=int(pad_y),
+        pad_x=int(left),
+        pad_y=int(top),
         orig_width=int(orig_w),
         orig_height=int(orig_h),
         input_width=int(width),
         input_height=int(height),
+        gain_x=float(new_w) / float(max(orig_w, 1)),
+        gain_y=float(new_h) / float(max(orig_h, 1)),
     )
     return np.asarray(canvas, dtype=np.float32), info
 
@@ -494,21 +526,14 @@ def _xywh_to_xyxy(boxes: np.ndarray) -> np.ndarray:
     return out
 
 
-def _box_iou(box: np.ndarray, boxes: np.ndarray) -> np.ndarray:
-    """Compute IoU between one box and many boxes (xyxy)."""
-    x1 = np.maximum(box[0], boxes[:, 0])
-    y1 = np.maximum(box[1], boxes[:, 1])
-    x2 = np.minimum(box[2], boxes[:, 2])
-    y2 = np.minimum(box[3], boxes[:, 3])
-    inter = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
-    area_a = max(0.0, float(box[2] - box[0])) * max(0.0, float(box[3] - box[1]))
-    area_b = np.maximum(0.0, boxes[:, 2] - boxes[:, 0]) * np.maximum(
-        0.0, boxes[:, 3] - boxes[:, 1]
-    )
-    union = area_a + area_b - inter
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ious = np.where(union > 0.0, inter / union, 0.0)
-    return np.nan_to_num(ious, nan=0.0, posinf=0.0, neginf=0.0)
+def _xyxy_to_tlwh(boxes: np.ndarray) -> np.ndarray:
+    """Convert corner xyxy boxes to top-left xywh for OpenCV NMS."""
+    out = np.empty_like(boxes)
+    out[:, 0] = boxes[:, 0]
+    out[:, 1] = boxes[:, 1]
+    out[:, 2] = boxes[:, 2] - boxes[:, 0]
+    out[:, 3] = boxes[:, 3] - boxes[:, 1]
+    return out
 
 
 def _nms_class_aware(
@@ -518,30 +543,41 @@ def _nms_class_aware(
     *,
     iou_thres: float,
 ) -> list[int]:
-    """Greedy per-class NMS returning kept indices into the sorted arrays."""
-    keep: list[int] = []
-    suppressed = np.zeros(boxes.shape[0], dtype=bool)
-    for idx in range(boxes.shape[0]):
-        if suppressed[idx]:
-            continue
-        keep.append(idx)
-        later = (~suppressed) & (np.arange(boxes.shape[0]) > idx)
-        same_class = np.where(later & (class_ids == class_ids[idx]))[0]
-        if same_class.size == 0:
-            continue
-        ious = _box_iou(boxes[idx], boxes[same_class])
-        suppressed[same_class[ious > float(iou_thres)]] = True
-    return keep
+    """Class-aware NMS via ``cv2.dnn.NMSBoxesBatched``.
+
+    OpenCV expects top-left ``xywh`` boxes. Kept indices are returned in
+    descending score order so callers can apply ``max_det``.
+    """
+    if boxes.shape[0] == 0:
+        return []
+    indices = cv2.dnn.NMSBoxesBatched(
+        _xyxy_to_tlwh(boxes),
+        scores.astype(np.float32, copy=False),
+        class_ids.astype(np.int32, copy=False),
+        0.0,
+        float(iou_thres),
+    )
+    keep = np.asarray(indices, dtype=np.int64).reshape(-1)
+    if keep.size == 0:
+        return []
+    order = np.argsort(-scores[keep], kind="stable")
+    return [int(idx) for idx in keep[order].tolist()]
 
 
 def _map_letterbox_to_original(
     box_xyxy: np.ndarray,
     letterbox: LetterboxInfo,
 ) -> np.ndarray:
-    """Map letterboxed xyxy coordinates back to the original image size."""
+    """Map letterboxed xyxy coordinates back to the original image size.
+
+    Divides by the rounded per-axis gains, matching
+    ``ultralytics.utils.ops.scale_boxes``.
+    """
     mapped = box_xyxy.copy()
-    mapped[[0, 2]] = (mapped[[0, 2]] - letterbox.pad_x) / max(letterbox.scale, 1e-6)
-    mapped[[1, 3]] = (mapped[[1, 3]] - letterbox.pad_y) / max(letterbox.scale, 1e-6)
+    gain_x = letterbox.scale if letterbox.gain_x is None else letterbox.gain_x
+    gain_y = letterbox.scale if letterbox.gain_y is None else letterbox.gain_y
+    mapped[[0, 2]] = (mapped[[0, 2]] - letterbox.pad_x) / max(gain_x, 1e-6)
+    mapped[[1, 3]] = (mapped[[1, 3]] - letterbox.pad_y) / max(gain_y, 1e-6)
     mapped[[0, 2]] = np.clip(mapped[[0, 2]], 0.0, float(letterbox.orig_width))
     mapped[[1, 3]] = np.clip(mapped[[1, 3]], 0.0, float(letterbox.orig_height))
     return mapped
