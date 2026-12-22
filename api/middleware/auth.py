@@ -27,9 +27,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, HTTPException, Security, status
+from fastapi.security import APIKeyHeader
 
 from api.deps import get_settings
+from api.openapi import API_KEY_DESCRIPTION, API_KEY_SCHEME_NAME
 from api.settings import (
     DEFAULT_TIER,
     ENV_API_KEY,
@@ -43,6 +45,17 @@ from api.settings import (
 
 API_KEY_HEADER = "X-API-Key"
 
+# FastAPI's security scheme reads the header and adds ``securitySchemes`` to
+# the OpenAPI spec, so ``/docs`` and the Postman collection know which routes
+# need the key. ``auto_error=False`` leaves the 401 and 503 to
+# ``require_api_key`` below.
+api_key_header = APIKeyHeader(
+    name=API_KEY_HEADER,
+    scheme_name=API_KEY_SCHEME_NAME,
+    description=API_KEY_DESCRIPTION,
+    auto_error=False,
+)
+
 __all__ = [
     "API_KEY_HEADER",
     "DEFAULT_TIER",
@@ -52,6 +65,7 @@ __all__ = [
     "ENV_API_KEYS_FILE",
     "KNOWN_TIERS",
     "ApiKeyIdentity",
+    "api_key_header",
     "configured_api_key",
     "hash_api_key",
     "load_api_key_store",
@@ -138,7 +152,7 @@ def resolve_api_key(
 
 def require_api_key(
     settings: Annotated[ApiSettings, Depends(get_settings)],
-    x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None,
+    x_api_key: Annotated[str | None, Security(api_key_header)] = None,
 ) -> ApiKeyIdentity:
     """Reject protected requests unless ``X-API-Key`` matches a configured key.
 

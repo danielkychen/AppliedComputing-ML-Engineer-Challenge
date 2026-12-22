@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,22 @@ class BatchUnavailable(APIError):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
 
+class ErrorDetail(BaseModel):
+    """The ``error`` object inside every error response."""
+
+    code: str = Field(description="Stable machine-readable error code")
+    message: str = Field(description="User-facing explanation, no stack trace")
+    request_id: str | None = Field(
+        description="Correlation id, also sent in the X-Request-ID header"
+    )
+
+
+class ErrorResponse(BaseModel):
+    """Body of every error response: ``{"error": {...}}``."""
+
+    error: ErrorDetail
+
+
 def error_body(
     *,
     code: str,
@@ -139,15 +156,11 @@ def error_body(
         request_id: Correlation id from G6 or ``X-Request-ID``.
 
     Returns:
-        Body shaped as ``{"error": {"code", "message", "request_id"}}``.
+        Body shaped as ``{"error": {"code", "message", "request_id"}}``,
+        the JSON form of :class:`ErrorResponse`.
     """
-    return {
-        "error": {
-            "code": code,
-            "message": message,
-            "request_id": request_id,
-        }
-    }
+    detail = ErrorDetail(code=code, message=message, request_id=request_id)
+    return ErrorResponse(error=detail).model_dump()
 
 
 def resolve_request_id(request: Request) -> str | None:

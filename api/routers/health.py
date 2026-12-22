@@ -16,7 +16,9 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from redis.asyncio import ConnectionPool
 
 from api.deps import get_database_settings, get_redis_pool
+from api.models import examples
 from api.models.schemas import HealthResponse, ModelHealthInfo
+from api.openapi import json_example, json_examples
 from api.services import health_service
 from models.db.settings import DatabaseSettings
 
@@ -28,7 +30,24 @@ DatabaseSettingsDep = Annotated[DatabaseSettings, Depends(get_database_settings)
 @router.get(
     "/health",
     response_model=HealthResponse,
-    responses={503: {"model": HealthResponse}},
+    responses={
+        status.HTTP_200_OK: json_examples(
+            {
+                "ok": ("Everything serves", examples.HEALTH_OK),
+                "degraded": (
+                    "A fallback format serves; database and Redis are down",
+                    examples.HEALTH_DEGRADED,
+                ),
+            }
+        ),
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": HealthResponse,
+            **json_example(
+                examples.HEALTH_UNAVAILABLE,
+                description="No loaded model can serve",
+            ),
+        },
+    },
 )
 async def health(
     request: Request,
@@ -37,6 +56,10 @@ async def health(
     database_settings: DatabaseSettingsDep,
 ) -> HealthResponse:
     """Report model, catalog database and Redis health.
+
+    Answers 200 while anything can serve (``ok`` or ``degraded``) and 503 only
+    when no loaded model can, so a degraded instance stays in rotation. Needs
+    no API key and is exempt from rate limits.
 
     The database ping runs in a worker thread and the Redis ping uses the
     shared async pool, both at the same time.
