@@ -24,6 +24,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Path,
     Request,
     Response,
     UploadFile,
@@ -41,7 +42,30 @@ from api.deps import (
 from api.exceptions import BatchUnavailable, InvalidImage, JobNotFound
 from api.middleware.auth import require_api_key
 from api.middleware.monitoring import set_batch_queue_depth
+from api.models import examples
 from api.models.batch import BatchJobResponse
+from api.models.forms import (
+    ClassifierNameField,
+    ConfField,
+    IouField,
+    LegacyNameField,
+    ModelIdField,
+    TopKField,
+    VersionField,
+)
+from api.openapi import (
+    BAD_ZIP,
+    BATCH_COUNT,
+    BATCH_TOO_LARGE,
+    BATCH_UNAVAILABLE,
+    DATABASE_DISABLED,
+    JOB_NOT_FOUND,
+    KEYED_ERRORS,
+    MODEL_NOT_FOUND,
+    VALIDATION_ERROR,
+    error_responses,
+    json_example,
+)
 from api.services.batch_service import (
     BATCH_QUEUE_NAME,
     BatchInput,
@@ -198,10 +222,30 @@ def _refresh_queue_depth(store: BatchJobStore) -> None:
     status_code=status.HTTP_200_OK,
     dependencies=[Depends(require_api_key)],
     responses={
+        status.HTTP_200_OK: json_example(
+            examples.BATCH_INLINE_RESPONSE,
+            description="Small batch processed inline; every result is in items",
+        ),
         status.HTTP_202_ACCEPTED: {
             "model": BatchJobResponse,
-            "description": "Batch queued; poll GET /api/v1/batch/{job_id}",
-        }
+            **json_example(
+                examples.BATCH_QUEUED_RESPONSE,
+                description=(
+                    "Batch queued; poll GET /api/v1/batch/{job_id} "
+                    "(also in the Location header)"
+                ),
+            ),
+        },
+        **error_responses(
+            *KEYED_ERRORS,
+            BATCH_COUNT,
+            BAD_ZIP,
+            BATCH_TOO_LARGE,
+            MODEL_NOT_FOUND,
+            VALIDATION_ERROR,
+            BATCH_UNAVAILABLE,
+            DATABASE_DISABLED,
+        ),
     },
 )
 def submit_batch(
@@ -219,28 +263,21 @@ def submit_batch(
         Literal["classify", "detect"],
         Form(description="Run every image through classify or detect"),
     ],
-    model_id: Annotated[
-        str | None,
-        Form(description="Optional catalog model UUID from bundle metadata"),
-    ] = None,
-    model: Annotated[
-        str | None,
-        Form(description="Serving model name, as listed by GET /api/v1/models"),
-    ] = None,
-    name: Annotated[str | None, Form(description="Older alias for model")] = None,
-    version: Annotated[
-        str | None,
-        Form(
-            description=(
-                "Serving model version; defaults to the pinned version, else the newest"
-            )
-        ),
-    ] = None,
-    top_k: Annotated[int, Form(ge=1, le=100, description="classify only")] = 5,
-    conf: Annotated[float, Form(ge=0.0, le=1.0, description="detect only")] = 0.25,
-    iou: Annotated[float, Form(ge=0.0, le=1.0, description="detect only")] = 0.45,
+    model_id: ModelIdField = None,
+    model: ClassifierNameField = None,
+    name: LegacyNameField = None,
+    version: VersionField = None,
+    top_k: TopKField = 5,
+    conf: ConfField = 0.25,
+    iou: IouField = 0.45,
 ) -> BatchJobResponse:
-    """Run a batch of images through one model, inline or on the worker."""
+    """Run a batch of images through one model, inline or on the worker.
+
+    Batches of up to ``BATCH_INLINE_MAX_IMAGES`` images (default 8) run in the
+    request and return 200 with every result. Larger batches return 202 with
+    a job id; poll ``GET /api/v1/batch/{job_id}``. One bad image fails only its
+    own item.
+    """
     limits = settings.upload_limits
     inputs = collect_batch_inputs(files, limits=limits)
     model_kind: ModelKind = (
@@ -321,9 +358,25 @@ def submit_batch(
     name="get_batch",
     response_model=BatchJobResponse,
     dependencies=[Depends(require_api_key)],
+    responses={
+        status.HTTP_200_OK: json_example(examples.BATCH_RUNNING_RESPONSE),
+        **error_responses(
+            *KEYED_ERRORS, JOB_NOT_FOUND, VALIDATION_ERROR, BATCH_UNAVAILABLE
+        ),
+    },
 )
-def get_batch(job_id: str, store: BatchStore) -> BatchJobResponse:
-    """Return a queued batch job's status, progress and results."""
+def get_batch(
+    job_id: Annotated[
+        str,
+        Path(description="Job id from POST /api/v1/batch", examples=[examples.JOB_ID]),
+    ],
+    store: BatchStore,
+) -> BatchJobResponse:
+    """Return a queued batch job's status, progress and results.
+
+    Results stay in Redis for ``BATCH_RESULT_TTL_SECONDS``; after that the job
+    returns 404.
+    """
     try:
         job = store.get_job(job_id)
     except redis.RedisError as exc:

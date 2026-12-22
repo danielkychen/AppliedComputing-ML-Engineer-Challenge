@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from api.models import examples
 from models.db.tables.datasets import DatasetCreate
 from models.db.tables.models import ModelAliasRequest
 from models.db.tables.predictions import PredictionBatchCreate, PredictionCreate
@@ -48,6 +49,8 @@ class HealthResponse(BaseModel):
     The status code is 200 for ``ok`` and ``degraded`` and 503 for
     ``unavailable``, so a degraded instance stays in rotation.
     """
+
+    model_config = ConfigDict(json_schema_extra={"examples": [examples.HEALTH_OK]})
 
     status: Literal["ok", "degraded", "unavailable"] = Field(
         description=(

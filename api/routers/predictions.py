@@ -5,12 +5,30 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Path,
+    Query,
+    Response,
+    status,
+)
 from sqlmodel import Session
 
 from api.deps import get_db_session
 from api.middleware.auth import require_api_key
+from api.models import examples
 from api.models.schemas import PredictionBatchCreate, PredictionCreate
+from api.openapi import (
+    DATABASE_DISABLED,
+    KEYED_ERRORS,
+    VALIDATION_ERROR,
+    ErrorExample,
+    error_responses,
+    json_example,
+)
 from models.db.repositories.datasets import DatasetNotFoundError
 from models.db.repositories.models import ModelNotFoundError
 from models.db.repositories.predictions import (
@@ -25,6 +43,19 @@ from models.db.tables.predictions import PredictionRead
 router = APIRouter(prefix="/predictions", tags=["predictions"])
 DbSession = Annotated[Session, Depends(get_db_session)]
 
+_ERRORS = (*KEYED_ERRORS, VALIDATION_ERROR, DATABASE_DISABLED)
+REFERENCE_NOT_FOUND = ErrorExample.http(
+    status.HTTP_404_NOT_FOUND,
+    summary="model_id or dataset_id is not in the catalog",
+    message=f"Model not found: id={examples.CLASSIFIER_MODEL_ID}",
+)
+PREDICTION_NOT_FOUND = ErrorExample.http(
+    status.HTTP_404_NOT_FOUND,
+    summary="No prediction with this id",
+    message=f"Prediction not found: id={examples.PREDICTION_ID}",
+)
+_REPLAYED = "Replayed: a row with this idempotency key or request id exists"
+
 
 def _read(row: Any) -> PredictionRead:
     return PredictionRead.model_validate(row)
@@ -35,9 +66,27 @@ def _read(row: Any) -> PredictionRead:
     response_model=PredictionRead,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_api_key)],
+    responses={
+        status.HTTP_200_OK: {
+            "model": PredictionRead,
+            **json_example(examples.PREDICTION_READ, description=_REPLAYED),
+        },
+        status.HTTP_201_CREATED: json_example(examples.PREDICTION_READ),
+        **error_responses(*_ERRORS, REFERENCE_NOT_FOUND),
+    },
 )
 def create_prediction(
-    payload: PredictionCreate,
+    payload: Annotated[
+        PredictionCreate,
+        Body(
+            openapi_examples={
+                "offline": {
+                    "summary": "Log an offline prediction",
+                    "value": examples.PREDICTION_CREATE,
+                }
+            }
+        ),
+    ],
     response: Response,
     session: DbSession,
 ) -> PredictionRead:
@@ -70,9 +119,30 @@ def _batch_status(results: list[tuple[object, bool]]) -> int:
     response_model=list[PredictionRead],
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_api_key)],
+    responses={
+        status.HTTP_200_OK: {
+            "model": list[PredictionRead],
+            **json_example(
+                [examples.PREDICTION_READ],
+                description="Every item replayed an existing row",
+            ),
+        },
+        status.HTTP_201_CREATED: json_example([examples.PREDICTION_READ]),
+        **error_responses(*_ERRORS, REFERENCE_NOT_FOUND),
+    },
 )
 def create_predictions_batch(
-    payload: PredictionBatchCreate,
+    payload: Annotated[
+        PredictionBatchCreate,
+        Body(
+            openapi_examples={
+                "two_items": {
+                    "summary": "Log two predictions in one transaction",
+                    "value": examples.PREDICTION_BATCH_CREATE,
+                }
+            }
+        ),
+    ],
     response: Response,
     session: DbSession,
 ) -> list[PredictionRead]:
@@ -102,6 +172,10 @@ def create_predictions_batch(
     "",
     response_model=list[PredictionRead],
     dependencies=[Depends(require_api_key)],
+    responses={
+        status.HTTP_200_OK: json_example([examples.PREDICTION_READ]),
+        **error_responses(*_ERRORS),
+    },
 )
 def list_logged_predictions(
     session: DbSession,
@@ -135,9 +209,13 @@ def list_logged_predictions(
     "/{prediction_id}",
     response_model=PredictionRead,
     dependencies=[Depends(require_api_key)],
+    responses={
+        status.HTTP_200_OK: json_example(examples.PREDICTION_READ),
+        **error_responses(*_ERRORS, PREDICTION_NOT_FOUND),
+    },
 )
 def get_prediction(
-    prediction_id: uuid.UUID,
+    prediction_id: Annotated[uuid.UUID, Path(examples=[examples.PREDICTION_ID])],
     session: DbSession,
 ) -> PredictionRead:
     """Fetch one prediction by id. Requires ``X-API-Key``."""

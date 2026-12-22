@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from api.models import examples
 from api.services.model_service import CatalogEntry, LoadedBundle, ModelSummary
 from models.db.tables.models import ModelRecord
 from models.db.tables.predictions import Prediction
@@ -14,6 +15,10 @@ from models.db.tables.predictions import Prediction
 
 class InferenceResponse(BaseModel):
     """JSON body returned by ``/api/v1/classify`` and ``/api/v1/detect``."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [examples.CLASSIFY_RESPONSE]}
+    )
 
     model_id: UUID | None = None
     model_name: str
@@ -170,6 +175,10 @@ class ModelInfo(BaseModel):
 
 class ModelListResponse(BaseModel):
     """JSON body returned by ``GET /api/v1/models``."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [examples.MODEL_LIST_RESPONSE]}
+    )
 
     models: list[ModelInfo]
     cached: bool = Field(
