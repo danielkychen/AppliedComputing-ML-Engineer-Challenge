@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Applied Computing ML Catalog API",
-    "description": "Image classification and object detection on ONNX Runtime, with batch jobs,\nmodel versions, a model catalog and a prediction log.\n\n* **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,\n  datasets and catalog models, and the health check, need no key.\n* **Errors:** every error has the body\n  `{\"error\": {\"code\", \"message\", \"request_id\"}}`.\n* **Guide:** `docs/api/README.md` covers tiers and rate limits, the batch\n  flow, caching, fallbacks and model versions, with `curl` examples.\n",
+    "description": "Image classification, object detection and image similarity search on ONNX\nRuntime, with batch jobs, model versions, a model catalog and a prediction log.\n\n* **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,\n  datasets and catalog models, and the health check, need no key.\n* **Errors:** every error has the body\n  `{\"error\": {\"code\", \"message\", \"request_id\"}}`.\n* **Guide:** `docs/api/README.md` covers tiers and rate limits, the batch\n  flow, caching, fallbacks and model versions, with `curl` examples.\n",
     "version": "0.1.0",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
@@ -294,6 +294,70 @@
                   "description": "A retry with the same key replays the stored prediction instead of running inference again",
                   "type": "text",
                   "value": "",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is documented in the OpenAPI spec\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 400, 401, 404, 413, 415, 422, 429, 503]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Similar Images",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/similar",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "similar"
+              ]
+            },
+            "description": "Return the ``k`` catalog images most similar to the uploaded image.\n\nThe image is embedded with the index's embedder (the penultimate layer of\nthe classifier) and compared by cosine similarity with every catalog\nimage. Pick the index with ``model`` (required when several are loaded)\nand optionally ``version``. Each neighbour has its image id, score, and\nclass id and name. ``cached`` is true for a result-cache hit and\n``degraded`` when a fallback format answered.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "description": "RGB query image",
+                  "type": "file",
+                  "src": "docs/api/sample.jpg"
+                },
+                {
+                  "key": "model",
+                  "description": "Serving model name, as listed by GET /api/v1/models",
+                  "type": "text",
+                  "value": "efficientnet_b0_tiny_imagenet_similarity",
+                  "disabled": false
+                },
+                {
+                  "key": "version",
+                  "description": "Serving model version; defaults to the pinned version, else the newest",
+                  "type": "text",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "k",
+                  "description": "Similarity: number of nearest catalog images to return (fewer when the index is smaller)",
+                  "type": "text",
+                  "value": "10",
                   "disabled": true
                 }
               ]

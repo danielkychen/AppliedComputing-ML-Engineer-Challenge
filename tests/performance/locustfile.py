@@ -1,13 +1,14 @@
-"""Locust load test for ``/api/v1/classify``, ``/api/v1/detect`` and ``/batch``.
+"""Locust load test for classify, detect, similar and batch requests.
 
 Run it through ``make load-test`` (``scripts/run_load_test.py``), which runs
 Locust headless once per image mode and writes CSV and HTML results under
 ``benchmarks/load/``. Settings come from ``LOAD_*`` environment variables;
 see :mod:`tests.performance.load_support`.
 
-Each simulated user loops over three weighted tasks: classify (6), detect (3)
-and an inline batch of ``LOAD_BATCH_SIZE`` classify images (1). Requests are
-named by endpoint and model, so the Locust tables show latency per model.
+Each simulated user loops over four weighted tasks: classify (6), detect (3),
+similar (2; skipped when no similarity index is loaded) and an inline batch of
+``LOAD_BATCH_SIZE`` classify images (1). Requests are named by endpoint and
+model, so the Locust tables show latency per model.
 For smoke tests, ``LOAD_SEQUENTIAL=1`` swaps in a user that sends a fixed
 sequence over every model and then ends the run.
 
@@ -45,6 +46,7 @@ from tests.performance.load_support import (  # noqa: E402
     DETECT_PATH,
     METRICS_PATH,
     MODELS_PATH,
+    SIMILAR_PATH,
     ImageSource,
     LoadConfig,
     cache_counts,
@@ -65,11 +67,14 @@ _CACHED: Counter[str] = Counter()
 _ANSWERED: Counter[str] = Counter()
 _METRICS_AT_START: dict[str, float] | None = None
 # Models each task rotates through; filled from GET /api/v1/models when the
-# LOAD_*_MODELS settings are blank. ``(None,)`` lets the API pick.
+# LOAD_*_MODELS settings are blank. ``(None,)`` lets the API pick; an empty
+# similarity list means no index is loaded, so ``/similar`` is not called.
 _MODELS: dict[str, tuple[str | None, ...]] = {
     "classification": CONFIG.classify_models,
     "object_detection": CONFIG.detect_models,
+    "similarity": CONFIG.similar_models,
 }
+_OPTIONAL_KINDS = frozenset({"similarity"})
 
 
 def _discover_models(base_url: str) -> bool:
@@ -90,14 +95,14 @@ def _discover_models(base_url: str) -> bool:
         listed = models_by_task(response.json())
     except (requests.RequestException, ValueError) as exc:
         _logger.error(
-            "could not list models from %s (%s); set LOAD_CLASSIFY_MODELS and "
-            "LOAD_DETECT_MODELS to run without discovery",
+            "could not list models from %s (%s); set LOAD_CLASSIFY_MODELS, "
+            "LOAD_DETECT_MODELS and LOAD_SIMILAR_MODELS to run without discovery",
             MODELS_PATH,
             exc,
         )
         return False
     for kind in blank:
-        _MODELS[kind] = listed.get(kind) or (None,)
+        _MODELS[kind] = listed.get(kind) or (() if kind in _OPTIONAL_KINDS else (None,))
     _logger.info("load-test models: %s", _MODELS)
     return True
 
@@ -209,7 +214,7 @@ class _ApiClient(HttpUser):
         return field, ("load.jpg", IMAGES.next(), "image/jpeg")
 
     def send(self, path: str, model: str | None) -> None:
-        """POST one request for ``path`` (classify, detect or batch)."""
+        """POST one request for ``path`` (classify, detect, similar or batch)."""
         data = {"model": model} if model else {}
         if path == BATCH_PATH:
             data["task"] = "classify"
@@ -220,9 +225,9 @@ class _ApiClient(HttpUser):
 
 
 class ApiUser(_ApiClient):
-    """Simulated client calling classify, detect and batch in a closed loop.
+    """Simulated client calling classify, detect, similar and batch in a loop.
 
-    Tasks are weighted 6:3:1 and picked at random; each task rotates through
+    Tasks are weighted 6:3:2:1 and picked at random; each task rotates through
     the models for its endpoint. Disabled when ``LOAD_SEQUENTIAL`` is set.
     """
 
@@ -232,6 +237,8 @@ class ApiUser(_ApiClient):
         """Give each user its own rotation through the models of each task."""
         self._classify_models = itertools.cycle(_MODELS["classification"] or (None,))
         self._detect_models = itertools.cycle(_MODELS["object_detection"] or (None,))
+        similar = _MODELS["similarity"]
+        self._similar_models = itertools.cycle(similar) if similar else None
 
     @task(6)
     def classify(self) -> None:
@@ -242,6 +249,12 @@ class ApiUser(_ApiClient):
     def detect(self) -> None:
         """POST one image to ``/api/v1/detect``."""
         self.send(DETECT_PATH, next(self._detect_models))
+
+    @task(2)
+    def similar(self) -> None:
+        """POST one image to ``/api/v1/similar`` when an index is loaded."""
+        if self._similar_models is not None:
+            self.send(SIMILAR_PATH, next(self._similar_models))
 
     @task(1)
     def batch(self) -> None:
@@ -267,6 +280,7 @@ class SequentialApiUser(_ApiClient):
                 _MODELS["classification"],
                 _MODELS["object_detection"],
                 CONFIG.sequence_rounds,
+                similarity=tuple(m for m in _MODELS["similarity"] if m),
             )
         )
 

@@ -541,6 +541,7 @@ def test_serve_group_holds_runtime_packages_and_no_torch() -> None:
         "alembic",
         "redis",
         "limits",  # R4 rate limiter
+        "scikit-learn",  # G14 similarity index
         "celery",  # G11 worker
         "kombu",  # celery's Redis transport
         "uvloop",  # from the uvicorn[standard] extra
@@ -558,6 +559,7 @@ def test_serve_group_holds_runtime_packages_and_no_torch() -> None:
         "limits",
         "celery",
         "kombu",
+        "sklearn",
     } <= imports
     assert "torch" not in imports
 
@@ -572,6 +574,8 @@ def test_ml_api_dockerfile_installs_serve_group_and_copies_api_files() -> None:
             "configs/database.yml",
             "models/__init__.py",
             "models/serving_metadata.py",
+            "models/similarity/__init__.py",
+            "models/similarity/index.py",
             "models/db",
             "api",
         ]

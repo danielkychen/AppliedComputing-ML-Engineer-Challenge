@@ -18,49 +18,14 @@ from starlette.responses import PlainTextResponse, StreamingResponse
 
 from api.middleware.request_logging import RequestLoggingMiddleware
 from api.utils.logging import (
-    ACCESS_LOGGER_NAME,
     REQUEST_ID_HEADER,
     JsonFormatter,
-    RequestIdFilter,
     get_request_id,
     normalize_incoming_request_id,
     request_id_ctx,
     setup_logging,
 )
 from tests.api.bundle_fixtures import solid_jpeg
-
-
-@pytest.fixture
-def access_log_capture() -> Any:
-    """Capture ``api.access`` records with the JSON formatter applied."""
-    records: list[logging.LogRecord] = []
-    stream = io.StringIO()
-    handler = logging.StreamHandler(stream)
-    handler.setFormatter(JsonFormatter())
-    handler.addFilter(RequestIdFilter())
-
-    class _Collect(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    collect = _Collect()
-    logger = logging.getLogger(ACCESS_LOGGER_NAME)
-    previous_level = logger.level
-    previous_propagate = logger.propagate
-    previous_disabled = logger.disabled
-    logger.disabled = False
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    logger.addHandler(handler)
-    logger.addHandler(collect)
-    try:
-        yield logger, records, stream
-    finally:
-        logger.removeHandler(handler)
-        logger.removeHandler(collect)
-        logger.setLevel(previous_level)
-        logger.propagate = previous_propagate
-        logger.disabled = previous_disabled
 
 
 def _build_probe_app() -> FastAPI:

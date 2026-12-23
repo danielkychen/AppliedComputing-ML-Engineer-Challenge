@@ -1,7 +1,7 @@
 # API guide
 
-The ML API serves image classification and object detection on ONNX Runtime,
-with batch jobs, model versions, a result cache, fallbacks, a model catalog and
+The ML API serves image classification, object detection and image similarity
+search on ONNX Runtime, with batch jobs, model versions, a result cache, fallbacks, a model catalog and
 a prediction log. This guide covers how to call it. Each section links to the
 code for the details.
 
@@ -38,7 +38,7 @@ SHA-256 hashes, each with a tier, and the tier sets the rate limit. Code:
 - `GET /api/v1/catalog/datasets...` and `GET /api/v1/catalog/models...` (reads)
 - `GET /api/v1/metrics`, which the gateway blocks (see [Metrics](#metrics))
 
-Every other route needs a key: classify, detect, batch, catalog writes, and
+Every other route needs a key: classify, detect, similar, batch, catalog writes, and
 every `/api/v1/catalog/predictions` route (the prediction log is private).
 In `/docs` these routes show a lock; click **Authorize** to set the key.
 
@@ -87,6 +87,7 @@ format.
 | `GET /api/v1/models` | no | Serving models, versions, formats and metrics |
 | `POST /api/v1/classify` | yes | Classify one image |
 | `POST /api/v1/detect` | yes | Detect objects in one image |
+| `POST /api/v1/similar` | yes | The catalog images most similar to one image |
 | `POST /api/v1/batch` | yes | Many images through one model |
 | `GET /api/v1/batch/{job_id}` | yes | Status and results of a queued batch |
 | `GET, POST /api/v1/catalog/datasets` | write | List or register datasets |
@@ -131,6 +132,24 @@ Both return the model, `version` and `variant` (format) that answered, the
 latency, the prediction, and the flags `cached` and `degraded`. Send
 `idempotency_key` (or `request_id`) to make a retry replay the stored
 prediction instead of running inference again.
+
+**Similar images** (G14). `k` (1 to 100, default 10) sets how many catalog
+images come back, most similar first; `model` picks the similarity index when
+several are loaded:
+
+```bash
+curl -s "$BASE/api/v1/similar" -H "X-API-Key: $API_KEY" \
+  -F file=@docs/api/sample.jpg \
+  -F model=efficientnet_b0_tiny_imagenet_similarity -F k=5
+```
+
+Each neighbour has its `rank`, `image_id` (the path under the dataset root),
+cosine `score` (1 is identical), and class `label` and `label_name`. The
+response also names the index `version`, the embedder `variant`, the
+`index_size`, and the flags `cached` and `degraded`. Similarity queries are not
+written to the prediction log. With no index loaded the route answers 404
+`model_not_found`. See [Similarity indexes](#similarity-indexes) for how an
+index is served.
 
 **Batch** (see [Batch jobs](#batch-jobs)):
 
@@ -248,7 +267,7 @@ If Redis or the broker is down, a queued batch answers 503 `batch_unavailable`.
 size, load state and the validate metrics from its bundle
 ([`api/services/model_service.py`](../../api/services/model_service.py), G4).
 
-- Send `model` and optionally `version` on classify, detect and batch.
+- Send `model` and optionally `version` on classify, detect, similar and batch.
 - Without `version`, the model's `default_version` answers: the version pinned
   in `SERVING_VERSION_PINS` (for example `resnet50_cifar100=2`), else the
   newest loaded version.
@@ -260,12 +279,35 @@ size, load state and the validate metrics from its bundle
 - `SERVING_FORMAT_OVERRIDES` (for example `yolov8n=int8`) changes a model's
   default format.
 
+### Similarity indexes
+
+A similarity index is served like any other model
+([`api/services/model_service.py`](../../api/services/model_service.py), G14).
+`make similarity` (Part 1 F5) writes the index directory; copy it whole into
+the bundles directory as `<name>/<version>/`, for example:
+
+```bash
+cp -r models/artifacts/efficientnet_b0_tiny_imagenet/similarity/index \
+  serving/models/efficientnet_b0_tiny_imagenet_similarity/1
+```
+
+The API finds it by its `index.json` (classifier and detector bundles have a
+`metadata.json` instead), loads the index with
+`models.similarity.index.load_similarity_index`, and loads the embedder graphs
+`model_fp32.onnx` and `model_int8.onnx` next to it. Queries go through the
+index's `preprocessing` block and the FP32 embedder by default, because the
+index holds FP32 embeddings. `SERVING_FORMAT_OVERRIDES=<name>=int8` switches
+queries to the INT8 embedder; if that graph fails, FP32 answers with
+`degraded: true`. `GET /api/v1/models` lists the index with task
+`similarity`; its `model_id` is the catalog id of the checkpoint the embedder
+came from. Restart the API after adding an index.
+
 ## Caching
 
 With Redis up, results are cached
 ([`api/services/cache_service.py`](../../api/services/cache_service.py), G10).
 The key is the SHA-256 of the image bytes plus the model, version, format and
-request options (`top_k`, `conf`, `iou`), so changing any of them misses.
+request options (`top_k`, `conf`, `iou`, `k`), so changing any of them misses.
 
 - A cached response has `cached: true`; its `latency_ms` is the original
   inference time.

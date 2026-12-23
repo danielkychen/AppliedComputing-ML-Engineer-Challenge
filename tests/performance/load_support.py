@@ -19,6 +19,8 @@ Environment variables (all optional):
   and ``/batch``; requests rotate through them. Blank means every
   classifier listed by ``GET /api/v1/models``.
 * ``LOAD_DETECT_MODELS``: the same for ``/detect``.
+* ``LOAD_SIMILAR_MODELS``: the same for ``/similar`` (G14). Blank means every
+  similarity index listed; with none loaded, no ``/similar`` requests are sent.
 * ``LOAD_BATCH_SIZE``: images per ``/batch`` request. Keep it at or below
   ``BATCH_INLINE_MAX_IMAGES`` so batches run inline and need no worker.
 * ``LOAD_WAIT_SECONDS``: think time between a user's requests.
@@ -55,6 +57,7 @@ ENV_IMAGE_MODE = "LOAD_IMAGE_MODE"
 ENV_IMAGE_SIDE = "LOAD_IMAGE_SIDE"
 ENV_CLASSIFY_MODELS = "LOAD_CLASSIFY_MODELS"
 ENV_DETECT_MODELS = "LOAD_DETECT_MODELS"
+ENV_SIMILAR_MODELS = "LOAD_SIMILAR_MODELS"
 ENV_BATCH_SIZE = "LOAD_BATCH_SIZE"
 ENV_WAIT_SECONDS = "LOAD_WAIT_SECONDS"
 ENV_CACHE_SUMMARY = "LOAD_CACHE_SUMMARY"
@@ -67,6 +70,7 @@ DEFAULT_BATCH_SIZE = 4
 DEFAULT_SEQUENCE_ROUNDS = 2
 CLASSIFY_PATH = "/api/v1/classify"
 DETECT_PATH = "/api/v1/detect"
+SIMILAR_PATH = "/api/v1/similar"
 BATCH_PATH = "/api/v1/batch"
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
@@ -90,6 +94,7 @@ class LoadConfig:
         classify_models: Serving names ``/classify`` and ``/batch`` rotate
             through; empty means discover them from ``GET /api/v1/models``.
         detect_models: The same for ``/detect``.
+        similar_models: The same for ``/similar``.
         batch_size: Images per ``/batch`` request.
         wait_seconds: Think time between a user's requests.
         cache_summary_path: Where the cache summary JSON goes, or ``None``.
@@ -103,6 +108,7 @@ class LoadConfig:
     image_side: int
     classify_models: tuple[str, ...]
     detect_models: tuple[str, ...]
+    similar_models: tuple[str, ...]
     batch_size: int
     wait_seconds: float
     cache_summary_path: str | None
@@ -206,6 +212,7 @@ def load_config(env: Mapping[str, str] | None = None) -> LoadConfig:
         image_side=_positive_int(source, ENV_IMAGE_SIDE, DEFAULT_IMAGE_SIDE),
         classify_models=_names(source, ENV_CLASSIFY_MODELS),
         detect_models=_names(source, ENV_DETECT_MODELS),
+        similar_models=_names(source, ENV_SIMILAR_MODELS),
         batch_size=_positive_int(source, ENV_BATCH_SIZE, DEFAULT_BATCH_SIZE),
         wait_seconds=wait_seconds,
         cache_summary_path=_text(source, ENV_CACHE_SUMMARY),
@@ -225,18 +232,22 @@ def sequential_plan(
     classifiers: tuple[str | None, ...],
     detectors: tuple[str | None, ...],
     rounds: int = DEFAULT_SEQUENCE_ROUNDS,
+    *,
+    similarity: tuple[str, ...] = (),
 ) -> list[tuple[str, str | None]]:
     """Return the fixed ``(path, model)`` sequence for ``LOAD_SEQUENTIAL``.
 
     Each round classifies with every classifier, detects with every
-    detector, then sends one batch per classifier. With the same image and
-    ``rounds >= 2``, every classify and detect request after the first
-    round should be a cache hit.
+    detector, queries every similarity index, then sends one batch per
+    classifier. With the same image and ``rounds >= 2``, every classify,
+    detect and similar request after the first round should be a cache hit.
 
     Args:
         classifiers: Classifier names; ``(None,)`` lets the API pick.
         detectors: Detector names; ``(None,)`` lets the API pick.
         rounds: Times the sequence repeats.
+        similarity: Similarity index names; empty sends no ``/similar``
+            requests, since a stack without an index answers 404.
 
     Returns:
         Requests in order.
@@ -246,6 +257,7 @@ def sequential_plan(
     one_round = (
         [(CLASSIFY_PATH, model) for model in classifiers]
         + [(DETECT_PATH, model) for model in detectors]
+        + [(SIMILAR_PATH, model) for model in similarity]
         + [(BATCH_PATH, model) for model in classifiers]
     )
     return one_round * rounds
@@ -325,9 +337,14 @@ def models_by_task(body: Mapping[str, object]) -> dict[str, tuple[str, ...]]:
         body: Parsed JSON with a ``models`` list of ``{name, task, ...}``.
 
     Returns:
-        ``{"classification": (...), "object_detection": (...)}``, sorted.
+        ``{"classification": (...), "object_detection": (...),
+        "similarity": (...)}``, sorted.
     """
-    grouped: dict[str, list[str]] = {"classification": [], "object_detection": []}
+    grouped: dict[str, list[str]] = {
+        "classification": [],
+        "object_detection": [],
+        "similarity": [],
+    }
     models = body.get("models")
     for model in models if isinstance(models, list) else []:
         task = model.get("task") if isinstance(model, dict) else None

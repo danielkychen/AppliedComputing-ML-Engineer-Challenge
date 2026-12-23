@@ -68,13 +68,16 @@ COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 
 # Least to most often changed. models/ has no build system, so uv does not
-# install it; copy only the catalog and serving-metadata modules the API uses.
+# install it; copy only the catalog, serving-metadata and similarity-index
+# modules the API uses (the index module needs only NumPy and scikit-learn).
 COPY docker/ml-api/entrypoint.sh /usr/local/bin/ml-api-entrypoint
 COPY alembic.ini /app/alembic.ini
 COPY alembic/ /app/alembic/
 COPY configs/database.yml /app/configs/database.yml
 COPY models/__init__.py /app/models/__init__.py
 COPY models/serving_metadata.py /app/models/serving_metadata.py
+COPY models/similarity/__init__.py /app/models/similarity/__init__.py
+COPY models/similarity/index.py /app/models/similarity/index.py
 COPY models/db/ /app/models/db/
 COPY api/ /app/api/
 

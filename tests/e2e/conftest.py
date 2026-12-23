@@ -40,7 +40,7 @@ from models.db.settings import (
     ENV_LOAD_DOTENV,
     load_database_settings,
 )
-from tests.api.bundle_fixtures import write_registered_bundles
+from tests.api.bundle_fixtures import write_registered_bundles, write_similarity_bundle
 from tests.conftest import free_port, skip_or_fail, wait_for_health
 from tests.e2e.compose import ComposeProject, docker_unavailable_reason
 
@@ -173,6 +173,9 @@ def _register_bundles(
 ) -> dict[str, str]:
     """Migrate the stack's Postgres and register the tiny bundles in it.
 
+    The tiny similarity index (G14) is written next to them; it has no
+    catalog row.
+
     Args:
         project: The Compose project; its Postgres must be healthy.
         models_dir: Host directory for the bundles.
@@ -196,6 +199,7 @@ def _register_bundles(
             model_ids = write_registered_bundles(models_dir, weights_dir=weights_dir)
         finally:
             reset_engine()
+    write_similarity_bundle(models_dir)
     _make_readable(models_dir)
     return model_ids
 

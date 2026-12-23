@@ -22,7 +22,7 @@ import fakeredis
 import pytest
 
 from models.db.settings import ENV_DATABASE_ENABLED, ENV_LOAD_DOTENV
-from tests.api.bundle_fixtures import write_registered_bundles
+from tests.api.bundle_fixtures import write_registered_bundles, write_similarity_bundle
 from tests.conftest import free_port, wait_for_health
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -44,9 +44,10 @@ def _no_developer_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
 def tiny_serving_bundles(
     tmp_path: Path, catalog_db: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    """One tiny classifier and one tiny detector, registered in the catalog."""
+    """A tiny classifier and detector in the catalog, and a tiny similarity index."""
     models_dir = tmp_path / "serving" / "models"
     write_registered_bundles(models_dir, weights_dir=tmp_path)
+    write_similarity_bundle(models_dir)
     monkeypatch.setenv("SERVING_MODELS_DIR", str(models_dir))
     monkeypatch.setenv("SERVING_INTRA_OP_NUM_THREADS", "1")
     return models_dir

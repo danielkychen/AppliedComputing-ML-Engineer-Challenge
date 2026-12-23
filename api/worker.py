@@ -111,7 +111,8 @@ def get_worker_resources() -> WorkerResources:
         if _resources is None:
             settings = load_api_settings()
             configure_pillow_limits(settings.upload_limits)
-            service = ModelService(settings.serving)
+            # Batch jobs classify or detect; leave similarity indexes to ml-api.
+            service = ModelService(settings.serving, load_similarity=False)
             service.load_all(settings.serving)
             _resources = WorkerResources(
                 settings=settings,

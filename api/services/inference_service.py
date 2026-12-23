@@ -1,11 +1,11 @@
-"""ONNX Runtime inference helpers for classify and detect routes."""
+"""ONNX Runtime inference helpers for the classify, detect and similar routes."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 import cv2
 import numpy as np
@@ -28,6 +28,7 @@ from api.services.model_service import (
     CatalogEntry,
     LoadedBundle,
     ModelService,
+    ModelTask,
 )
 from api.utils.logging import get_request_id
 from models.db.repositories.models import (
@@ -43,7 +44,7 @@ from models.db.tables.predictions import Prediction, PredictionCreate
 
 logger = logging.getLogger(__name__)
 
-ModelKind = Literal["classification", "object_detection"]
+ModelKind = ModelTask
 InferenceRunner = Callable[
     [LoadedBundle, Image.Image],
     tuple[dict[str, Any], float | None, float],
@@ -92,11 +93,11 @@ def resolve_serving_bundle(
     name: str | None = None,
     version: str | None = None,
 ) -> LoadedBundle:
-    """Resolve a loaded ONNX bundle for a classify or detect request.
+    """Resolve a loaded ONNX bundle for an inference request.
 
     Args:
         service: Startup-loaded model registry.
-        model_kind: ``classification`` or ``object_detection``.
+        model_kind: ``classification``, ``object_detection`` or ``similarity``.
         model_id: Optional catalog id from ``metadata.json``.
         name: Optional bundle name.
         version: Optional bundle version.
@@ -144,7 +145,11 @@ def merge_model_name(*, model: str | None, name: str | None) -> str | None:
 
 
 def preprocess_image(bundle: LoadedBundle, image: Image.Image) -> PreprocessResult:
-    """Build a model input tensor from ``metadata.json`` resize and normalize.
+    """Build a model input tensor from the bundle's resize and normalize terms.
+
+    The terms come from ``metadata.json``, or from ``index.json``'s
+    ``preprocessing`` block for a similarity bundle
+    (:attr:`LoadedBundle.preprocessing`).
 
     Args:
         bundle: Loaded serving bundle.
@@ -154,8 +159,8 @@ def preprocess_image(bundle: LoadedBundle, image: Image.Image) -> PreprocessResu
         Batched NCHW float32 array and letterbox info for detectors.
     """
     rgb = image.convert("RGB")
-    resize = bundle.metadata["resize"]
-    normalize = bundle.metadata["normalize"]
+    resize = bundle.preprocessing["resize"]
+    normalize = bundle.preprocessing["normalize"]
     height = int(resize["height"])
     width = int(resize["width"])
     mode = str(resize.get("mode") or "resize")
@@ -687,10 +692,10 @@ def _map_letterbox_to_original(
     return mapped
 
 
-def _set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> None:
+def set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> None:
     """Record model, version and format on request state for the access log.
 
-    The format is the one expected before the run; :func:`_set_access_log_result`
+    The format is the one expected before the run; :func:`set_access_log_result`
     replaces it with the format that answered.
     """
     request.state.model = bundle.name
@@ -698,7 +703,7 @@ def _set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> N
     request.state.format = serving_format(bundle)
 
 
-def _set_access_log_result(
+def set_access_log_result(
     request: RequestWithState, prediction: dict[str, Any]
 ) -> None:
     """Record the format that answered, and whether it was a fallback (G5)."""
@@ -755,7 +760,7 @@ def run_inference(
         version=version,
     )
     if request is not None:
-        _set_access_log_fields(request, bundle)
+        set_access_log_fields(request, bundle)
     catalog = require_catalog_for_bundle(session, bundle)
     replay = None
     has_retry_key = (request_id or "").strip() or (idempotency_key or "").strip()
@@ -774,7 +779,7 @@ def run_inference(
         cache, bundle, lambda: run(bundle, image)
     )
     if request is not None:
-        _set_access_log_result(request, prediction)
+        set_access_log_result(request, prediction)
         request.state.cache_hit = cached
     row, created = log_inference_prediction(
         session,

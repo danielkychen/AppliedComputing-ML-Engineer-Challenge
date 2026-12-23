@@ -66,6 +66,8 @@ serve = [
     "python-multipart>=0.0.9",
     "pyyaml>=6.0.4",
     "redis>=8.2.1",
+    # G14: models.similarity.index (cosine NearestNeighbors over the F5 index).
+    "scikit-learn>=1.5",
     "sqlmodel>=0.0.22",
     "uvicorn[standard]>=0.30",
 ]
