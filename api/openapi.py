@@ -33,13 +33,13 @@ from api.exceptions import (
     error_body,
     status_to_code,
 )
-from api.models.examples import CLASSIFIER_NAME, REQUEST_ID
+from api.models.examples import CLASSIFIER_NAME, REQUEST_ID, SIMILARITY_NAME
 
 API_TITLE = "Applied Computing ML Catalog API"
 API_VERSION = "0.1.0"
 API_DESCRIPTION = """\
-Image classification and object detection on ONNX Runtime, with batch jobs,
-model versions, a model catalog and a prediction log.
+Image classification, object detection and image similarity search on ONNX
+Runtime, with batch jobs, model versions, a model catalog and a prediction log.
 
 * **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,
   datasets and catalog models, and the health check, need no key.
@@ -59,7 +59,13 @@ API_KEY_DESCRIPTION = (
 TAGS_METADATA: list[dict[str, str]] = [
     {"name": "health", "description": "Model, database and Redis health."},
     {"name": "models", "description": "Serving models, versions and formats."},
-    {"name": "inference", "description": "Classify or detect objects in one image."},
+    {
+        "name": "inference",
+        "description": (
+            "Classify one image, detect objects in it, or find the most similar "
+            "catalog images."
+        ),
+    },
     {
         "name": "batch",
         "description": (
@@ -267,6 +273,21 @@ BATCH_UNAVAILABLE = ErrorExample.of(
     message="Batch queue is unavailable",
 )
 
+SIMILARITY_INDEX_NOT_FOUND = ErrorExample.of(
+    ModelNotFound,
+    summary="No similarity index is loaded, or none matches model and version",
+    message="No loaded similarity serving bundles",
+)
+AMBIGUOUS_SIMILARITY_INDEX = ErrorExample.of(
+    InvalidRequest,
+    name="ambiguous_model",
+    summary="Several similarity indexes are loaded; pass model",
+    message=(
+        f"Multiple similarity bundles loaded (['{SIMILARITY_NAME}', "
+        "'resnet50_cifar100_similarity']); pass model"
+    ),
+)
+
 # Errors every keyed route can return. 429 applies to any request that
 # carries a valid key, so open routes list RATE_LIMITED as well.
 KEYED_ERRORS: tuple[ErrorExample, ...] = (
@@ -284,6 +305,17 @@ INFERENCE_ERRORS: tuple[ErrorExample, ...] = (
     AMBIGUOUS_MODEL,
     MODEL_UNAVAILABLE,
     DATABASE_DISABLED,
+)
+# ``/similar`` uses no catalog database, so it never answers database_disabled.
+SIMILARITY_ERRORS: tuple[ErrorExample, ...] = (
+    *KEYED_ERRORS,
+    INVALID_IMAGE,
+    IMAGE_TOO_LARGE,
+    UNSUPPORTED_MEDIA_TYPE,
+    SIMILARITY_INDEX_NOT_FOUND,
+    VALIDATION_ERROR,
+    AMBIGUOUS_SIMILARITY_INDEX,
+    MODEL_UNAVAILABLE,
 )
 
 

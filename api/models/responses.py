@@ -139,11 +139,94 @@ def response_from_replay(
     )
 
 
+class SimilarNeighbor(BaseModel):
+    """One catalog image returned by ``POST /api/v1/similar``."""
+
+    rank: int = Field(ge=1, description="1 for the most similar image")
+    image_id: str = Field(
+        description="Image path relative to the dataset root, from image_ids.json"
+    )
+    score: float = Field(description="Cosine similarity to the query, at most 1")
+    label: int = Field(description="Class id of the catalog image")
+    label_name: str | None = Field(
+        default=None,
+        description="Class name from index.json class_names, if the index has them",
+    )
+
+
+class SimilarityResponse(BaseModel):
+    """JSON body returned by ``POST /api/v1/similar`` (G14)."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [examples.SIMILAR_RESPONSE]}
+    )
+
+    model_name: str = Field(description="Serving name of the similarity index")
+    version: str = Field(description="Index version that answered the request")
+    variant: str = Field(description="Embedder format that answered: fp32 or int8")
+    degraded: bool = Field(
+        default=False,
+        description=(
+            "True when the FP32 embedder answered because the INT8 default "
+            "failed to load, failed at run time or has an open circuit breaker"
+        ),
+    )
+    latency_ms: float = Field(description="Embedder run time in milliseconds")
+    k: int = Field(description="Number of neighbours returned")
+    index_size: int = Field(description="Number of catalog images in the index")
+    neighbors: list[SimilarNeighbor] = Field(description="Most similar first")
+    cached: bool = Field(
+        default=False,
+        description=(
+            "True when the result came from the result cache and no inference "
+            "ran; latency_ms is then the original run time"
+        ),
+    )
+
+
+def similarity_response(
+    *,
+    bundle: LoadedBundle,
+    result: dict[str, Any],
+    latency_ms: float,
+    cached: bool = False,
+) -> SimilarityResponse:
+    """Build the ``POST /api/v1/similar`` body from a search result payload.
+
+    Args:
+        bundle: Similarity bundle that answered.
+        result: Payload from ``run_similar`` (or the result cache).
+        latency_ms: Embedder run time in milliseconds.
+        cached: Whether the result came from the result cache.
+
+    Returns:
+        Serialisable similarity response.
+    """
+    return SimilarityResponse(
+        model_name=bundle.name,
+        version=bundle.version,
+        variant=str(result.get("format") or bundle.default_format),
+        degraded=bool(result.get("degraded", False)),
+        latency_ms=float(latency_ms),
+        k=len(result["neighbors"]),
+        index_size=int(result["index_size"]),
+        neighbors=[
+            SimilarNeighbor.model_validate(item) for item in result["neighbors"]
+        ],
+        cached=cached,
+    )
+
+
 class ModelVersionInfo(BaseModel):
     """One loaded version of a serving model in ``GET /api/v1/models``."""
 
     version: str
-    model_id: str = Field(description="Catalog model id from metadata.json")
+    model_id: str = Field(
+        description=(
+            "Catalog model id from metadata.json; for a similarity index, the "
+            "catalog id of the checkpoint its embedder was exported from"
+        )
+    )
     formats: list[str] = Field(description="Formats declared in metadata.json")
     loaded_formats: list[str] = Field(description="Formats with a loaded session")
     default_format: str
@@ -164,7 +247,7 @@ class ModelInfo(BaseModel):
     """One serving model and its loaded versions."""
 
     name: str
-    task: Literal["classification", "object_detection"]
+    task: Literal["classification", "object_detection", "similarity"]
     default_version: str
     pinned_version: str | None = Field(
         default=None,

@@ -95,6 +95,7 @@ def test_models_by_task_groups_listed_models() -> None:
             {"name": "resnet50", "task": "classification"},
             {"name": "yolov8n", "task": "object_detection"},
             {"name": "efficientnet_b0", "task": "classification"},
+            {"name": "effnet_similarity", "task": "similarity"},
             {"name": "odd", "task": "segmentation"},
         ],
         "cached": False,
@@ -103,8 +104,13 @@ def test_models_by_task_groups_listed_models() -> None:
     assert models_by_task(body) == {
         "classification": ("efficientnet_b0", "resnet50"),
         "object_detection": ("yolov8n",),
+        "similarity": ("effnet_similarity",),
     }
-    assert models_by_task({}) == {"classification": (), "object_detection": ()}
+    assert models_by_task({}) == {
+        "classification": (),
+        "object_detection": (),
+        "similarity": (),
+    }
 
 
 def test_load_config_reads_environment() -> None:
@@ -116,6 +122,7 @@ def test_load_config_reads_environment() -> None:
             "LOAD_IMAGE_SIDE": "96",
             "LOAD_CLASSIFY_MODELS": "efficientnet_b0, resnet50 ,",
             "LOAD_DETECT_MODELS": "yolov8n",
+            "LOAD_SIMILAR_MODELS": "effnet_similarity",
             "LOAD_BATCH_SIZE": "8",
             "LOAD_WAIT_SECONDS": "0.5",
             "LOAD_CACHE_SUMMARY": "/tmp/cache.json",
@@ -128,6 +135,7 @@ def test_load_config_reads_environment() -> None:
     assert config.image_side == 96
     assert config.classify_models == ("efficientnet_b0", "resnet50")
     assert config.detect_models == ("yolov8n",)
+    assert config.similar_models == ("effnet_similarity",)
     assert config.batch_size == 8
     assert config.wait_seconds == 0.5
     assert config.cache_summary_path == "/tmp/cache.json"
@@ -193,6 +201,12 @@ def test_sequential_plan_cycles_every_endpoint_and_model() -> None:
         ("/api/v1/classify", None),
         ("/api/v1/detect", None),
         ("/api/v1/batch", None),
+    ]
+    assert sequential_plan(("clf",), ("det",), rounds=1, similarity=("idx",)) == [
+        ("/api/v1/classify", "clf"),
+        ("/api/v1/detect", "det"),
+        ("/api/v1/similar", "idx"),
+        ("/api/v1/batch", "clf"),
     ]
 
 

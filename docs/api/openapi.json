@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Applied Computing ML Catalog API",
-    "description": "Image classification and object detection on ONNX Runtime, with batch jobs,\nmodel versions, a model catalog and a prediction log.\n\n* **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,\n  datasets and catalog models, and the health check, need no key.\n* **Errors:** every error has the body\n  `{\"error\": {\"code\", \"message\", \"request_id\"}}`.\n* **Guide:** `docs/api/README.md` covers tiers and rate limits, the batch\n  flow, caching, fallbacks and model versions, with `curl` examples.\n",
+    "description": "Image classification, object detection and image similarity search on ONNX\nRuntime, with batch jobs, model versions, a model catalog and a prediction log.\n\n* **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,\n  datasets and catalog models, and the health check, need no key.\n* **Errors:** every error has the body\n  `{\"error\": {\"code\", \"message\", \"request_id\"}}`.\n* **Guide:** `docs/api/README.md` covers tiers and rate limits, the batch\n  flow, caching, fallbacks and model versions, with `curl` examples.\n",
     "version": "0.1.0"
   },
   "paths": {
@@ -933,6 +933,294 @@
                       "error": {
                         "code": "service_unavailable",
                         "message": "database.enabled is false; catalog API disabled",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ]
+      }
+    },
+    "/api/v1/similar": {
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "Similar Images",
+        "description": "Return the ``k`` catalog images most similar to the uploaded image.\n\nThe image is embedded with the index's embedder (the penultimate layer of\nthe classifier) and compared by cosine similarity with every catalog\nimage. Pick the index with ``model`` (required when several are loaded)\nand optionally ``version``. Each neighbour has its image id, score, and\nclass id and name. ``cached`` is true for a result-cache hit and\n``degraded`` when a fallback format answered.",
+        "operationId": "similar_images_api_v1_similar_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_similar_images_api_v1_similar_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarityResponse"
+                },
+                "example": {
+                  "model_name": "efficientnet_b0_tiny_imagenet_similarity",
+                  "version": "1",
+                  "variant": "fp32",
+                  "degraded": false,
+                  "latency_ms": 21.6,
+                  "k": 3,
+                  "index_size": 90000,
+                  "neighbors": [
+                    {
+                      "rank": 1,
+                      "image_id": "train/n01443537/images/n01443537_412.JPEG",
+                      "score": 0.947,
+                      "label": 0,
+                      "label_name": "n01443537"
+                    },
+                    {
+                      "rank": 2,
+                      "image_id": "train/n01443537/images/n01443537_87.JPEG",
+                      "score": 0.931,
+                      "label": 0,
+                      "label_name": "n01443537"
+                    },
+                    {
+                      "rank": 3,
+                      "image_id": "train/n01629819/images/n01629819_301.JPEG",
+                      "score": 0.884,
+                      "label": 1,
+                      "label_name": "n01629819"
+                    }
+                  ],
+                  "cached": false
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "internal_error": {
+                    "summary": "Unexpected error; the trace is in the API log under request_id",
+                    "value": {
+                      "error": {
+                        "code": "internal_error",
+                        "message": "An unexpected error occurred",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "invalid_image": {
+                    "summary": "The upload is not a decodable image within the size limits",
+                    "value": {
+                      "error": {
+                        "code": "invalid_image",
+                        "message": "Image too small (8x8); minimum side is 16px",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "unauthorized": {
+                    "summary": "X-API-Key is missing or unknown",
+                    "value": {
+                      "error": {
+                        "code": "unauthorized",
+                        "message": "Invalid or missing X-API-Key",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "model_not_found": {
+                    "summary": "No similarity index is loaded, or none matches model and version",
+                    "value": {
+                      "error": {
+                        "code": "model_not_found",
+                        "message": "No loaded similarity serving bundles",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "payload_too_large": {
+                    "summary": "The image is larger than API_MAX_IMAGE_BYTES",
+                    "value": {
+                      "error": {
+                        "code": "payload_too_large",
+                        "message": "Image exceeds max size of 5242880 bytes",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "unsupported_media_type": {
+                    "summary": "The content type or real format is not JPEG, PNG, WebP or BMP",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "Content type 'image/jpeg' does not match image format 'PNG'",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "validation_error": {
+                    "summary": "A parameter is missing or out of range",
+                    "value": {
+                      "error": {
+                        "code": "validation_error",
+                        "message": "[{\"type\": \"missing\", \"loc\": [\"body\", \"file\"], \"msg\": \"Field required\", \"input\": null}]",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  },
+                  "ambiguous_model": {
+                    "summary": "Several similarity indexes are loaded; pass model",
+                    "value": {
+                      "error": {
+                        "code": "validation_error",
+                        "message": "Multiple similarity bundles loaded (['efficientnet_b0_tiny_imagenet_similarity', 'resnet50_cifar100_similarity']); pass model",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "rate_limited": {
+                    "summary": "The key's tier limit is used up; wait Retry-After seconds",
+                    "value": {
+                      "error": {
+                        "code": "rate_limited",
+                        "message": "Rate limit exceeded",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "api_keys_not_configured": {
+                    "summary": "The server has no API keys configured",
+                    "value": {
+                      "error": {
+                        "code": "service_unavailable",
+                        "message": "API_KEY is not configured; authenticated routes (catalog writes, prediction reads, classify, detect) are disabled",
+                        "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
+                      }
+                    }
+                  },
+                  "model_unavailable": {
+                    "summary": "Every format of the version failed; wait Retry-After seconds",
+                    "value": {
+                      "error": {
+                        "code": "model_unavailable",
+                        "message": "yolov8n/1 cannot serve right now (int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)",
                         "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
                       }
                     }
@@ -4643,6 +4931,57 @@
         ],
         "title": "Body_detect_image_api_v1_detect_post"
       },
+      "Body_similar_images_api_v1_similar_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "RGB query image"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Serving model name, as listed by GET /api/v1/models",
+            "examples": [
+              "efficientnet_b0_tiny_imagenet_similarity"
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version",
+            "description": "Serving model version; defaults to the pinned version, else the newest"
+          },
+          "k": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "K",
+            "description": "Similarity: number of nearest catalog images to return (fewer when the index is smaller)",
+            "default": 10
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_similar_images_api_v1_similar_post"
+      },
       "Body_submit_batch_api_v1_batch_post": {
         "properties": {
           "files": {
@@ -5344,7 +5683,8 @@
             "type": "string",
             "enum": [
               "classification",
-              "object_detection"
+              "object_detection",
+              "similarity"
             ],
             "title": "Task"
           },
@@ -5482,6 +5822,31 @@
                       "map50": 0.52,
                       "map50_95": 0.37
                     },
+                    "version": "1"
+                  }
+                ]
+              },
+              {
+                "default_version": "1",
+                "name": "efficientnet_b0_tiny_imagenet_similarity",
+                "task": "similarity",
+                "versions": [
+                  {
+                    "default_format": "fp32",
+                    "formats": [
+                      "fp32",
+                      "int8"
+                    ],
+                    "input_size": 224,
+                    "is_default": true,
+                    "load_state": "loaded",
+                    "loaded_formats": [
+                      "fp32",
+                      "int8"
+                    ],
+                    "model_id": "6b1f0c3e-2d4a-4f8b-9c7e-1a2b3c4d5e6f",
+                    "num_classes": 200,
+                    "validate_metrics": {},
                     "version": "1"
                   }
                 ]
@@ -5673,7 +6038,7 @@
           "model_id": {
             "type": "string",
             "title": "Model Id",
-            "description": "Catalog model id from metadata.json"
+            "description": "Catalog model id from metadata.json; for a similarity index, the catalog id of the checkpoint its embedder was exported from"
           },
           "formats": {
             "items": {
@@ -6103,6 +6468,153 @@
         ],
         "title": "PredictionRead",
         "description": "Serialized prediction response."
+      },
+      "SimilarNeighbor": {
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rank",
+            "description": "1 for the most similar image"
+          },
+          "image_id": {
+            "type": "string",
+            "title": "Image Id",
+            "description": "Image path relative to the dataset root, from image_ids.json"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score",
+            "description": "Cosine similarity to the query, at most 1"
+          },
+          "label": {
+            "type": "integer",
+            "title": "Label",
+            "description": "Class id of the catalog image"
+          },
+          "label_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Name",
+            "description": "Class name from index.json class_names, if the index has them"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rank",
+          "image_id",
+          "score",
+          "label"
+        ],
+        "title": "SimilarNeighbor",
+        "description": "One catalog image returned by ``POST /api/v1/similar``."
+      },
+      "SimilarityResponse": {
+        "properties": {
+          "model_name": {
+            "type": "string",
+            "title": "Model Name",
+            "description": "Serving name of the similarity index"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Index version that answered the request"
+          },
+          "variant": {
+            "type": "string",
+            "title": "Variant",
+            "description": "Embedder format that answered: fp32 or int8"
+          },
+          "degraded": {
+            "type": "boolean",
+            "title": "Degraded",
+            "description": "True when the FP32 embedder answered because the INT8 default failed to load, failed at run time or has an open circuit breaker",
+            "default": false
+          },
+          "latency_ms": {
+            "type": "number",
+            "title": "Latency Ms",
+            "description": "Embedder run time in milliseconds"
+          },
+          "k": {
+            "type": "integer",
+            "title": "K",
+            "description": "Number of neighbours returned"
+          },
+          "index_size": {
+            "type": "integer",
+            "title": "Index Size",
+            "description": "Number of catalog images in the index"
+          },
+          "neighbors": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarNeighbor"
+            },
+            "type": "array",
+            "title": "Neighbors",
+            "description": "Most similar first"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "description": "True when the result came from the result cache and no inference ran; latency_ms is then the original run time",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_name",
+          "version",
+          "variant",
+          "latency_ms",
+          "k",
+          "index_size",
+          "neighbors"
+        ],
+        "title": "SimilarityResponse",
+        "description": "JSON body returned by ``POST /api/v1/similar`` (G14).",
+        "examples": [
+          {
+            "cached": false,
+            "degraded": false,
+            "index_size": 90000,
+            "k": 3,
+            "latency_ms": 21.6,
+            "model_name": "efficientnet_b0_tiny_imagenet_similarity",
+            "neighbors": [
+              {
+                "image_id": "train/n01443537/images/n01443537_412.JPEG",
+                "label": 0,
+                "label_name": "n01443537",
+                "rank": 1,
+                "score": 0.947
+              },
+              {
+                "image_id": "train/n01443537/images/n01443537_87.JPEG",
+                "label": 0,
+                "label_name": "n01443537",
+                "rank": 2,
+                "score": 0.931
+              },
+              {
+                "image_id": "train/n01629819/images/n01629819_301.JPEG",
+                "label": 1,
+                "label_name": "n01629819",
+                "rank": 3,
+                "score": 0.884
+              }
+            ],
+            "variant": "fp32",
+            "version": "1"
+          }
+        ]
       }
     },
     "securitySchemes": {
@@ -6125,7 +6637,7 @@
     },
     {
       "name": "inference",
-      "description": "Classify or detect objects in one image."
+      "description": "Classify one image, detect objects in it, or find the most similar catalog images."
     },
     {
       "name": "batch",

@@ -2,7 +2,7 @@
 
 One Locust user per cache phase, against the tiny ONNX bundles, in the
 test-only ``LOAD_SEQUENTIAL`` mode (set by ``smoke_env``): a fixed sequence
-of classify, detect and batch requests over every model, repeated
+of classify, detect, similar and batch requests over every model, repeated
 ``SMOKE_SEQUENCE_ROUNDS`` times, after which the run ends. Coverage and cache
 hits are therefore exact, not left to random task picks. The real numbers
 come from the laptop in the default weighted mode.
@@ -29,6 +29,7 @@ from tests.performance.conftest import (
 SMOKE_DURATION = "60s"
 CLASSIFY = "/api/v1/classify [tiny_classifier]"
 DETECT = "/api/v1/detect [tiny_yolo]"
+SIMILAR = "/api/v1/similar [tiny_similarity]"
 BATCH = "/api/v1/batch [tiny_classifier]"
 BATCH_SIZE = 4  # load_support.DEFAULT_BATCH_SIZE
 
@@ -66,15 +67,15 @@ def test_load_test_smoke_covers_endpoints_and_cache_phases(
         assert (results_dir / f"{name}.html").is_file()
         rows = _rows_by_name(phase)
         # Models come from GET /api/v1/models; each gets ``rounds`` requests.
-        assert set(rows) == {CLASSIFY, DETECT, BATCH, "Aggregated"}, set(rows)
-        for request in (CLASSIFY, DETECT, BATCH):
+        assert set(rows) == {CLASSIFY, DETECT, SIMILAR, BATCH, "Aggregated"}, set(rows)
+        for request in (CLASSIFY, DETECT, SIMILAR, BATCH):
             assert rows[request]["requests"] == rounds, (name, request)
         aggregated = rows["Aggregated"]
-        assert aggregated["requests"] == 3 * rounds
+        assert aggregated["requests"] == 4 * rounds
         assert aggregated["failures"] == 0
         assert aggregated["p95_ms"] is not None
 
-    # repeat: the first classify and detect miss; every later one hits.
+    # repeat: the first classify, detect and similar miss; every later one hits.
     repeat = phases["repeat"]["cache"]
     assert repeat["client"][CLASSIFY] == {
         "results": rounds,
@@ -82,10 +83,11 @@ def test_load_test_smoke_covers_endpoints_and_cache_phases(
         "cached_rate": (rounds - 1) / rounds,
     }
     assert repeat["client"][DETECT]["cached"] == rounds - 1
-    assert run_load_test.cached_responses(repeat) == (2 * (rounds - 1), 2 * rounds)
+    assert repeat["client"][SIMILAR]["cached"] == rounds - 1
+    assert run_load_test.cached_responses(repeat) == (3 * (rounds - 1), 3 * rounds)
     assert repeat["server"] == {
-        "hit": 2.0 * (rounds - 1),
-        "miss": 2.0,
+        "hit": 3.0 * (rounds - 1),
+        "miss": 3.0,
         "hit_rate": (rounds - 1) / rounds,
     }
     # Batch items run without the result cache.
@@ -97,8 +99,8 @@ def test_load_test_smoke_covers_endpoints_and_cache_phases(
 
     # unique: every image's bytes differ, so nothing hits.
     unique = phases["unique"]["cache"]
-    assert run_load_test.cached_responses(unique) == (0, 2 * rounds)
-    assert unique["server"] == {"hit": 0.0, "miss": 2.0 * rounds, "hit_rate": 0.0}
+    assert run_load_test.cached_responses(unique) == (0, 3 * rounds)
+    assert unique["server"] == {"hit": 0.0, "miss": 3.0 * rounds, "hit_rate": 0.0}
 
     assert "| repeat |" in (results_dir / "summary.md").read_text()
     assert summary["machine"]["logical_cpus"]

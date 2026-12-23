@@ -1,4 +1,4 @@
-"""Helpers that build tiny ONNX serving bundles for API tests."""
+"""Helpers that build tiny ONNX serving bundles and similarity indexes for API tests."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ from models.db.session import get_session
 from models.serving_metadata import (
     BUNDLE_FP32_NAME,
     BUNDLE_INT8_NAME,
+    FORMAT_FILENAMES,
     METADATA_NAME,
 )
+from models.similarity.index import INDEX_MANIFEST_NAME, SimilarityIndex
 
 
 class TinyClassifier(nn.Module):
@@ -54,7 +56,24 @@ class TinyYoloHead(nn.Module):
         return raw.view(x.shape[0], 4 + self.num_classes, self.num_boxes)
 
 
-def export_onnx(model: nn.Module, path: Path, *, image_size: int) -> Path:
+class TinyEmbedder(nn.Module):
+    """Weight-free embedder: per-channel means over a ``grid`` x ``grid`` layout.
+
+    Its embedding of a solid colour is the normalised colour repeated, so
+    tests know which catalog image a query is nearest to.
+    """
+
+    def __init__(self, grid: int = 2):
+        super().__init__()
+        self.grid = grid
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.nn.functional.adaptive_avg_pool2d(x, self.grid).flatten(1)
+
+
+def export_onnx(
+    model: nn.Module, path: Path, *, image_size: int, output_name: str = "output"
+) -> Path:
     """Export ``model`` to ``path`` with a static batch-1 NCHW input."""
     path.parent.mkdir(parents=True, exist_ok=True)
     model = model.eval()
@@ -64,7 +83,7 @@ def export_onnx(model: nn.Module, path: Path, *, image_size: int) -> Path:
         (dummy,),
         str(path),
         input_names=["input"],
-        output_names=["output"],
+        output_names=[output_name],
         opset_version=18,
     )
     return path
@@ -205,6 +224,106 @@ def write_registered_bundles(
             model_id=ids[name],
         )
     return ids
+
+
+TINY_SIMILARITY = "tiny_similarity"
+SIMILARITY_NORMALIZE = {
+    "mean": [0.5, 0.5, 0.5],
+    "std": [0.25, 0.25, 0.25],
+    "max_pixel_value": 255.0,
+}
+SIMILARITY_CLASS_NAMES = ("red", "green", "blue")
+# Image id, solid RGB colour and class id of each catalog image. Dark red is
+# the second-nearest image to a red query.
+SIMILARITY_GALLERY: tuple[tuple[str, tuple[int, int, int], int], ...] = (
+    ("train/red/0.jpg", (220, 20, 20), 0),
+    ("train/green/0.jpg", (20, 220, 20), 1),
+    ("train/blue/0.jpg", (20, 20, 220), 2),
+    ("train/red/1.jpg", (150, 30, 30), 0),
+)
+
+
+def _embed_solid(model: nn.Module, rgb: tuple[int, int, int], size: int) -> np.ndarray:
+    """Return ``model``'s embedding of a solid ``rgb`` image, normalised as served."""
+    scale = SIMILARITY_NORMALIZE["max_pixel_value"]
+    mean = np.asarray(SIMILARITY_NORMALIZE["mean"], dtype=np.float32)
+    std = np.asarray(SIMILARITY_NORMALIZE["std"], dtype=np.float32)
+    pixel = (np.asarray(rgb, dtype=np.float32) / scale - mean) / std
+    tensor = torch.from_numpy(pixel).view(1, 3, 1, 1).expand(1, 3, size, size)
+    with torch.no_grad():
+        return model(tensor).numpy()[0]
+
+
+def write_similarity_bundle(
+    root: Path,
+    *,
+    name: str = TINY_SIMILARITY,
+    version: str = "1",
+    image_size: int = 32,
+    formats: tuple[str, ...] = ("fp32", "int8"),
+    model_id: str | None = None,
+    manifest_overrides: dict | None = None,
+) -> Path:
+    """Write an F5-style similarity index directory under ``root/name/version``.
+
+    The layout follows "Serving contract for G14": ``index.json``,
+    ``embeddings.npy``, ``labels.npy``, ``image_ids.json`` and the embedder
+    graphs. The catalog is :data:`SIMILARITY_GALLERY`, embedded with
+    :class:`TinyEmbedder` and indexed with ``SimilarityIndex.build``.
+
+    Args:
+        root: Serving models directory.
+        name: Bundle name.
+        version: Bundle version.
+        image_size: Square embedder input size.
+        formats: Embedder graphs to write (``fp32``, ``int8``).
+        model_id: Catalog id of the source checkpoint; random when unset.
+        manifest_overrides: Top-level ``index.json`` keys replaced after
+            saving, for tests of malformed indexes.
+
+    Returns:
+        The bundle directory.
+    """
+    bundle_dir = root / name / version
+    embedder = TinyEmbedder()
+    graphs = {fmt: FORMAT_FILENAMES[fmt] for fmt in formats}
+    for filename in graphs.values():
+        export_onnx(
+            embedder,
+            bundle_dir / filename,
+            image_size=image_size,
+            output_name="embeddings",
+        )
+    image_ids, colours, labels = zip(*SIMILARITY_GALLERY, strict=True)
+    index = SimilarityIndex.build(
+        np.stack([_embed_solid(embedder, rgb, image_size) for rgb in colours]),
+        labels,
+        image_ids,
+        class_names=SIMILARITY_CLASS_NAMES,
+        embedder={
+            "model_id": model_id or str(uuid.uuid4()),
+            "layer": "backbone.avgpool",
+            "input_name": "input",
+            "output_name": "embeddings",
+            "graphs": graphs,
+        },
+        preprocessing={
+            "recipe": "tiny_similarity@1",
+            "input_size": image_size,
+            "resize": {"mode": "resize", "height": image_size, "width": image_size},
+            "normalize": SIMILARITY_NORMALIZE,
+            "color": "RGB",
+            "layout": "NCHW",
+            "dtype": "float32",
+        },
+    )
+    index.save(bundle_dir)
+    if manifest_overrides:
+        manifest_path = bundle_dir / INDEX_MANIFEST_NAME
+        manifest = json.loads(manifest_path.read_text())
+        manifest.update(manifest_overrides)
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+    return bundle_dir
 
 
 def encode_jpeg(image: Image.Image, *, quality: int = 75) -> bytes:

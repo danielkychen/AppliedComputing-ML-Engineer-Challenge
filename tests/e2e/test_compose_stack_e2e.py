@@ -1,8 +1,8 @@
 """End-to-end tests through the gateway of the Compose stack (H4).
 
 Every request goes to the public gateway, as a client's would: inference,
-a batch job run by the worker container, authentication, tiered rate limits
-and the blocked metrics path. The Prometheus check goes through Grafana's
+a similarity query, a batch job run by the worker container, authentication,
+tiered rate limits and the blocked metrics path. The Prometheus check goes through Grafana's
 datasource proxy, the only monitoring port the stack publishes.
 """
 
@@ -14,7 +14,13 @@ from collections.abc import Iterator
 import pytest
 import requests
 
-from tests.api.bundle_fixtures import TINY_CLASSIFIER, TINY_DETECTOR, solid_jpeg
+from tests.api.bundle_fixtures import (
+    SIMILARITY_GALLERY,
+    TINY_CLASSIFIER,
+    TINY_DETECTOR,
+    TINY_SIMILARITY,
+    solid_jpeg,
+)
 from tests.conftest import wait_for
 from tests.e2e.conftest import (
     BATCH_INLINE_MAX_IMAGES,
@@ -67,6 +73,7 @@ def test_health_reports_every_dependency_ok(e2e_stack: E2EStack) -> None:
     assert {model["model"]: model["status"] for model in body["models"]} == {
         TINY_CLASSIFIER: "ok",
         TINY_DETECTOR: "ok",
+        TINY_SIMILARITY: "ok",
     }
 
 
@@ -224,6 +231,23 @@ def test_prometheus_scrapes_ml_api(e2e_stack: E2EStack) -> None:
         )
 
 
-@pytest.mark.skip(reason="Waits for G14: POST /api/v1/similar is not built yet")
-def test_similarity_query_through_the_gateway(e2e_stack: E2EStack) -> None:
-    """Query ``POST /api/v1/similar`` through the gateway once G14 serves it."""
+def test_similarity_query_through_the_gateway(
+    e2e_stack: E2EStack, client: requests.Session
+) -> None:
+    image_id, rgb, label = SIMILARITY_GALLERY[0]
+
+    response = client.post(
+        e2e_stack.url("/api/v1/similar"),
+        files={"file": ("query.jpg", solid_jpeg(value=rgb), "image/jpeg")},
+        data={"model": TINY_SIMILARITY, "k": "2"},
+        timeout=REQUEST_TIMEOUT_S,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["model_name"], body["k"]) == (TINY_SIMILARITY, 2)
+    assert body["index_size"] == len(SIMILARITY_GALLERY)
+    top = body["neighbors"][0]
+    # The query is a catalog image, so it is its own nearest neighbour.
+    assert (top["image_id"], top["label"]) == (image_id, label)
+    assert top["score"] == pytest.approx(1.0, abs=1e-3)

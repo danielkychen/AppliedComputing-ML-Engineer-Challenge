@@ -1,8 +1,10 @@
 """Dependency-free serving-bundle ``metadata.json`` schema.
 
-The API image ships ``api/`` and ``models/db`` only (plus this module), so the
-schema check must not import PyTorch, MLflow, or the rest of ``models.*``.
-``models.serving_bundle`` and ``api.services`` both validate through here.
+The API image ships ``api/`` and ``models/db`` only (plus this module and the
+similarity index module), so the schema check must not import PyTorch, MLflow,
+or the rest of ``models.*``. ``models.serving_bundle`` and ``api.services``
+both validate through here; :func:`validate_preprocessing` also checks the
+``preprocessing`` block of a similarity index (G14).
 """
 
 from __future__ import annotations
@@ -64,33 +66,7 @@ def validate_metadata(payload: dict[str, Any]) -> None:
         raise ServingMetadataError(
             "metadata.json class_labels must be non-empty strings"
         )
-    input_size = payload["input_size"]
-    if not isinstance(input_size, int) or input_size < 1:
-        raise ServingMetadataError(
-            "metadata.json input_size must be a positive integer"
-        )
-    resize = payload["resize"]
-    if not isinstance(resize, dict):
-        raise ServingMetadataError("metadata.json resize must be an object")
-    for key in ("height", "width"):
-        value = resize.get(key)
-        if not isinstance(value, int) or value < 1:
-            raise ServingMetadataError(
-                f"metadata.json resize.{key} must be a positive integer"
-            )
-    normalize = payload["normalize"]
-    if not isinstance(normalize, dict):
-        raise ServingMetadataError("metadata.json normalize must be an object")
-    for key in ("mean", "std"):
-        values = normalize.get(key)
-        if not isinstance(values, list) or len(values) != 3:
-            raise ServingMetadataError(
-                f"metadata.json normalize.{key} must be a list of 3 numbers"
-            )
-        if any(not isinstance(item, (int, float)) for item in values):
-            raise ServingMetadataError(
-                f"metadata.json normalize.{key} must contain numbers"
-            )
+    validate_preprocessing(payload, source=METADATA_NAME)
     if payload["default_format"] not in METADATA_FORMATS:
         raise ServingMetadataError(
             "metadata.json default_format is unsupported: "
@@ -104,3 +80,44 @@ def validate_metadata(payload: dict[str, Any]) -> None:
             )
     if not isinstance(payload["validate_metrics"], dict):
         raise ServingMetadataError("metadata.json validate_metrics must be an object")
+
+
+def validate_preprocessing(payload: dict[str, Any], *, source: str) -> None:
+    """Check the ``input_size``, ``resize`` and ``normalize`` serving terms.
+
+    Serving bundles hold them at the top of ``metadata.json``; similarity
+    indexes (F5) hold the same terms in the ``preprocessing`` block of
+    ``index.json``. Both feed the API's preprocessing.
+
+    Args:
+        payload: Mapping that holds the three keys.
+        source: Name used in error messages, e.g. ``metadata.json``.
+
+    Raises:
+        ServingMetadataError: A key is missing or has the wrong type.
+    """
+    if not isinstance(payload, dict):
+        raise ServingMetadataError(f"{source} must be a JSON object")
+    input_size = payload.get("input_size")
+    if not isinstance(input_size, int) or input_size < 1:
+        raise ServingMetadataError(f"{source} input_size must be a positive integer")
+    resize = payload.get("resize")
+    if not isinstance(resize, dict):
+        raise ServingMetadataError(f"{source} resize must be an object")
+    for key in ("height", "width"):
+        value = resize.get(key)
+        if not isinstance(value, int) or value < 1:
+            raise ServingMetadataError(
+                f"{source} resize.{key} must be a positive integer"
+            )
+    normalize = payload.get("normalize")
+    if not isinstance(normalize, dict):
+        raise ServingMetadataError(f"{source} normalize must be an object")
+    for key in ("mean", "std"):
+        values = normalize.get(key)
+        if not isinstance(values, list) or len(values) != 3:
+            raise ServingMetadataError(
+                f"{source} normalize.{key} must be a list of 3 numbers"
+            )
+        if any(not isinstance(item, (int, float)) for item in values):
+            raise ServingMetadataError(f"{source} normalize.{key} must contain numbers")

@@ -1,10 +1,23 @@
-"""Load ONNX serving bundles into ONNX Runtime sessions at startup."""
+"""Load ONNX serving bundles into ONNX Runtime sessions at startup.
+
+Two kinds of bundle live under ``SERVING_MODELS_DIR/<name>/<version>/``:
+
+* classifier and detector bundles, described by ``metadata.json``
+  (``make serving-bundle``);
+* similarity bundles (G14): the F5 index directory, described by
+  ``index.json``, with the embedder graphs next to it. See "Serving contract
+  for G14" in ``docs/plans/part1_remediation.md``.
+
+Both load into :class:`LoadedBundle` sessions, so version resolution, the
+INT8 → FP32 fallback, circuit breakers and ``GET /models`` treat them alike.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -19,11 +32,22 @@ from models.serving_metadata import (
     METADATA_NAME,
     ServingMetadataError,
     validate_metadata,
+    validate_preprocessing,
+)
+from models.similarity.index import (
+    INDEX_MANIFEST_NAME,
+    SimilarityIndex,
+    load_similarity_index,
 )
 
 logger = logging.getLogger(__name__)
 
-ModelTask = Literal["classification", "object_detection"]
+# The F5 index holds FP32 embeddings, so its queries default to the FP32
+# embedder; ``SERVING_FORMAT_OVERRIDES=<name>=int8`` switches to the INT8 graph
+# (F5 reports that pairing as ``int8_query_fp32_index``).
+SIMILARITY_DEFAULT_FORMAT: Literal["fp32"] = "fp32"
+
+ModelTask = Literal["classification", "object_detection", "similarity"]
 ModelFormat = Literal["fp32", "int8"]
 LoadState = Literal["loaded", "partial"]
 
@@ -115,9 +139,17 @@ class LoadedBundle:
         return breaker
 
     @property
+    def preprocessing(self) -> dict[str, Any]:
+        """Return the mapping holding ``input_size``, ``resize`` and ``normalize``.
+
+        For classifier and detector bundles that is ``metadata.json`` itself.
+        """
+        return self.metadata
+
+    @property
     def input_size(self) -> int:
-        """Return the square model input size from ``metadata.json``."""
-        return int(self.metadata["input_size"])
+        """Return the square model input size from the preprocessing terms."""
+        return int(self.preprocessing["input_size"])
 
     @property
     def declared_formats(self) -> list[str]:
@@ -164,6 +196,33 @@ class LoadedBundle:
         return self.sessions[key]
 
 
+@dataclass
+class SimilarityBundle(LoadedBundle):
+    """A similarity bundle: the embedder sessions plus the F5 cosine index.
+
+    ``metadata`` is the index manifest (``index.json``); the query image goes
+    through its ``preprocessing`` block, and ``class_labels`` are its
+    ``class_names`` (empty when the index has none).
+    """
+
+    index: SimilarityIndex = field(kw_only=True)
+
+    @property
+    def preprocessing(self) -> dict[str, Any]:
+        """Return the index's ``preprocessing`` block."""
+        return self.index.preprocessing
+
+    @property
+    def declared_formats(self) -> list[str]:
+        """Return the embedder graphs ``index.json`` lists under ``embedder.graphs``."""
+        graphs = self.index.embedder.get("graphs")
+        if isinstance(graphs, dict):
+            declared = {str(key) for key in graphs if str(key) in METADATA_FORMATS}
+            if declared:
+                return sorted(declared)
+        return sorted(FORMAT_FILENAMES)
+
+
 @dataclass(frozen=True)
 class VersionSummary:
     """Registry view of one loaded model version.
@@ -199,7 +258,7 @@ class ModelSummary:
 
     Attributes:
         name: Bundle name.
-        task: ``classification`` or ``object_detection``.
+        task: ``classification``, ``object_detection`` or ``similarity``.
         default_version: Version served when a request names none.
         pinned_version: Version pinned in ``SERVING_VERSION_PINS``, if any.
         versions: Loaded versions, oldest first.
@@ -231,14 +290,24 @@ class BadBundleMetadata(ModelServiceError):
 class ModelService:
     """Registry of ONNX bundles discovered under ``SERVING_MODELS_DIR``."""
 
-    def __init__(self, settings: ServingSettings | None = None):
+    def __init__(
+        self,
+        settings: ServingSettings | None = None,
+        *,
+        load_similarity: bool = True,
+    ):
         """Create an empty registry.
 
         Args:
             settings: Optional pre-loaded settings. When omitted, values are
                 read from the environment at :meth:`load_all` time.
+            load_similarity: Whether :meth:`load_all` loads similarity
+                indexes. The batch worker turns it off: it serves only
+                classify and detect, and an index holds every catalog
+                embedding in memory.
         """
         self._settings = settings
+        self._load_similarity = load_similarity
         self._bundles: dict[tuple[str, str], LoadedBundle] = {}
 
     @property
@@ -280,11 +349,10 @@ class ModelService:
             return
 
         loaded: dict[tuple[str, str], LoadedBundle] = {}
-        for metadata_path in sorted(root.glob(f"*/*/{METADATA_NAME}")):
-            bundle = _load_bundle(
-                metadata_path.parent,
-                settings=resolved,
-            )
+        for bundle_dir, load in _discover_bundles(
+            root, similarity=self._load_similarity
+        ):
+            bundle = load(bundle_dir, settings=resolved)
             key = (bundle.name, bundle.version)
             if key in loaded:
                 raise ModelServiceError(
@@ -389,7 +457,8 @@ class ModelService:
         """Resolve one loaded bundle for an inference request.
 
         Args:
-            task: Required task type (``classification`` or ``object_detection``).
+            task: Required task type (``classification``, ``object_detection``
+                or ``similarity``).
             name: Optional bundle name.
             version: Optional registry version. Defaults to the version
                 pinned in ``SERVING_VERSION_PINS`` for ``name``, else the
@@ -450,7 +519,13 @@ class ModelService:
             raise BundleNotFound(f"No loaded {task} serving bundles")
         names = sorted({bundle.name for bundle in candidates})
         if len(names) > 1:
-            hint = "name or model_id" if not version_v else "name with version"
+            if task == "similarity":
+                # /similar takes only ``model`` (no model_id or legacy name).
+                hint = "model"
+            elif version_v:
+                hint = "name with version"
+            else:
+                hint = "name or model_id"
             raise AmbiguousBundleRequest(
                 f"Multiple {task} bundles loaded ({names}); pass {hint}"
             )
@@ -562,6 +637,32 @@ def _as_model_task(value: object) -> ModelTask:
     raise BadBundleMetadata(f"unsupported task {value!r}")
 
 
+BundleLoader = Callable[..., LoadedBundle]
+
+
+def _discover_bundles(
+    root: Path, *, similarity: bool = True
+) -> list[tuple[Path, BundleLoader]]:
+    """Return every ``<name>/<version>`` bundle directory and its loader.
+
+    ``metadata.json`` marks a classifier or detector bundle, ``index.json`` a
+    similarity bundle (G14).
+
+    Args:
+        root: Serving models directory.
+        similarity: Whether to include similarity bundles.
+    """
+    found: list[tuple[Path, BundleLoader]] = [
+        (path.parent, _load_bundle) for path in root.glob(f"*/*/{METADATA_NAME}")
+    ]
+    if similarity:
+        found += [
+            (path.parent, _load_similarity_bundle)
+            for path in root.glob(f"*/*/{INDEX_MANIFEST_NAME}")
+        ]
+    return sorted(found, key=lambda item: item[0])
+
+
 def _as_model_format(value: object) -> ModelFormat:
     """Narrow a format string to :data:`ModelFormat` after membership checks."""
     if value == "fp32":
@@ -588,7 +689,116 @@ def _load_bundle(bundle_dir: Path, *, settings: ServingSettings) -> LoadedBundle
     # validate_metadata already rejects unsupported tasks.
     task = _as_model_task(payload["task"])
 
-    default_format = _resolve_default_format(name, payload, settings)
+    default_format = _resolve_default_format(
+        name, str(payload["default_format"]), settings
+    )
+    sessions, load_errors = _load_sessions(
+        bundle_dir,
+        name=name,
+        version=version,
+        default_format=default_format,
+        settings=settings,
+    )
+
+    return LoadedBundle(
+        name=name,
+        version=version,
+        task=task,
+        model_id=str(payload["model_id"]),
+        class_labels=[str(item) for item in payload["class_labels"]],
+        metadata=payload,
+        bundle_dir=bundle_dir,
+        default_format=default_format,
+        sessions=sessions,
+        load_errors=load_errors,
+        breaker_settings=settings.breaker,
+    )
+
+
+def _load_similarity_bundle(
+    bundle_dir: Path, *, settings: ServingSettings
+) -> SimilarityBundle:
+    """Load an F5 similarity index directory and its embedder sessions (G14).
+
+    The index loads through :func:`models.similarity.index.load_similarity_index`
+    (NumPy and scikit-learn only). Name and version come from the directory,
+    as for bundles whose ``metadata.json`` omits them.
+    """
+    try:
+        index = load_similarity_index(bundle_dir)
+    except (OSError, ValueError) as exc:
+        raise BadBundleMetadata(
+            f"Invalid similarity index {bundle_dir}: {exc}"
+        ) from exc
+    try:
+        validate_preprocessing(
+            index.preprocessing, source=f"{INDEX_MANIFEST_NAME} preprocessing"
+        )
+    except ServingMetadataError as exc:
+        raise BadBundleMetadata(f"{bundle_dir}: {exc}") from exc
+
+    name = bundle_dir.parent.name
+    version = bundle_dir.name
+    default_format = _resolve_default_format(name, SIMILARITY_DEFAULT_FORMAT, settings)
+    sessions, load_errors = _load_sessions(
+        bundle_dir,
+        name=name,
+        version=version,
+        default_format=default_format,
+        settings=settings,
+    )
+    for session_wrap in sessions.values():
+        _check_embedding_width(session_wrap, index.embedding_dim)
+    return SimilarityBundle(
+        name=name,
+        version=version,
+        task="similarity",
+        model_id=str(index.embedder.get("model_id") or ""),
+        class_labels=[str(item) for item in index.class_names or []],
+        metadata=index.manifest(),
+        bundle_dir=bundle_dir,
+        default_format=default_format,
+        sessions=sessions,
+        load_errors=load_errors,
+        breaker_settings=settings.breaker,
+        index=index,
+    )
+
+
+def _check_embedding_width(session_wrap: BundleSession, embedding_dim: int) -> None:
+    """Fail when an embedder graph's static output width differs from the index.
+
+    Raises:
+        BadBundleMetadata: The graph's last output dimension is a fixed size
+            other than ``embedding_dim``. Dynamic widths are checked per query.
+    """
+    outputs = session_wrap.session.get_outputs()
+    width = outputs[0].shape[-1] if outputs and outputs[0].shape else None
+    if isinstance(width, int) and width != embedding_dim:
+        raise BadBundleMetadata(
+            f"Embedder graph {session_wrap.path} outputs {width} values per image, "
+            f"but the similarity index holds {embedding_dim}-d embeddings"
+        )
+
+
+def _load_sessions(
+    bundle_dir: Path,
+    *,
+    name: str,
+    version: str,
+    default_format: ModelFormat,
+    settings: ServingSettings,
+) -> tuple[dict[ModelFormat, BundleSession], dict[ModelFormat, str]]:
+    """Create an ORT session for each ONNX graph in ``bundle_dir``.
+
+    Returns:
+        ``(sessions, load_errors)``. A graph that fails to load disables only
+        its format (G5); a missing default format is recorded as an error.
+
+    Raises:
+        BadBundleMetadata: No graph loads, or neither the default format nor
+            its fallback can serve.
+    """
     sessions: dict[ModelFormat, BundleSession] = {}
     load_errors: dict[ModelFormat, str] = {}
     for fmt_name, filename in FORMAT_FILENAMES.items():
@@ -627,28 +837,21 @@ def _load_bundle(bundle_dir: Path, *, settings: ServingSettings) -> LoadedBundle
             version,
             default_format,
         )
-
-    return LoadedBundle(
-        name=name,
-        version=version,
-        task=task,
-        model_id=str(payload["model_id"]),
-        class_labels=[str(item) for item in payload["class_labels"]],
-        metadata=payload,
-        bundle_dir=bundle_dir,
-        default_format=default_format,
-        sessions=sessions,
-        load_errors=load_errors,
-        breaker_settings=settings.breaker,
-    )
+    return sessions, load_errors
 
 
 def _resolve_default_format(
     name: str,
-    payload: dict[str, Any],
+    declared: str,
     settings: ServingSettings,
 ) -> ModelFormat:
-    """Pick the active default format, applying per-model env overrides."""
+    """Pick the active default format, applying per-model env overrides.
+
+    Args:
+        name: Bundle name, the key of ``SERVING_FORMAT_OVERRIDES``.
+        declared: The bundle's own default format.
+        settings: Serving settings holding the overrides.
+    """
     override = settings.format_overrides.get(name)
     if override is not None:
         if override not in METADATA_FORMATS:
@@ -656,10 +859,9 @@ def _resolve_default_format(
                 f"Format override for {name!r} is unsupported: {override!r}"
             )
         return _as_model_format(override)
-    raw = str(payload["default_format"])
-    if raw not in METADATA_FORMATS:
-        raise BadBundleMetadata(f"Unsupported default_format {raw!r} for {name}")
-    return _as_model_format(raw)
+    if declared not in METADATA_FORMATS:
+        raise BadBundleMetadata(f"Unsupported default_format {declared!r} for {name}")
+    return _as_model_format(declared)
 
 
 def _create_session(

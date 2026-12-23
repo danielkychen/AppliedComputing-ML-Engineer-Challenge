@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import io
+import logging
+from collections.abc import Iterator
+
 import pytest
 
+from api.utils.logging import ACCESS_LOGGER_NAME, JsonFormatter, RequestIdFilter
 from tests.models.conftest import (  # noqa: F401
     _disable_catalog_dotenv,
     catalog_db,
@@ -19,3 +24,38 @@ def _disable_result_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     between tests and runs. Cache tests (G10) opt back in.
     """
     monkeypatch.setenv("CACHE_ENABLED", "false")
+
+
+@pytest.fixture
+def access_log_capture() -> Iterator[
+    tuple[logging.Logger, list[logging.LogRecord], io.StringIO]
+]:
+    """Capture ``api.access`` records with the JSON formatter applied."""
+    records: list[logging.LogRecord] = []
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(RequestIdFilter())
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    collect = _Collect()
+    logger = logging.getLogger(ACCESS_LOGGER_NAME)
+    previous_level = logger.level
+    previous_propagate = logger.propagate
+    previous_disabled = logger.disabled
+    logger.disabled = False
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    logger.addHandler(handler)
+    logger.addHandler(collect)
+    try:
+        yield logger, records, stream
+    finally:
+        logger.removeHandler(handler)
+        logger.removeHandler(collect)
+        logger.setLevel(previous_level)
+        logger.propagate = previous_propagate
+        logger.disabled = previous_disabled

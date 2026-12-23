@@ -312,7 +312,7 @@ def cached_responses(cache: dict[str, Any] | None) -> tuple[int, int]:
         cache: Contents of ``<phase>_cache.json``, or ``None``.
 
     Returns:
-        Cached and total ``/classify`` plus ``/detect`` responses.
+        Cached and total ``/classify``, ``/detect`` and ``/similar`` responses.
     """
     client = (cache or {}).get("client") or {}
     single = {
@@ -381,7 +381,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
     lines += [
         "",
         "Batch items do not go through the result cache, so the client column",
-        "counts `/classify` and `/detect` responses only.",
+        "counts `/classify`, `/detect` and `/similar` responses only.",
         "",
         "| Phase | Client cached responses | Server hits | Server misses | "
         "Server hit rate | Container peak MiB |",

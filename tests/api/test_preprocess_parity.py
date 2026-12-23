@@ -24,7 +24,7 @@ def _recipe_bundle(recipe_id: str) -> SimpleNamespace:
     payload = yaml.safe_load(resolve_recipe_path(recipe_id).read_text())
     normalize = payload["normalize"]
     return SimpleNamespace(
-        metadata={
+        preprocessing={
             "resize": {
                 "mode": "resize",
                 "height": _IMAGE_SIZE,
@@ -42,7 +42,7 @@ def _recipe_bundle(recipe_id: str) -> SimpleNamespace:
 def _yolo_bundle(*, image_size: int = 64) -> SimpleNamespace:
     """Build letterbox serving metadata for a detector."""
     return SimpleNamespace(
-        metadata={
+        preprocessing={
             "resize": {
                 "mode": "letterbox",
                 "height": image_size,

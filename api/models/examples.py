@@ -24,6 +24,7 @@ TIMESTAMP: Final = "2026-12-22T10:15:30.123456Z"
 
 CLASSIFIER_NAME: Final = "efficientnet_b0_tiny_imagenet"
 DETECTOR_NAME: Final = "yolov8n"
+SIMILARITY_NAME: Final = "efficientnet_b0_tiny_imagenet_similarity"
 DATASET_SLUG: Final = "tiny-imagenet"
 
 _TOP_K: Final[list[dict[str, Any]]] = [
@@ -103,6 +104,41 @@ DETECT_DEGRADED_RESPONSE: Final[dict[str, Any]] = {
     "prediction": {**DETECT_RESPONSE["prediction"], "format": "fp32", "degraded": True},
 }
 
+# G14: the k nearest catalog images; image ids are paths under the dataset root.
+SIMILAR_RESPONSE: Final[dict[str, Any]] = {
+    "model_name": SIMILARITY_NAME,
+    "version": "1",
+    "variant": "fp32",
+    "degraded": False,
+    "latency_ms": 21.6,
+    "k": 3,
+    "index_size": 90000,
+    "neighbors": [
+        {
+            "rank": 1,
+            "image_id": "train/n01443537/images/n01443537_412.JPEG",
+            "score": 0.947,
+            "label": 0,
+            "label_name": "n01443537",
+        },
+        {
+            "rank": 2,
+            "image_id": "train/n01443537/images/n01443537_87.JPEG",
+            "score": 0.931,
+            "label": 0,
+            "label_name": "n01443537",
+        },
+        {
+            "rank": 3,
+            "image_id": "train/n01629819/images/n01629819_301.JPEG",
+            "score": 0.884,
+            "label": 1,
+            "label_name": "n01629819",
+        },
+    ],
+    "cached": False,
+}
+
 _CLASSIFIER_METRICS: Final[dict[str, Any]] = {"top1": 0.712, "top5": 0.893}
 
 MODEL_LIST_RESPONSE: Final[dict[str, Any]] = {
@@ -144,6 +180,26 @@ MODEL_LIST_RESPONSE: Final[dict[str, Any]] = {
                     "num_classes": 80,
                     "load_state": "loaded",
                     "validate_metrics": {"map50": 0.52, "map50_95": 0.37},
+                    "is_default": True,
+                }
+            ],
+        },
+        {
+            "name": SIMILARITY_NAME,
+            "task": "similarity",
+            "default_version": "1",
+            "pinned_version": None,
+            "versions": [
+                {
+                    "version": "1",
+                    "model_id": CLASSIFIER_MODEL_ID,
+                    "formats": ["fp32", "int8"],
+                    "loaded_formats": ["fp32", "int8"],
+                    "default_format": "fp32",
+                    "input_size": 224,
+                    "num_classes": 200,
+                    "load_state": "loaded",
+                    "validate_metrics": {},
                     "is_default": True,
                 }
             ],

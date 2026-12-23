@@ -427,7 +427,7 @@ def test_letterbox_yolo_image_matches_serving_letterbox():
     )
     calibrated = letterbox_yolo_image(image, 64)
     bundle = SimpleNamespace(
-        metadata={
+        preprocessing={
             "resize": {
                 "mode": "letterbox",
                 "height": 64,

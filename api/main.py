@@ -25,6 +25,7 @@ from api.routers import detection as detection_routes
 from api.routers import health as health_routes
 from api.routers import models as models_routes
 from api.routers import predictions as predictions_routes
+from api.routers import similarity as similarity_routes
 from api.services.batch_service import batch_store_from_settings
 from api.services.cache_service import ResultCache
 from api.services.inference_service import resolve_catalog_rows
@@ -87,6 +88,7 @@ app.include_router(health_routes.router)
 app.include_router(health_routes.router, prefix=API_V1_PREFIX)
 app.include_router(classification_routes.router, prefix=API_V1_PREFIX)
 app.include_router(detection_routes.router, prefix=API_V1_PREFIX)
+app.include_router(similarity_routes.router, prefix=API_V1_PREFIX)
 app.include_router(models_routes.router, prefix=API_V1_PREFIX)
 app.include_router(batch_routes.router, prefix=API_V1_PREFIX)
 app.include_router(catalog_routes.router, prefix=f"{API_V1_PREFIX}/catalog")

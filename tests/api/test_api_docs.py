@@ -12,7 +12,11 @@ from api.exceptions import ErrorResponse, error_body
 from api.main import app
 from api.models import examples
 from api.models.batch import BatchJobResponse
-from api.models.responses import InferenceResponse, ModelListResponse
+from api.models.responses import (
+    InferenceResponse,
+    ModelListResponse,
+    SimilarityResponse,
+)
 from api.models.schemas import (
     DatasetCreate,
     HealthResponse,
@@ -122,6 +126,7 @@ def test_keyed_routes_declare_the_api_key_scheme(spec: dict[str, Any]) -> None:
         if op.get("security") == [{"ApiKey": []}]
     }
     assert ("post", "/api/v1/classify") in keyed
+    assert ("post", "/api/v1/similar") in keyed
     assert ("get", "/api/v1/catalog/predictions") in keyed
     # Listings and health stay open (G4 decision, G9).
     for open_route in [
@@ -142,6 +147,7 @@ def test_keyed_routes_declare_the_api_key_scheme(spec: dict[str, Any]) -> None:
         (InferenceResponse, examples.CLASSIFY_RESPONSE),
         (InferenceResponse, examples.DETECT_RESPONSE),
         (InferenceResponse, examples.DETECT_DEGRADED_RESPONSE),
+        (SimilarityResponse, examples.SIMILAR_RESPONSE),
         (ModelListResponse, examples.MODEL_LIST_RESPONSE),
         (HealthResponse, examples.HEALTH_OK),
         (HealthResponse, examples.HEALTH_DEGRADED),

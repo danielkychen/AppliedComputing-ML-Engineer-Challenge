@@ -1,6 +1,6 @@
-"""Multipart form fields shared by ``/classify``, ``/detect`` and ``/batch``.
+"""Multipart form fields shared by the inference and batch routes.
 
-Each alias carries its description once, so the three routes document the
+Each alias carries its description once, so the routes document the
 same fields the same way in ``/docs`` and the OpenAPI file. Only the model
 name has an example, one per task: the Postman generator
 (``scripts/export_postman.py``) sends optional fields that have an example and
@@ -13,7 +13,12 @@ from typing import Annotated
 
 from fastapi import Form
 
-from api.models.examples import CLASSIFIER_NAME, DETECTOR_NAME
+from api.models.examples import CLASSIFIER_NAME, DETECTOR_NAME, SIMILARITY_NAME
+
+# Upper bound on ``k`` for ``/similar``: enough for a results page, and it keeps
+# the response and the brute-force neighbour sort small.
+MAX_SIMILAR_K = 100
+DEFAULT_SIMILAR_K = 10
 
 _MODEL_NAME_DESCRIPTION = "Serving model name, as listed by GET /api/v1/models"
 
@@ -29,6 +34,10 @@ DetectorNameField = Annotated[
     str | None,
     Form(description=_MODEL_NAME_DESCRIPTION, examples=[DETECTOR_NAME]),
 ]
+SimilarityNameField = Annotated[
+    str | None,
+    Form(description=_MODEL_NAME_DESCRIPTION, examples=[SIMILARITY_NAME]),
+]
 LegacyNameField = Annotated[str | None, Form(description="Older alias for model")]
 VersionField = Annotated[
     str | None,
@@ -41,6 +50,17 @@ VersionField = Annotated[
 TopKField = Annotated[
     int,
     Form(ge=1, le=100, description="Classification: number of top classes to return"),
+]
+SimilarKField = Annotated[
+    int,
+    Form(
+        ge=1,
+        le=MAX_SIMILAR_K,
+        description=(
+            "Similarity: number of nearest catalog images to return "
+            "(fewer when the index is smaller)"
+        ),
+    ),
 ]
 ConfField = Annotated[
     float,
