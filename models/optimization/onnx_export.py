@@ -21,8 +21,22 @@ def export_classifier_onnx(
     batch_size: int,
     opset: int,
     device: torch.device,
+    output_name: str = "logits",
 ) -> Path:
-    """Export a classifier backbone to ONNX."""
+    """Export a classifier backbone (or a module without one) to ONNX.
+
+    Args:
+        model: Classifier, or a module such as ``PenultimateEmbedder``.
+        onnx_path: Destination ``.onnx`` path.
+        image_size: Square input size of the dummy batch.
+        batch_size: Dummy batch size (the exported batch dim is dynamic).
+        opset: ONNX opset.
+        device: Device for the dummy batch.
+        output_name: Graph output name (``logits`` or ``embeddings``).
+
+    Returns:
+        ``onnx_path``.
+    """
     model.eval()
     backbone = model.backbone if hasattr(model, "backbone") else model
     backbone = backbone.to(device)
@@ -38,7 +52,7 @@ def export_classifier_onnx(
         (dummy,),
         str(onnx_path),
         input_names=["input"],
-        output_names=["logits"],
+        output_names=[output_name],
         opset_version=opset,
         dynamic_shapes=({0: batch_dim},),
     )

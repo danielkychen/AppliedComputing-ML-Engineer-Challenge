@@ -1,4 +1,4 @@
-"""Aggregate MLflow optimize and validate metrics into a benchmarks report.
+"""Aggregate MLflow optimize, validate and similarity metrics into a report.
 
 Example:
     uv run python -m models.benchmarks_report
@@ -18,8 +18,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Discover optimize metrics from MLflow (stage=optimize), join "
-            "validate accuracy for the same model version, and write a "
-            "comparison report under benchmarks/."
+            "validate accuracy for the same model version, add similarity "
+            "retrieval metrics (stage=similarity), and write a comparison "
+            "report under benchmarks/."
         )
     )
     parser.add_argument(

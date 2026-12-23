@@ -388,3 +388,103 @@ def test_parse_args_defaults():
     assert args.output_dir == "benchmarks"
     assert not hasattr(args, "disk_only")
     assert not hasattr(args, "artifacts_root")
+
+
+def _embedder_row(**overrides) -> BenchmarkRow:
+    base = {
+        "experiment": "emb",
+        "model_type": "efficientnet",
+        "variant": "efficientnet_b0",
+        "artifact": "model.onnx",
+        "export_dir": "/x/emb",
+        "image_size": 224,
+        "batch_size": 1,
+        "size_mb": 15.0,
+        "latency_ms_cpu": 9.0,
+        "latency_ms_gpu": None,
+        "model_uri": "models:/efficientnet_b0_tiny_imagenet/3",
+    }
+    return BenchmarkRow(**{**base, **overrides})
+
+
+def test_join_validate_accuracy_skips_embedder_rows():
+    """The embedder shares the classifier's URI but must not get its top-1."""
+    from models.mlflow_tracking.search import RunSummary
+    from models.optimization.report import join_validate_accuracy
+
+    validate = RunSummary(
+        run_id="v1",
+        experiment_id="0",
+        run_name="val",
+        status="FINISHED",
+        tags={"candidate_model_uri": "models:/efficientnet_b0_tiny_imagenet/3"},
+        params={"artifacts": "pytorch,onnx"},
+        metrics={"top1": 0.5, "onnx_top1_drop": 0.0},
+    )
+    rows = [_embedder_row(output="embeddings"), _embedder_row(experiment="cls")]
+    with patch(
+        "models.optimization.report.search_runs_by_stage", return_value=[validate]
+    ):
+        joined = join_validate_accuracy(rows)
+    assert joined[0].top1 is None
+    assert joined[1].top1 == 0.5
+
+
+def test_similarity_rows_render_and_newest_run_wins():
+    from models.mlflow_tracking.search import RunSummary
+    from models.optimization.report import collect_similarity_rows
+
+    def run(run_id: str, recall: float) -> RunSummary:
+        return RunSummary(
+            run_id=run_id,
+            experiment_id="0",
+            run_name="sim_similarity",
+            status="FINISHED",
+            tags={"variant": "efficientnet_b0", "embedding_model_uri": "models:/e/3"},
+            params={
+                "experiment": "sim",
+                "index_split": "train_fit",
+                "query_split": "val",
+                "recall_at": "1,5",
+                "map_at": "10",
+            },
+            metrics={
+                "fp32_recall_at_1": recall,
+                "fp32_recall_at_5": 0.8,
+                "fp32_map_at_10": 0.4,
+                "int8_recall_at_1": 0.2,
+                "int8_recall_at_5": 0.4,
+                "int8_map_at_10": 0.1,
+                "index_count": 90000,
+                "query_count": 10000,
+                "embedding_dim": 1280,
+            },
+        )
+
+    with patch(
+        "models.optimization.report.search_runs_by_stage",
+        return_value=[run("new", 0.6), run("old", 0.1)],
+    ):
+        rows = collect_similarity_rows()
+    assert [row.run_id for row in rows] == ["new"]
+    text = render_markdown([], similarity=rows)
+    assert "## Similarity search" in text and "### sim" in text
+    assert "| embeddings | recall@1 | recall@5 | mAP@10 |" in text
+    assert "| FP32 | 0.6000 | 0.8000 | 0.4000 |" in text
+    assert "| INT8 | 0.2000 | 0.4000 | 0.1000 |" in text
+    assert "INT8 query, FP32 index" not in text  # not logged by this run
+    assert "train_fit` (90000 images)" in text
+
+
+def test_similarity_section_handles_missing_runs_and_mlflow_errors():
+    from models.optimization.report import (
+        collect_similarity_rows,
+        similarity_markdown_lines,
+    )
+
+    with patch(
+        "models.optimization.report.search_runs_by_stage",
+        side_effect=RuntimeError("no mlflow"),
+    ):
+        assert collect_similarity_rows() == []
+    assert "No similarity index builds" in "\n".join(similarity_markdown_lines([]))

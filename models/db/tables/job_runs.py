@@ -1,4 +1,4 @@
-"""Later-job catalog table (optimize / validate / A-B / drift / regression)."""
+"""Later-job catalog table (optimize / validate / A-B / drift / regression / …)."""
 
 from __future__ import annotations
 
@@ -10,9 +10,13 @@ from sqlalchemy import CheckConstraint, Column, DateTime
 from sqlalchemy.types import JSON
 from sqlmodel import Field, SQLModel
 
-JOB_RUN_STAGES = frozenset({"optimize", "validate", "ab_test", "drift", "regression"})
+JOB_RUN_STAGES = frozenset(
+    {"optimize", "validate", "ab_test", "drift", "regression", "similarity"}
+)
 JOB_RUN_STATUSES = frozenset({"running", "succeeded", "failed"})
-JobRunStage = Literal["optimize", "validate", "ab_test", "drift", "regression"]
+JobRunStage = Literal[
+    "optimize", "validate", "ab_test", "drift", "regression", "similarity"
+]
 JobRunStatus = Literal["running", "succeeded", "failed"]
 _STAGE_SQL_LIST = ", ".join(f"'{stage}'" for stage in sorted(JOB_RUN_STAGES))
 _STATUS_SQL_LIST = ", ".join(f"'{status}'" for status in sorted(JOB_RUN_STATUSES))

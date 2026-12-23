@@ -68,6 +68,7 @@ make dataset-seed
 │   ├── training/        # Trainers + train configs
 │   ├── optimization/    # Export, quantize, benchmark, report helpers
 │   ├── validation/      # Release-gate metrics, gates, eval, pipeline
+│   ├── similarity/      # F5 image similarity: embedder, cosine index, metrics (`python -m models.similarity`)
 │   ├── mlflow_tracking/ # MLflow settings, client, registry, lineage helpers
 │   ├── db/              # Postgres catalog settings, session, tables, repos
 │   ├── dataset_cli.py   # Dataset catalog CLI (register / list / seed)
@@ -91,6 +92,7 @@ make dataset-seed
 ├── configs/ab_test/     # Offline A/B comparison YAMLs
 ├── configs/drift/       # Drift detection YAMLs
 ├── configs/regression/  # Performance regression YAMLs
+├── configs/similarity/  # Similarity-index build YAMLs (F5)
 ├── configs/transforms/  # Albumentations train/val recipes
 ├── configs/mlflow.yml   # Local MLflow tracking + artifact store defaults
 ├── configs/database.yml # Operational catalog (Postgres) defaults
@@ -123,9 +125,9 @@ make dataset-seed
 | `make dataset-seed` | Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults |
 | `make dataset-list` | List registered datasets |
 | `make model-list` | List registered model records |
-| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`SHIPPED=1` for ResNet/EfficientNet/YOLO starters in `docs/`) |
+| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`SHIPPED=1` for the ResNet/EfficientNet/YOLO/similarity starters in `docs/`) |
 | `make run-list` | List catalog training runs |
-| `make job-list` | List catalog optimize/validate/A-B/drift/regression runs |
+| `make job-list` | List catalog optimize/validate/A-B/drift/regression/similarity runs |
 | `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
 | `make api-down` | Stop the Compose stack except Postgres |
 | `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
@@ -143,11 +145,12 @@ make dataset-seed
 | `make train CONFIG=...` | Train from a YAML config (see Training) |
 | `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
 | `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
-| `make benchmarks` | Aggregate MLflow optimize metrics into `benchmarks/` |
+| `make benchmarks` | Aggregate MLflow optimize metrics (and similarity retrieval metrics) into `benchmarks/` |
 | `make validate CONFIG=...` | Release-gate validate; set `production_ready` on pass |
 | `make ab_test CONFIG=...` | Offline A/B (`production_ready` vs `challenger`); optional promote |
 | `make drift CONFIG=...` | Drift vs passing validate reference (PSI / KS / chi-square) |
 | `make regression CONFIG=...` | Quality + latency/size budgets vs `production_ready` |
+| `make similarity CONFIG=...` | Build the image similarity index and report recall@k / mAP@10 for FP32 and INT8 embeddings (`MODEL_URI=`, `CARD_DIR=` optional; see Similarity search) |
 | `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. `SMOKE=1` uses `*_smoke.yml`. |
 | `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/` (`SMOKE=1` reads smoke output dirs) |
 | `make demo` | Download smoke datasets, start the catalog, run Part 1 smoke configs for all three models, and write `reports/part1/`. `DRY_RUN=1` prints the chain. |
@@ -374,6 +377,8 @@ Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `mo
   - TensorRT engines: GPU latency via `trtexec --loadEngine` (`latency_ms_gpu`) when TensorRT tooling is present
   - When `benchmark.batch_sizes` lists more than one size, each PyTorch / ONNX entry keeps the first size at the top level and stores the rest under `batches`
 
+Optional `export.output` (default `logits`) picks what a classifier graph outputs. `embeddings` stops it at the penultimate layer (`backbone.avgpool`, 1280-d for EfficientNet-B0) through `torchvision`'s feature extractor, so every format, the PyTorch baseline and the INT8 calibration use the embedder; the ONNX output is named `embeddings`. YOLO configs reject it. `configs/optimize/efficientnet_b0_tiny_imagenet_embedder.yml` is the F5 similarity embedder.
+
 Optional `benchmark:` YAML keys (defaults shown): `warmup: 10`, `runs: 100`, `intra_op_threads: 0` (`0` lets ONNX Runtime use its default thread count), `batch_sizes: [1]`. Production optimize configs set `batch_sizes: [1, 8]`. Sessions always set `graph_optimization_level` to `ORT_ENABLE_ALL`. YOLO ONNX export uses a dynamic batch axis when more than one batch size is requested.
 
 Optional `calibration:` keys `num_samples` (default `512`) and `seed` (default `42`) control the stratified INT8 calibration subset. Classifier calibration loads one image at a time for a static batch-1 graph, or up to 32 images at a time when the ONNX batch axis is dynamic, independently of `export.batch_size`. `manifest.json` records the calibration split, sample count and seed. ONNX Runtime collects calibration activations in chunks sized from the graph's activation shapes so each chunk stays under about 1 GiB; holding all 512 samples at once would need tens of GB. MinMax ranges merge exactly across chunks, while entropy and percentile histograms merge by widening bins, so their scales can differ slightly from a single pass. `scripts/quant_sweep.py --calib-memory-mb` changes the per-chunk budget. YOLO still uses Ultralytics INT8 export from `data.yaml`; the sample keys are parsed and recorded so unknown keys still fail.
@@ -399,6 +404,31 @@ The report reads only MLflow runs tagged `stage=optimize` (via `search_runs_by_s
 - `benchmarks/summary.json` — machine-readable rows plus the environment header
 - `benchmarks/comparison.md` — environment header (CPU, VNNI) + Markdown table with pytorch / ONNX rows, a `batch` column, p50/p90/p99/throughput + fastest/smallest highlights
 - `benchmarks/comparison.csv` — spreadsheet-friendly export
+
+Embedder exports (`export.output: embeddings`, logged as the `export_output` param) appear as ordinary rows with an `output` column and never receive the classifier's validate top-1. The newest `stage=similarity` run per experiment adds a **Similarity search** section (recall@k and mAP@k for FP32, INT8, and INT8 queries against the FP32 index) to `comparison.md` and a `similarity` list to `summary.json`.
+
+### Similarity search
+
+F5 builds an image similarity index from EfficientNet-B0's penultimate layer:
+
+```bash
+make similarity CONFIG=configs/similarity/efficientnet_b0_tiny_imagenet.yml \
+  MODEL_URI=models:/efficientnet_b0_tiny_imagenet/<version> CARD_DIR=docs/model_cards
+# Or:
+uv run python -m models.similarity \
+  --config configs/similarity/efficientnet_b0_tiny_imagenet.yml \
+  --model-uri models:/efficientnet_b0_tiny_imagenet/<version>
+```
+
+One run:
+
+1. runs the embedder optimize config named by `optimize_config` (ONNX FP32 + static INT8 graphs that output embeddings; a normal `stage=optimize` run and job row);
+2. embeds the `index` split (`train_fit`) and the `query` split (official `val`) with both graphs;
+3. builds a scikit-learn `NearestNeighbors` index (brute force, cosine) over L2-normalised `float32` embeddings for each precision and scores the queries with class labels as relevance: recall@k (a relevant image in the top k) and mAP@k (AP@k = sum of P@i at relevant ranks / min(k, relevant images));
+4. writes `<output_dir>/index/` (the serving artifact: `index.json`, `embeddings.npy`, `labels.npy`, `image_ids.json`, `model_fp32.onnx`, `model_int8.onnx`), `similarity_metrics.json` and `model_card.md` (also to `--card-dir`);
+5. logs a `stage=similarity` MLflow run (flat `fp32_*`, `int8_*`, `int8_query_fp32_index_*` metrics and `int8_*_drop`) and a `similarity` `job_runs` row.
+
+Config keys: `experiment` (`name`, `output_dir`), `optimize_config` (must set `export.output: embeddings` and include `onnx` and `onnx_int8`), `index` and `query` (catalog `dataset`, `transforms`, `image_size`, `batch_size`, `num_workers`, optional `max_batches`; both blocks need the same transforms and image size, matching the embedder export, and must be different splits) and `metrics` (`recall_at`, default `[1, 5]`; `map_at`, default `10`). `models.similarity.index.load_similarity_index` loads the index with NumPy and scikit-learn only; `docs/plans/part1_remediation.md` (F5) documents the serving contract for G14. INT8 embeddings lose accuracy on AVX2-only CPUs, like the INT8 classifier, and the metrics report that gap. Re-run `make db-init` after pulling F5: Alembic revision `0004` allows the `similarity` job stage.
 
 ### Validate (release gate)
 
@@ -563,7 +593,7 @@ make reproduce RUN_ID=<uuid> ALLOW_MISMATCH=1
 
 ### Model cards
 
-Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (dataset id/version, transform pin, train + evaluation metrics, intended use, limitations). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. Starter cards for the three shipped experiments (ResNet CIFAR-100, EfficientNet Tiny-ImageNet, YOLOv8n COCO sample) live in `docs/model_cards/`:
+Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (dataset id/version, transform pin, train + evaluation metrics, intended use, limitations). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. Starter cards for the three shipped experiments (ResNet CIFAR-100, EfficientNet Tiny-ImageNet, YOLOv8n COCO sample) and the F5 similarity model live in `docs/model_cards/`. `make similarity ... CARD_DIR=docs/model_cards` replaces the similarity starter with the built metrics:
 
 ```bash
 make model-card SHIPPED=1

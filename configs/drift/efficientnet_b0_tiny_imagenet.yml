@@ -1,6 +1,6 @@
 # Data drift in embedding space. The embedder is independent of the
 # classifier production_ready pin — use a stable encoder (pretrained,
-# weights_path, or a future similarity registry model).
+# weights_path, or the F5 similarity embedder's pinned checkpoint).
 experiment:
   name: efficientnet_b0_tiny_imagenet_drift
   output_dir: models/artifacts/efficientnet_b0_tiny_imagenet/drift
@@ -12,9 +12,12 @@ embedding_model:
   variant: efficientnet_b0
   num_classes: 1000
   pretrained: true
-  # Or pin a registry similarity / encoder model:
-  # mlflow_model_name: tiny_imagenet_similarity
-  # mlflow_model_alias: production_ready
+  # Or use the F5 similarity embedder: drift embeds with the same layer
+  # (backbone.avgpool), so pin the checkpoint the similarity index was built
+  # from (`embedder.model_uri` in its index.json) instead of pretrained: true.
+  # Recalibrate drift (checklist step 7) after switching.
+  # num_classes: 200
+  # mlflow_model_uri: models:/efficientnet_b0_tiny_imagenet/<E3 version>
   # weights_path: path/to/encoder.pt
 
 # Optional secondary: prediction-score drift vs a classifier validate.

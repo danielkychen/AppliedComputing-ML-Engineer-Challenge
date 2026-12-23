@@ -14,6 +14,7 @@ import yaml
 
 from models.data.transforms import list_transform_recipes, resolve_recipe_version
 from models.optimization.config import load_optimize_config
+from models.similarity.config import load_similarity_config
 from models.training.config import load_train_config
 from models.validation.ab_config import load_ab_test_config
 from models.validation.config import load_validate_config
@@ -30,6 +31,7 @@ _JOB_LOADERS = {
     "ab_test": load_ab_test_config,
     "drift": load_drift_config,
     "regression": load_regression_config,
+    "similarity": load_similarity_config,
 }
 
 

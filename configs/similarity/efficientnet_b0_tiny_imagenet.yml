@@ -1,0 +1,44 @@
+# F5 image similarity search: index Tiny ImageNet train_fit with EfficientNet-B0
+# penultimate-layer embeddings and query it with the official val split.
+#
+#   make similarity CONFIG=configs/similarity/efficientnet_b0_tiny_imagenet.yml \
+#     MODEL_URI=models:/efficientnet_b0_tiny_imagenet/<E3 version>
+#
+# Writes <output_dir>/index/ (the serving artifact G14 loads),
+# similarity_metrics.json (recall@k and mAP@k for FP32 and INT8 embeddings)
+# and model_card.md.
+experiment:
+  name: efficientnet_b0_tiny_imagenet_similarity
+  output_dir: models/artifacts/efficientnet_b0_tiny_imagenet/similarity
+
+# Exports the embedder graphs (FP32 + INT8) and owns the model identity.
+optimize_config: configs/optimize/efficientnet_b0_tiny_imagenet_embedder.yml
+
+# Gallery: every train_fit image (about 90,000) is embedded and indexed.
+index:
+  dataset:
+    dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
+    split: train_fit
+  transforms:
+    name: imagenet_classify
+    version: "1"
+  image_size: 224
+  batch_size: 64
+  num_workers: 4
+  # max_batches: 20  # cap for a quick check; the card then says "capped run"
+
+# Queries: the official val split (10,000 images).
+query:
+  dataset:
+    dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
+    split: val
+  transforms:
+    name: imagenet_classify
+    version: "1"
+  image_size: 224
+  batch_size: 64
+  num_workers: 4
+
+metrics:
+  recall_at: [1, 5]
+  map_at: 10

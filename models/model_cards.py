@@ -49,6 +49,13 @@ SHIPPED_TRAIN_CONFIGS: dict[str, Path] = {
     / "efficientnet_b0_tiny_imagenet.yml",
     "yolov8n_detection": _REPO_ROOT / "configs" / "train" / "yolov8n_coco_sample.yml",
 }
+# Experiment name → shipped similarity YAML (F5 image similarity search).
+SHIPPED_SIMILARITY_CONFIGS: dict[str, Path] = {
+    "efficientnet_b0_tiny_imagenet_similarity": _REPO_ROOT
+    / "configs"
+    / "similarity"
+    / "efficientnet_b0_tiny_imagenet.yml",
+}
 
 _COMMON_LIMITS = (
     "CPU INT8 quantization is typically slower than fp32/GPU inference paths.",
@@ -130,7 +137,7 @@ def write_shipped_model_cards(
     *,
     output_dir: Path | None = None,
 ) -> list[ModelCardPaths]:
-    """Write starter cards for the three shipped train configs.
+    """Write starter cards for the shipped train and similarity configs.
 
     Used to keep ``docs/model_cards/`` populated before a local train/validate
     run. Catalog-backed ``write_model_card`` writes separately under
@@ -142,7 +149,242 @@ def write_shipped_model_cards(
         markdown = render_shipped_config_card(name=name, config_path=config_path)
         path = _write_card(name, markdown, output_dir=target)
         written.append(ModelCardPaths(path=path, name=name))
+    for name, config_path in SHIPPED_SIMILARITY_CONFIGS.items():
+        payload = similarity_card_payload_from_config(config_path)
+        path = write_similarity_card(name, payload, output_dir=target)
+        written.append(ModelCardPaths(path=path, name=name))
     return written
+
+
+def similarity_card_payload_from_config(config_path: Path) -> dict[str, Any]:
+    """Read a shipped similarity YAML (and its optimize YAML) without the catalog.
+
+    Args:
+        config_path: ``configs/similarity/<name>.yml``.
+
+    Returns:
+        A ``similarity_metrics.json``-shaped payload with no metrics.
+    """
+    raw = yaml.safe_load(config_path.read_text()) or {}
+    optimize_rel = str(raw.get("optimize_config") or "")
+    optimize_path = _REPO_ROOT / optimize_rel
+    optimize = yaml.safe_load(optimize_path.read_text()) or {}
+    model = optimize.get("model") or {}
+    quantization = optimize.get("quantization") or {}
+
+    def _split(block: str) -> dict[str, Any]:
+        data = raw.get(block) or {}
+        dataset = data.get("dataset") or {}
+        transforms = data.get("transforms") or {}
+        return {
+            "dataset_id": dataset.get("dataset_id"),
+            "split": dataset.get("split"),
+            "count": None,
+            "recipe": f"{transforms.get('name')}@{transforms.get('version')}",
+            "image_size": data.get("image_size"),
+        }
+
+    index = _split("index")
+    return {
+        "experiment": (raw.get("experiment") or {}).get("name"),
+        "config_path": str(config_path.relative_to(_REPO_ROOT)),
+        "optimize_config": optimize_rel,
+        "embedder": {
+            "architecture": model.get("architecture"),
+            "variant": model.get("variant"),
+            "num_classes": model.get("num_classes"),
+            "model_uri": model.get("mlflow_model_uri")
+            or (
+                f"models:/{model['mlflow_model_name']} (latest, or --model-uri)"
+                if model.get("mlflow_model_name")
+                else None
+            ),
+            "layer": "backbone.avgpool",
+            "quantization": quantization,
+        },
+        "embedding_dim": None,
+        "index": index,
+        "query": _split("query"),
+        "preprocessing": {
+            "recipe": index["recipe"],
+            "input_size": index["image_size"],
+        },
+        "recall_at": (raw.get("metrics") or {}).get("recall_at", [1, 5]),
+        "map_at": (raw.get("metrics") or {}).get("map_at", 10),
+        "metrics": None,
+    }
+
+
+_SIMILARITY_METRIC_ROWS = (
+    ("fp32", "FP32 index, FP32 queries"),
+    ("int8", "INT8 index, INT8 queries"),
+    ("int8_query_fp32_index", "FP32 index, INT8 queries"),
+)
+
+
+def render_similarity_card(name: str, payload: dict[str, Any]) -> str:
+    """Render the similarity-search model card.
+
+    Args:
+        name: Experiment name (card title and filename).
+        payload: ``similarity_metrics.json`` from a build, or
+            ``similarity_card_payload_from_config`` for the starter card.
+
+    Returns:
+        Markdown text.
+    """
+    embedder = payload.get("embedder") or {}
+    index = payload.get("index") or {}
+    query = payload.get("query") or {}
+    preprocessing = payload.get("preprocessing") or {}
+    metrics = payload.get("metrics")
+    recall_at = [int(k) for k in payload.get("recall_at") or []]
+    map_at = int(payload.get("map_at") or 10)
+    dim = payload.get("embedding_dim")
+
+    lines = [f"# Model Card: {name}", ""]
+    if metrics is None:
+        lines.extend(
+            [
+                f"_Starter card from `{payload.get('config_path')}`. Build the "
+                "index with `make similarity` (Part 1 checklist step 7b) to "
+                "fill in the metrics._",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            "## Overview",
+            "",
+            "- **task:** image similarity search (k nearest gallery images)",
+            f"- **embedder:** `{embedder.get('architecture')}` / "
+            f"`{embedder.get('variant')}` penultimate layer "
+            f"(`{embedder.get('layer')}`, pooled features before the classifier"
+            + (f", {dim}-d)" if dim else ")"),
+            f"- **embedder checkpoint:** `{embedder.get('model_uri')}`"
+            + (
+                f" (catalog id `{embedder['model_id']}`)"
+                if embedder.get("model_id")
+                else ""
+            ),
+            "- **index:** scikit-learn `NearestNeighbors` (brute force, cosine) "
+            "over L2-normalised `float32` embeddings",
+            f"- **embedder export:** `{payload.get('optimize_config')}` "
+            "(ONNX FP32 and static INT8 graphs that output embeddings)",
+            "",
+            "## Intended use",
+            "",
+            "Return the Tiny ImageNet training images most similar to a query "
+            "image. The API serves the index at `POST /api/v1/similar` (Parts "
+            "2-4 plan, G14). Similarity is learnt from class labels, so "
+            "neighbours share semantics (the same class), not exact near-"
+            "duplicate structure.",
+            "",
+            "## Data",
+            "",
+            f"- **index (gallery):** dataset_id `{index.get('dataset_id')}`, "
+            f"split `{index.get('split')}`"
+            + (f", {index['count']} images" if index.get("count") else ""),
+            f"- **queries:** dataset_id `{query.get('dataset_id')}`, "
+            f"split `{query.get('split')}`"
+            + (f", {query['count']} images" if query.get("count") else ""),
+            "",
+            "## Preprocessing",
+            "",
+            f"- **recipe:** `{preprocessing.get('recipe')}` at "
+            f"{preprocessing.get('input_size')} px (the eval transform; queries "
+            "must use the same one)",
+            "",
+            "## Metrics",
+            "",
+            "Relevance is the class label: a gallery image is relevant when it "
+            "has the query's class. recall@k is the fraction of queries with a "
+            f"relevant image in the top k; mAP@{map_at} averages "
+            f"AP@{map_at} = sum(P@i * rel_i) / min({map_at}, relevant images).",
+            "",
+        ]
+    )
+    columns = [f"recall@{k}" for k in recall_at] + [f"mAP@{map_at}"]
+    keys = [f"recall_at_{k}" for k in recall_at] + [f"map_at_{map_at}"]
+    if metrics is None:
+        lines.append(
+            "- **Not built yet.** No retrieval metrics are recorded for this "
+            "starter card."
+        )
+    else:
+        lines.append("| embeddings | " + " | ".join(columns) + " |")
+        lines.append("|---|" + "---:|" * len(columns))
+        for key, label in _SIMILARITY_METRIC_ROWS:
+            values = metrics.get(key)
+            if not values:
+                continue
+            cells = [f"{float(values[metric]):.4f}" for metric in keys]
+            lines.append(f"| {label} | " + " | ".join(cells) + " |")
+        if index.get("max_batches") or query.get("max_batches"):
+            lines.append("")
+            lines.append(
+                "_Capped run (`max_batches`): these numbers cover a subset of "
+                "the splits._"
+            )
+    lines.extend(
+        [
+            "",
+            "## Limitations",
+            "",
+            "- INT8 embeddings lose accuracy on x86 CPUs without VNNI (AVX2 "
+            "only), where ONNX Runtime's u8s8 kernels can saturate. With the "
+            "same INT8 settings the EfficientNet-B0 classifier fell from 0.494 "
+            "to 0.281 top-1 in the B4 sweep "
+            "(`benchmarks/quant_sweep_efficientnet_b0_tiny_imagenet.md`). The "
+            "gap was accepted; the metrics table reports it for embeddings.",
+            "- Class labels as relevance undercount visually similar images "
+            "from other classes and overcount dissimilar images of the same "
+            "class.",
+            "- Brute-force search is linear in the gallery size; fine for the "
+            "~90k-image `train_fit` split, not for millions of images.",
+            "- Rebuild the index whenever the embedder checkpoint changes: "
+            "embeddings from different checkpoints are not comparable.",
+            "",
+            "## Lineage",
+            "",
+            f"- **similarity config:** `{payload.get('config_path')}`",
+            f"- **optimize config:** `{payload.get('optimize_config')}`",
+        ]
+    )
+    if embedder.get("optimize_run_id"):
+        lines.append(f"- **optimize MLflow run:** `{embedder['optimize_run_id']}`")
+    if payload.get("index_dir"):
+        lines.append(f"- **index artifact:** `{payload['index_dir']}`")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_similarity_card(
+    name: str,
+    payload: dict[str, Any],
+    *,
+    output_dir: Path | None = None,
+    filename: str | None = None,
+) -> Path:
+    """Render and write the similarity model card.
+
+    Args:
+        name: Experiment name.
+        payload: See ``render_similarity_card``.
+        output_dir: Cards directory (default ``outputs/model_cards``).
+        filename: Optional filename; defaults to ``<name>.md``.
+
+    Returns:
+        Path of the written card.
+    """
+    markdown = render_similarity_card(name, payload)
+    if filename is None:
+        return _write_card(name, markdown, output_dir=output_dir)
+    directory = model_cards_dir(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / filename
+    path.write_text(markdown)
+    return path
 
 
 def render_model_card(

@@ -92,7 +92,44 @@ def test_init_db_stamps_alembic_version(
 def test_upgrade_head_url_helper(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'helper.db'}"
     head = upgrade_head_url(url)
-    assert head == "0003_pred_correlation_id"
+    assert head == "0004_job_runs_similarity"
+
+
+def test_job_runs_stage_check_allows_similarity_and_downgrades(
+    tmp_path: Path,
+) -> None:
+    """0004 widens ``ck_job_runs_stage`` and keeps the table's indexes."""
+    from alembic import command
+
+    from models.db.migrate import alembic_config
+    from models.db.settings import DatabaseSettings
+
+    url = f"sqlite:///{tmp_path / 'stage.db'}"
+    upgrade_head_url(url)
+
+    def _job_runs_sql_and_indexes() -> tuple[str, set[str]]:
+        engine = create_db_engine(DatabaseSettings(enabled=True, url=url))
+        try:
+            with engine.connect() as conn:
+                sql = conn.execute(
+                    text("SELECT sql FROM sqlite_master WHERE name = 'job_runs'")
+                ).scalar_one()
+            indexes = {item["name"] for item in inspect(engine).get_indexes("job_runs")}
+        finally:
+            engine.dispose()
+        return sql, indexes
+
+    sql, indexes = _job_runs_sql_and_indexes()
+    assert "'similarity'" in sql
+    assert {"ix_job_runs_stage", "ix_job_runs_status"} <= indexes
+
+    cfg = alembic_config(DatabaseSettings(enabled=True, url=url))
+    command.downgrade(cfg, "0003_pred_correlation_id")
+    sql, indexes = _job_runs_sql_and_indexes()
+    assert "'similarity'" not in sql and "'regression'" in sql
+    assert {"ix_job_runs_stage", "ix_job_runs_status"} <= indexes
+
+    assert upgrade_head_url(url) == "0004_job_runs_similarity"
 
 
 def test_catalog_migrations_rewrite_old_idempotency_index(catalog_db: Path) -> None:

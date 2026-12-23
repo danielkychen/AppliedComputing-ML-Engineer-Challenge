@@ -29,6 +29,8 @@ from models.job_config import (
 from models.optimization.formats import (
     DEFAULT_FORMATS,
     DETECT_FORMATS,
+    EXPORT_OUTPUT_LOGITS,
+    EXPORT_OUTPUTS,
     INT8_FORMATS,
     SUPPORTED_FORMATS,
 )
@@ -50,7 +52,7 @@ _TOP_LEVEL_KEYS = frozenset(
     }
 )
 _EXPERIMENT_KEYS = frozenset({"name", "output_dir"})
-_EXPORT_KEYS = frozenset({"formats", "image_size", "batch_size", "opset"})
+_EXPORT_KEYS = frozenset({"formats", "image_size", "batch_size", "opset", "output"})
 _CLASSIFY_CALIB_KEYS = frozenset(
     {"dataset", "transforms", "num_samples", "seed", "num_workers"}
 )
@@ -123,6 +125,7 @@ class ExportConfig:
     image_size: int = 224
     batch_size: int = 1
     opset: int = 18
+    output: str = EXPORT_OUTPUT_LOGITS
 
 
 @dataclass
@@ -315,11 +318,20 @@ def _parse_export(export_raw: dict[str, Any], *, detect: bool = False) -> Export
         raise ValueError("export.batch_size must be > 0")
     if opset <= 0:
         raise ValueError("export.opset must be > 0")
+    output = _parse_choice(
+        export_raw.get("output"),
+        field="export.output",
+        allowed=EXPORT_OUTPUTS,
+        default=EXPORT_OUTPUT_LOGITS,
+    )
+    if detect and output != EXPORT_OUTPUT_LOGITS:
+        raise ValueError("export.output: embeddings is only supported for classifiers")
     return ExportConfig(
         formats=formats,
         image_size=image_size,
         batch_size=batch_size,
         opset=opset,
+        output=output,
     )
 
 

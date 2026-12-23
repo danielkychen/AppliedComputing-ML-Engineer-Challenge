@@ -37,7 +37,12 @@ from models.db.tables.job_runs import JobRun
 from models.db.tables.models import ModelRecord
 from models.db.tables.training_runs import TrainingRun
 from models.mlflow_tracking.lineage import ALIAS_PRODUCTION_READY
-from models.optimization.formats import onnx_artifact_files, write_json
+from models.optimization.formats import (
+    EXPORT_OUTPUT_LOGITS,
+    onnx_artifact_files,
+    replace_directory,
+    write_json,
+)
 from models.serving_metadata import (
     BUNDLE_FP32_NAME,
     BUNDLE_INT8_NAME,
@@ -243,11 +248,25 @@ def _training_run_for_model(session, model: ModelRecord) -> TrainingRun:
 
 
 def _find_job_run(session, model: ModelRecord, *, stage: str) -> JobRun | None:
-    """Return the newest succeeded job run for ``model`` at ``stage``."""
+    """Return the newest succeeded job run for ``model`` at ``stage``.
+
+    Optimize runs that export embeddings (F5 similarity embedder) share the
+    classifier's checkpoint but are not a classifier bundle, so they are
+    skipped.
+    """
     for run in list_job_runs(session, stage=stage, status="succeeded", limit=1000):
+        if stage == "optimize" and not _exports_logits(run):
+            continue
         if _job_matches_model(run, model):
             return run
     return None
+
+
+def _exports_logits(run: JobRun) -> bool:
+    """Return True unless an optimize row exported a non-logits graph."""
+    export = (run.resolved_config or {}).get("export")
+    output = export.get("output") if isinstance(export, dict) else None
+    return (output or EXPORT_OUTPUT_LOGITS) == EXPORT_OUTPUT_LOGITS
 
 
 def _require_job_run(session, model: ModelRecord, *, stage: str) -> JobRun:
@@ -472,7 +491,7 @@ def _eval_preprocess(
         }
 
     recipe = _load_eval_recipe(session, training_run, validate_run)
-    resize, normalize = _preprocess_from_recipe(recipe, image_size=image_size)
+    resize, normalize = preprocess_from_recipe(recipe, image_size=image_size)
     return {
         "input_size": image_size,
         "resize": resize,
@@ -582,7 +601,7 @@ def _recipe_paths_from_job(session, run: JobRun) -> list[Path]:
     return paths
 
 
-def _preprocess_from_recipe(
+def preprocess_from_recipe(
     recipe: dict[str, Any],
     *,
     image_size: int,
@@ -817,7 +836,7 @@ def _download_export_if_possible(optimize_run: JobRun, filename: str) -> Path | 
         return None
 
 
-def _copy_onnx_bundle_file(source: Path, destination: Path) -> None:
+def copy_onnx_bundle_file(source: Path, destination: Path) -> None:
     """Copy an ONNX graph and any external-data sidecars into the bundle."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
@@ -836,32 +855,13 @@ def _write_bundle_atomically(
     metadata: dict[str, Any],
 ) -> None:
     """Write a complete bundle in a staging directory, then replace the target."""
-    bundle_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging = bundle_dir.parent / f".{bundle_dir.name}.staging"
-    backup = bundle_dir.parent / f".{bundle_dir.name}.bak"
-    # A crash between the two renames leaves the previous bundle only in backup.
-    if backup.exists() and not bundle_dir.exists():
-        backup.rename(bundle_dir)
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
-    try:
-        _copy_onnx_bundle_file(fp32_src, staging / BUNDLE_FP32_NAME)
-        _copy_onnx_bundle_file(int8_src, staging / BUNDLE_INT8_NAME)
+
+    def populate(staging: Path) -> None:
+        copy_onnx_bundle_file(fp32_src, staging / BUNDLE_FP32_NAME)
+        copy_onnx_bundle_file(int8_src, staging / BUNDLE_INT8_NAME)
         write_json(staging / METADATA_NAME, metadata)
-        if bundle_dir.exists():
-            if backup.exists():
-                shutil.rmtree(backup)
-            bundle_dir.rename(backup)
-        staging.rename(bundle_dir)
-    except BaseException:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        if backup.exists() and not bundle_dir.exists():
-            backup.rename(bundle_dir)
-        raise
-    if backup.exists():
-        shutil.rmtree(backup, ignore_errors=True)
+
+    replace_directory(bundle_dir, populate)
 
 
 if __name__ == "__main__":

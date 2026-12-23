@@ -90,3 +90,32 @@ def test_artifacts_helpers(tmp_path: Path, mlflow_env: Path):
         pytest.raises(FileNotFoundError, match="Export artifact"),
     ):
         download_export_artifact("opt3", "missing.onnx", dst_dir=tmp_path / "dst3")
+
+
+def test_find_optimize_run_skips_embedder_exports():
+    """F5's embedder export shares the classifier URI but has no logits."""
+
+    def run(run_id: str, params: dict) -> RunSummary:
+        return RunSummary(
+            run_id=run_id,
+            experiment_id="e",
+            run_name=None,
+            status="FINISHED",
+            metrics={},
+            params=params,
+            tags={"candidate_model_uri": "models:/demo/2"},
+        )
+
+    newest_embedder = run("emb", {"export_output": "embeddings"})
+    classifier = run("cls", {"export_output": "logits"})
+    legacy = run("old", {})  # runs from before export_output was logged
+    with patch(
+        "models.validation.artifacts.search_runs_by_stage",
+        return_value=[newest_embedder, classifier, legacy],
+    ):
+        assert find_optimize_run_for_model("models:/demo/2").run_id == "cls"
+    with patch(
+        "models.validation.artifacts.search_runs_by_stage",
+        return_value=[newest_embedder, legacy],
+    ):
+        assert find_optimize_run_for_model("models:/demo/2").run_id == "old"

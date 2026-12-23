@@ -608,3 +608,10 @@ def test_optimize_pipeline_hashes_after_failure(
         runs = list_job_runs(session, stage="optimize", status="failed")
     assert runs
     assert "export exploded" in (runs[0].error or "")
+
+
+def test_infer_job_stage_similarity():
+    class SimilarityConfig:  # matched by class name, like the other stages
+        pass
+
+    assert infer_job_stage(SimilarityConfig()) == "similarity"

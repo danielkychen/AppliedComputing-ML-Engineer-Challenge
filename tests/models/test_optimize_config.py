@@ -759,3 +759,42 @@ def test_config_validation_edge_cases(tmp_path: Path):
     loaded_omitted = load_optimize_config(dump(payload))
     assert loaded_omitted.model.weights_path is None
     assert loaded_omitted.model.mlflow_model_uri == "models:/test_model/1"
+
+
+def _onnx_classifier_cfg(tmp_path: Path, **export) -> dict:
+    return {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(
+            architecture="efficientnet", variant="efficientnet_b0", num_classes=10
+        ),
+        "export": {"formats": ["onnx"], **export},
+    }
+
+
+def test_load_optimize_config_export_output_defaults_to_logits(tmp_path: Path):
+    path = _write_optimize_yaml(tmp_path / "opt.yml", _onnx_classifier_cfg(tmp_path))
+    assert load_optimize_config(path).export.output == "logits"
+
+
+def test_load_optimize_config_parses_embeddings_output(tmp_path: Path):
+    cfg = _onnx_classifier_cfg(tmp_path, output="Embeddings")
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    assert load_optimize_config(path).export.output == "embeddings"
+
+
+def test_load_optimize_config_rejects_unknown_export_output(tmp_path: Path):
+    cfg = _onnx_classifier_cfg(tmp_path, output="features")
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="export.output must be one of"):
+        load_optimize_config(path)
+
+
+def test_load_optimize_config_yolo_rejects_embeddings_output(tmp_path: Path):
+    cfg = {
+        "experiment": {"name": "opt", "output_dir": str(tmp_path / "out")},
+        "model": _model(architecture="yolo", variant="yolov8n"),
+        "export": {"formats": ["onnx"], "output": "embeddings"},
+    }
+    path = _write_optimize_yaml(tmp_path / "opt.yml", cfg)
+    with pytest.raises(ValueError, match="only supported for classifiers"):
+        load_optimize_config(path)
