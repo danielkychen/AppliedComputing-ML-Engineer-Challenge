@@ -576,7 +576,6 @@ def test_helper_error_paths(tmp_path: Path):
         _bundle_version,
         _cifar100_labels,
         _class_labels,
-        _copy_onnx_bundle_file,
         _download_export_if_possible,
         _eval_image_size,
         _find_export_file,
@@ -585,12 +584,13 @@ def test_helper_error_paths(tmp_path: Path):
         _job_matches_model,
         _locate_optimize_exports,
         _optimize_search_dirs,
-        _preprocess_from_recipe,
         _recipe_int,
         _tiny_imagenet_labels,
         _validate_metrics,
         _yolo_class_labels,
         _yolo_data_yaml,
+        copy_onnx_bundle_file,
+        preprocess_from_recipe,
     )
 
     with pytest.raises(ServingBundleError, match="model name is required"):
@@ -749,8 +749,8 @@ def test_helper_error_paths(tmp_path: Path):
         )
 
     with pytest.raises(ServingBundleError, match="val pipeline"):
-        _preprocess_from_recipe({}, image_size=8)
-    resize, normalize = _preprocess_from_recipe(
+        preprocess_from_recipe({}, image_size=8)
+    resize, normalize = preprocess_from_recipe(
         {
             "normalize": {"mean": [0.1, 0.2, 0.3], "std": [0.4, 0.5, 0.6]},
             "val": ["skip", {"ToTensorV2": {}}, {"CenterCrop": None}],
@@ -760,7 +760,7 @@ def test_helper_error_paths(tmp_path: Path):
     assert resize["height"] == 8
     assert normalize["mean"] == [0.1, 0.2, 0.3]
     with pytest.raises(ServingBundleError, match="Normalize"):
-        _preprocess_from_recipe(
+        preprocess_from_recipe(
             {"val": [{"Resize": {"height": 4, "width": 4}}]}, image_size=8
         )
     assert _recipe_int(12, 8) == 12
@@ -815,7 +815,7 @@ def test_helper_error_paths(tmp_path: Path):
     )
     (sidecar_src / "model.onnx.data").unlink()
     with pytest.raises(ServingBundleError, match="external data"):
-        _copy_onnx_bundle_file(onnx_path, tmp_path / "out" / "model_fp32.onnx")
+        copy_onnx_bundle_file(onnx_path, tmp_path / "out" / "model_fp32.onnx")
 
 
 def test_export_missing_training_run(tmp_path: Path, catalog_db: Path):

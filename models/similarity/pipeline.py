@@ -30,7 +30,7 @@ from models.mlflow_tracking.stage_runs import SimilarityRunSpec, log_similarity_
 from models.model_cards import write_similarity_card
 from models.optimization.formats import ONNX_FP32, ONNX_INT8, write_json
 from models.optimization.pipeline import run_optimize
-from models.serving_bundle import _copy_onnx_bundle_file, _preprocess_from_recipe
+from models.serving_bundle import copy_onnx_bundle_file, preprocess_from_recipe
 from models.serving_metadata import BUNDLE_FP32_NAME, BUNDLE_INT8_NAME
 from models.similarity.config import SimilarityConfig
 from models.similarity.embedder import EMBEDDING_OUTPUT_NAME, PENULTIMATE_NODE
@@ -128,7 +128,7 @@ def eval_preprocessing(eval_cfg: ValidateEvalConfig) -> dict[str, Any]:
     """
     recipe_path = resolve_recipe_path(eval_cfg.transforms_recipe)
     recipe = yaml.safe_load(recipe_path.read_text()) or {}
-    resize, normalize = _preprocess_from_recipe(recipe, image_size=eval_cfg.image_size)
+    resize, normalize = preprocess_from_recipe(recipe, image_size=eval_cfg.image_size)
     name = eval_cfg.transforms_name or recipe.get("name")
     version = eval_cfg.transforms_version or recipe.get("version")
     return {
@@ -262,7 +262,7 @@ def save_index_artifact(
         shutil.rmtree(directory)
     index.save(directory)
     for name, source in graphs.items():
-        _copy_onnx_bundle_file(Path(source), directory / _GRAPH_NAMES[name])
+        copy_onnx_bundle_file(Path(source), directory / _GRAPH_NAMES[name])
     return directory
 
 

@@ -490,7 +490,7 @@ def _eval_preprocess(
         }
 
     recipe = _load_eval_recipe(session, training_run, validate_run)
-    resize, normalize = _preprocess_from_recipe(recipe, image_size=image_size)
+    resize, normalize = preprocess_from_recipe(recipe, image_size=image_size)
     return {
         "input_size": image_size,
         "resize": resize,
@@ -600,7 +600,7 @@ def _recipe_paths_from_job(session, run: JobRun) -> list[Path]:
     return paths
 
 
-def _preprocess_from_recipe(
+def preprocess_from_recipe(
     recipe: dict[str, Any],
     *,
     image_size: int,
@@ -835,7 +835,7 @@ def _download_export_if_possible(optimize_run: JobRun, filename: str) -> Path | 
         return None
 
 
-def _copy_onnx_bundle_file(source: Path, destination: Path) -> None:
+def copy_onnx_bundle_file(source: Path, destination: Path) -> None:
     """Copy an ONNX graph and any external-data sidecars into the bundle."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
@@ -864,8 +864,8 @@ def _write_bundle_atomically(
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     try:
-        _copy_onnx_bundle_file(fp32_src, staging / BUNDLE_FP32_NAME)
-        _copy_onnx_bundle_file(int8_src, staging / BUNDLE_INT8_NAME)
+        copy_onnx_bundle_file(fp32_src, staging / BUNDLE_FP32_NAME)
+        copy_onnx_bundle_file(int8_src, staging / BUNDLE_INT8_NAME)
         write_json(staging / METADATA_NAME, metadata)
         if bundle_dir.exists():
             if backup.exists():
