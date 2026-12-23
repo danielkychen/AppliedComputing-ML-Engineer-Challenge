@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    # TEMP (H6 verification before a PR exists): remove before merge.
-    branches: [main, master, parts2-4/h6-ci-jobs]
+    branches: [main, master]
   pull_request:
 
 # A new push to a PR cancels that PR's older run. Runs on main all finish, so
