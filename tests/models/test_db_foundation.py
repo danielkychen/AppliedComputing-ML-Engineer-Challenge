@@ -394,7 +394,7 @@ def test_cli_init_ok(
     assert main(["--config", str(cfg)]) == 0
     out = capsys.readouterr().out
     assert "Migrated catalog schema to" in out
-    assert "0003_pred_correlation_id" in out
+    assert "0004_job_runs_similarity" in out
     assert "mlops:mlops" not in out
 
 
