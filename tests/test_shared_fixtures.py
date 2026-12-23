@@ -13,11 +13,20 @@ from models.db.session import get_engine
 from models.db.settings import ENV_DATABASE_ENABLED, ENV_DATABASE_URL, ENV_LOAD_DOTENV
 from tests.conftest import (
     ENV_REDIS_URL,
+    ENV_REQUIRE_SERVICES,
     configured_redis_url,
     ping_postgres_or_skip,
     ping_redis_or_skip,
     require_postgres_url,
+    services_required,
+    skip_or_fail,
 )
+
+
+@pytest.fixture(autouse=True)
+def _services_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test the skip paths as a developer machine sees them, not as CI does."""
+    monkeypatch.delenv(ENV_REQUIRE_SERVICES, raising=False)
 
 
 def test_fake_redis_round_trip(fake_redis) -> None:
@@ -149,3 +158,37 @@ def test_ping_redis_reraises_authentication_errors(
     )
     with pytest.raises(redis.AuthenticationError, match="invalid"):
         ping_redis_or_skip("redis://:wrong@localhost:6379/0")
+
+
+@pytest.mark.parametrize(
+    ("value", "required"),
+    [("1", True), (" TRUE ", True), ("yes", True), ("0", False), ("", False)],
+)
+def test_services_required_reads_env(
+    monkeypatch: pytest.MonkeyPatch, value: str, required: bool
+) -> None:
+    monkeypatch.setenv(ENV_REQUIRE_SERVICES, value)
+    assert services_required() is required
+
+
+def test_skip_or_fail_skips_by_default() -> None:
+    with pytest.raises(pytest.skip.Exception, match="no server"):
+        skip_or_fail("no server")
+
+
+def test_skip_or_fail_fails_when_services_are_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENV_REQUIRE_SERVICES, "true")
+    with pytest.raises(pytest.fail.Exception, match="no server"):
+        skip_or_fail("no server")
+
+
+def test_unreachable_services_fail_when_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENV_REQUIRE_SERVICES, "1")
+    with pytest.raises(pytest.fail.Exception, match="unreachable"):
+        ping_postgres_or_skip("postgresql+psycopg://mlops:mlops@127.0.0.1:1/mlops")
+    with pytest.raises(pytest.fail.Exception, match="unreachable"):
+        ping_redis_or_skip("redis://127.0.0.1:1/0")

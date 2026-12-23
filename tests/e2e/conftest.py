@@ -16,7 +16,8 @@ The catalog rows and tiny bundles come from ``tests/api/bundle_fixtures.py``:
 Postgres starts first, the host process registers the rows in it, and then
 the rest of the stack starts with the bundle directory mounted read-only.
 
-The whole module skips when Docker is not available.
+The whole module skips when Docker is not available (and fails instead when
+``TESTS_REQUIRE_SERVICES`` is set, as in CI).
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from models.db.settings import (
     load_database_settings,
 )
 from tests.api.bundle_fixtures import write_registered_bundles
-from tests.conftest import free_port, wait_for_health
+from tests.conftest import free_port, skip_or_fail, wait_for_health
 from tests.e2e.compose import ComposeProject, docker_unavailable_reason
 
 ENV_E2E_PROJECT = "E2E_COMPOSE_PROJECT"
@@ -228,7 +229,7 @@ def e2e_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[E2EStack]:
     """
     reason = docker_unavailable_reason()
     if reason is not None:
-        pytest.skip(f"Docker is not available: {reason}")
+        skip_or_fail(f"Docker is not available: {reason}")
 
     workdir = tmp_path_factory.mktemp("e2e")
     models_dir = workdir / "serving" / "models"

@@ -178,6 +178,21 @@ def test_official_images_are_pinned(services: dict[str, dict[str, Any]]) -> None
     assert ci_images == {services["prometheus"]["image"]}
 
 
+def test_ci_service_containers_match_the_stack(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """CI's integration job runs the Postgres and Redis images Compose pins (H6)."""
+    ci = yaml.safe_load(_CI_WORKFLOW.read_text())
+    ci_services = {
+        name: service["image"]
+        for job in ci["jobs"].values()
+        for name, service in job.get("services", {}).items()
+    }
+    assert ci_services == {
+        name: services[name]["image"] for name in ("postgres", "redis")
+    }
+
+
 def test_app_services_get_every_api_setting(
     services: dict[str, dict[str, Any]],
 ) -> None:
