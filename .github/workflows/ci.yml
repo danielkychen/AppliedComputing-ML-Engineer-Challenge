@@ -5,9 +5,18 @@ on:
     branches: [main, master]
   pull_request:
 
+# A new push to a PR cancels that PR's older run. Runs on main all finish, so
+# every merged commit gets a result and writes the image cache PRs read.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Job order: the lint job is quick, so the new jobs wait for it and a lint
+# failure stops them early. The full suite runs alongside it, since it is the
+# longest job and waiting would only delay the result.
 
 jobs:
   contracts:
@@ -19,13 +28,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install uv
+      # Shared with the other Python jobs through the YAML aliases below.
+      - &install-uv
+        name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           python-version: "3.12"
 
-      - name: Sync dependencies
+      - &sync-dependencies
+        name: Sync dependencies
         run: uv sync --frozen
 
       - name: Lint
@@ -83,14 +95,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-          python-version: "3.12"
-
-      - name: Sync dependencies
-        run: uv sync --frozen
+      - *install-uv
+      - *sync-dependencies
 
       # Enforces fail_under=90 on models/ and api/; a drop fails this job.
       - name: Tests with coverage
@@ -109,3 +115,123 @@ jobs:
             coverage.xml
             htmlcov/
           if-no-files-found: warn
+
+  integration:
+    name: Integration tests (Postgres + Redis)
+    needs: contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Same images as docker-compose.yml (tests/api/test_compose_stack.py checks
+    # this), with its default credentials. The runner starts the steps once
+    # both health checks pass.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mlops
+          POSTGRES_PASSWORD: mlops
+          POSTGRES_DB: mlops
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mlops -d mlops"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7.4.10-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # tests/conftest.py creates a throwaway database per test on this server.
+      DATABASE_ENABLED: "true"
+      DATABASE_URL: postgresql+psycopg://mlops:mlops@localhost:5432/mlops
+      REDIS_URL: redis://localhost:6379/0
+      # Fail, rather than skip, if Postgres or Redis is unreachable.
+      TESTS_REQUIRE_SERVICES: "true"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - *install-uv
+      - *sync-dependencies
+
+      - name: Integration tests
+        run: make test-integration
+
+  images:
+    name: Build images (ml-api, worker, gateway)
+    needs: contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Bake reads the services' build sections from docker-compose.yml, so
+      # the contexts, Dockerfiles and the worker's FROM ml-api come from the
+      # same file Compose uses. Build only: nothing is pushed or loaded.
+      # `source: .` builds the checkout, so .dockerignore applies as it does
+      # for Compose and the cached layers match the e2e job's build.
+      # The layer cache lives in the Actions cache, one scope per image;
+      # worker is ml-api plus its command, so it needs no scope of its own.
+      - name: Build images
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          files: docker-compose.yml
+          set: |
+            ml-api.cache-from=type=gha,scope=ml-api
+            ml-api.cache-to=type=gha,scope=ml-api,mode=max
+            gateway.cache-from=type=gha,scope=gateway
+            gateway.cache-to=type=gha,scope=gateway,mode=max
+
+  e2e:
+    name: End-to-end (Compose stack)
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      # Fail, rather than skip, if Docker is unavailable.
+      TESTS_REQUIRE_SERVICES: "true"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Compose builds with the current Buildx builder, which this step makes
+      # the default.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Loads the images job's cached layers into this builder. The test's
+      # `docker compose up --build` then finds every step in the local cache
+      # instead of building the images again.
+      - name: Load cached images
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          files: docker-compose.yml
+          load: true
+          set: |
+            ml-api.cache-from=type=gha,scope=ml-api
+            gateway.cache-from=type=gha,scope=gateway
+
+      - *install-uv
+      - *sync-dependencies
+
+      - name: End-to-end tests
+        run: make test-e2e

@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import fakeredis
 import pytest
@@ -43,6 +44,10 @@ _LAYER_MARKERS = {
 _POSTGRES_CONNECT_TIMEOUT_S = 2
 _REDIS_CONNECT_TIMEOUT_S = 2
 ENV_REDIS_URL = "REDIS_URL"
+# CI sets this in the jobs that start Postgres, Redis or Docker for the tests,
+# so a service that is missing fails the job instead of skipping every test.
+ENV_REQUIRE_SERVICES = "TESTS_REQUIRE_SERVICES"
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _THROWAWAY_DB_PREFIX = "mlops_test_"
 _HEALTH_TIMEOUT_S = 90.0
 _HEALTH_REQUEST_TIMEOUT_S = 2.0
@@ -70,6 +75,35 @@ def pytest_collection_modifyitems(
         marker_name = _LAYER_MARKERS.get(relative.parts[0])
         if marker_name is not None:
             item.add_marker(getattr(pytest.mark, marker_name))
+
+
+def services_required() -> bool:
+    """Return whether ``TESTS_REQUIRE_SERVICES`` asks for real services.
+
+    Returns:
+        ``True`` when the variable is ``1``, ``true``, ``yes`` or ``on``.
+    """
+    return os.environ.get(ENV_REQUIRE_SERVICES, "").strip().lower() in _TRUE_VALUES
+
+
+def skip_or_fail(reason: str) -> NoReturn:
+    """Skip because a service is missing, or fail when services are required.
+
+    Machines without Postgres, Redis or Docker skip the tests that need them.
+    CI jobs that start those services set ``TESTS_REQUIRE_SERVICES``, so a
+    service that did not come up fails the job instead of passing it with
+    every test skipped.
+
+    Args:
+        reason: Why the service can't be used.
+
+    Raises:
+        pytest.fail.Exception: When ``TESTS_REQUIRE_SERVICES`` is set.
+        pytest.skip.Exception: Otherwise.
+    """
+    if services_required():
+        pytest.fail(f"{reason} ({ENV_REQUIRE_SERVICES} is set)", pytrace=False)
+    pytest.skip(reason)
 
 
 def free_port() -> int:
@@ -146,13 +180,15 @@ def require_postgres_url() -> str:
 
     Raises:
         pytest.skip.Exception: When Postgres is disabled or the URL is not
-            PostgreSQL.
+            PostgreSQL (a failure instead under ``TESTS_REQUIRE_SERVICES``).
     """
     settings = load_database_settings()
     if not settings.enabled:
-        pytest.skip("Postgres server is not configured (DATABASE_ENABLED is false)")
+        skip_or_fail("Postgres server is not configured (DATABASE_ENABLED is false)")
     if not settings.url.startswith("postgresql"):
-        pytest.skip("Postgres server is not configured (catalog URL is not PostgreSQL)")
+        skip_or_fail(
+            "Postgres server is not configured (catalog URL is not PostgreSQL)"
+        )
     return settings.url
 
 
@@ -211,7 +247,8 @@ def ping_postgres_or_skip(url: str) -> None:
         url: SQLAlchemy Postgres URL to probe.
 
     Raises:
-        pytest.skip.Exception: When the server refuses the connection.
+        pytest.skip.Exception: When the server refuses the connection (a
+            failure instead under ``TESTS_REQUIRE_SERVICES``).
         OperationalError: When Postgres is reachable but rejects the session
             (bad credentials, missing database, and similar).
     """
@@ -221,7 +258,7 @@ def ping_postgres_or_skip(url: str) -> None:
             connection.execute(text("SELECT 1"))
     except OperationalError as exc:
         if _postgres_server_unreachable(exc):
-            pytest.skip("Postgres server is not configured or is unreachable")
+            skip_or_fail("Postgres server is not configured or is unreachable")
         raise
     finally:
         engine.dispose()
@@ -277,7 +314,8 @@ def ping_redis_or_skip(url: str) -> None:
         url: Redis URL to probe.
 
     Raises:
-        pytest.skip.Exception: When the connection is refused or times out.
+        pytest.skip.Exception: When the connection is refused or times out
+            (a failure instead under ``TESTS_REQUIRE_SERVICES``).
         redis.AuthenticationError: When Redis is reachable but rejects the
             credentials, so a misconfigured server fails the run.
     """
@@ -291,7 +329,7 @@ def ping_redis_or_skip(url: str) -> None:
     except redis.AuthenticationError:
         raise
     except (redis.ConnectionError, redis.TimeoutError):
-        pytest.skip("Redis server is not configured or is unreachable")
+        skip_or_fail("Redis server is not configured or is unreachable")
     finally:
         client.close()
 
