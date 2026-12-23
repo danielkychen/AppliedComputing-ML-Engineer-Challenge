@@ -193,6 +193,22 @@ def test_ci_service_containers_match_the_stack(
     }
 
 
+def test_ci_concurrency_groups_main_pushes_by_commit() -> None:
+    """PR runs share a group per ref; each push to main gets its own group.
+
+    GitHub cancels a run still waiting in a group when a newer one joins, so
+    a single group for main would drop CI on some merged commits.
+    """
+    concurrency = yaml.safe_load(_CI_WORKFLOW.read_text())["concurrency"]
+    assert (
+        "github.event_name == 'pull_request' && github.ref || github.sha"
+        in concurrency["group"]
+    )
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' }}"
+    )
+
+
 def test_app_services_get_every_api_setting(
     services: dict[str, dict[str, Any]],
 ) -> None:
