@@ -5,10 +5,12 @@ on:
     branches: [main, master]
   pull_request:
 
-# A new push to a PR cancels that PR's older run. Runs on main all finish, so
-# every merged commit gets a result and writes the image cache PRs read.
+# A new push to a PR cancels that PR's older run. Pushes to main each get their
+# own group (by commit), because GitHub cancels a run that is still waiting in
+# a group when a newer one joins, even without cancel-in-progress. So every
+# merged commit gets a result and writes the image cache PRs read.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
