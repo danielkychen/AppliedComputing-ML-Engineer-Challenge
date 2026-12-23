@@ -235,8 +235,12 @@ def test_model_cli_card_writes_from_id(
     assert (out / "card_demo.md").is_file()
 
 
-def test_shipped_similarity_card_matches_committed_card(tmp_path: Path) -> None:
-    """docs/model_cards/ holds the F5 starter card exactly as rendered."""
+def test_shipped_similarity_card_starter_and_committed_card(tmp_path: Path) -> None:
+    """The starter card renders without metrics, and docs/model_cards/ ships one.
+
+    The committed card is not compared to the starter render: step 7b of the
+    human checklist commits it again with the real metrics filled in.
+    """
     written = write_shipped_model_cards(output_dir=tmp_path / "cards")
     by_name = {item.name: item.path for item in written}
     name = "efficientnet_b0_tiny_imagenet_similarity"
@@ -246,8 +250,9 @@ def test_shipped_similarity_card_matches_committed_card(tmp_path: Path) -> None:
     assert "train_fit" in text and "`val`" in text
     assert "imagenet_classify@1" in text
     assert "INT8" in text
-    committed = Path(__file__).resolve().parents[2] / "docs" / "model_cards"
-    assert (committed / f"{name}.md").read_text() == text
+    committed = (SHIPPED_MODEL_CARDS_DIR / f"{name}.md").read_text()
+    assert text.splitlines()[0] == committed.splitlines()[0]
+    assert "backbone.avgpool" in committed
 
 
 def test_similarity_card_renders_metrics_table() -> None:

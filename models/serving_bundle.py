@@ -40,6 +40,7 @@ from models.mlflow_tracking.lineage import ALIAS_PRODUCTION_READY
 from models.optimization.formats import (
     EXPORT_OUTPUT_LOGITS,
     onnx_artifact_files,
+    replace_directory,
     write_json,
 )
 from models.serving_metadata import (
@@ -854,32 +855,13 @@ def _write_bundle_atomically(
     metadata: dict[str, Any],
 ) -> None:
     """Write a complete bundle in a staging directory, then replace the target."""
-    bundle_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging = bundle_dir.parent / f".{bundle_dir.name}.staging"
-    backup = bundle_dir.parent / f".{bundle_dir.name}.bak"
-    # A crash between the two renames leaves the previous bundle only in backup.
-    if backup.exists() and not bundle_dir.exists():
-        backup.rename(bundle_dir)
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
-    try:
+
+    def populate(staging: Path) -> None:
         copy_onnx_bundle_file(fp32_src, staging / BUNDLE_FP32_NAME)
         copy_onnx_bundle_file(int8_src, staging / BUNDLE_INT8_NAME)
         write_json(staging / METADATA_NAME, metadata)
-        if bundle_dir.exists():
-            if backup.exists():
-                shutil.rmtree(backup)
-            bundle_dir.rename(backup)
-        staging.rename(bundle_dir)
-    except BaseException:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        if backup.exists() and not bundle_dir.exists():
-            backup.rename(bundle_dir)
-        raise
-    if backup.exists():
-        shutil.rmtree(backup, ignore_errors=True)
+
+    replace_directory(bundle_dir, populate)
 
 
 if __name__ == "__main__":

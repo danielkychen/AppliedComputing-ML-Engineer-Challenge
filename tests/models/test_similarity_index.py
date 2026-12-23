@@ -227,3 +227,23 @@ def test_evaluate_retrieval_on_toy_index() -> None:
 def test_evaluate_retrieval_rejects_k_beyond_index() -> None:
     with pytest.raises(ValueError, match="exceeds"):
         evaluate_retrieval(_toy_index(), np.ones((1, 3)), [0], map_k=10)
+
+
+def test_failed_rebuild_keeps_the_previous_index(tmp_path: Path) -> None:
+    """A rebuild that fails part-way leaves the last good index in place."""
+    from models.similarity.pipeline import FP32, save_index_artifact
+
+    graph = tmp_path / "model.onnx"
+    graph.write_bytes(b"not a real graph")
+    target = tmp_path / "out" / "index"
+    save_index_artifact(_toy_index(), {FP32: graph}, target)
+    before = sorted(p.name for p in target.iterdir())
+
+    with pytest.raises(FileNotFoundError):
+        save_index_artifact(
+            _toy_index(), {FP32: tmp_path / "missing.onnx"}, target
+        )
+
+    assert sorted(p.name for p in target.iterdir()) == before
+    assert load_similarity_index(target).embeddings.shape == (5, 3)
+    assert sorted(p.name for p in target.parent.iterdir()) == ["index"]

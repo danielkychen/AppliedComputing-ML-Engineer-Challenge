@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -61,6 +63,44 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     """Write a JSON file with stable formatting."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
+
+
+def replace_directory(target: Path, populate: Callable[[Path], None]) -> None:
+    """Build a directory in a staging folder, then swap it in for ``target``.
+
+    ``populate`` fills the staging folder. If it raises, ``target`` is left as
+    it was. The previous ``target`` is kept as a hidden ``.bak`` sibling
+    during the swap, and a crash between the two renames is repaired on the
+    next call.
+
+    Args:
+        target: Directory to create or replace.
+        populate: Writes the new contents into the folder it is given.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = target.parent / f".{target.name}.staging"
+    backup = target.parent / f".{target.name}.bak"
+    # A crash between the two renames leaves the previous target only in backup.
+    if backup.exists() and not target.exists():
+        backup.rename(target)
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    try:
+        populate(staging)
+        if target.exists():
+            if backup.exists():
+                shutil.rmtree(backup)
+            target.rename(backup)
+        staging.rename(target)
+    except BaseException:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        if backup.exists() and not target.exists():
+            backup.rename(target)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 def file_size_mb(path: Path) -> float:

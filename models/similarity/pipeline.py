@@ -14,7 +14,6 @@ One run of ``run_similarity``:
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +27,12 @@ from models.data.transforms import resolve_recipe_path
 from models.job_lineage import persist_job_end, persist_job_resolved, persist_job_start
 from models.mlflow_tracking.stage_runs import SimilarityRunSpec, log_similarity_run
 from models.model_cards import write_similarity_card
-from models.optimization.formats import ONNX_FP32, ONNX_INT8, write_json
+from models.optimization.formats import (
+    ONNX_FP32,
+    ONNX_INT8,
+    replace_directory,
+    write_json,
+)
 from models.optimization.pipeline import run_optimize
 from models.serving_bundle import copy_onnx_bundle_file, preprocess_from_recipe
 from models.serving_metadata import BUNDLE_FP32_NAME, BUNDLE_INT8_NAME
@@ -253,16 +257,19 @@ def save_index_artifact(
     Args:
         index: FP32 index.
         graphs: Precision name → source ONNX path.
-        directory: Destination (replaced if it exists).
+        directory: Destination. An existing index is replaced only once the
+            new one is complete, so a failed rebuild keeps the previous one.
 
     Returns:
         ``directory``.
     """
-    if directory.exists():
-        shutil.rmtree(directory)
-    index.save(directory)
-    for name, source in graphs.items():
-        copy_onnx_bundle_file(Path(source), directory / _GRAPH_NAMES[name])
+
+    def populate(staging: Path) -> None:
+        index.save(staging)
+        for name, source in graphs.items():
+            copy_onnx_bundle_file(Path(source), staging / _GRAPH_NAMES[name])
+
+    replace_directory(directory, populate)
     return directory
 
 
