@@ -494,13 +494,14 @@ def test_unreachable_redis_through_the_real_lifespan(
     assert health.json()["redis"] == "unreachable"
 
 
-def test_disabled_cache_never_calls_redis(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_disabled_cache_never_calls_redis(client: TestClient) -> None:
     from api.main import app
 
     disabled = ResultCache(fakeredis.FakeAsyncRedis(), enabled=False)
-    monkeypatch.setitem(app.dependency_overrides, get_result_cache, lambda: disabled)
+    # The client fixture removes this override on teardown. monkeypatch.setitem
+    # would restore the fixture's fakeredis cache after that, leaking it into
+    # every later test that uses the app.
+    app.dependency_overrides[get_result_cache] = lambda: disabled
     assert [_classify(client).json()["cached"] for _ in range(2)] == [False, False]
 
 
