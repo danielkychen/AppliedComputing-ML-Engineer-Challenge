@@ -88,6 +88,7 @@ def _write_manifest(
         "variant": config.model.variant,
         "image_size": result.image_size,
         "batch_size": result.batch_size,
+        "output": config.export.output,
         "requested_formats": list(config.export.formats),
         "artifacts": result.to_manifest_artifacts(),
         "skipped": result.skipped,
@@ -140,6 +141,9 @@ def _optimize_params(
         "batch_sizes": ",".join(str(size) for size in config.benchmark.batch_sizes),
         "opset": config.export.opset,
         "formats": ",".join(config.export.formats),
+        # logits or embeddings; the benchmarks report keeps embedder rows out
+        # of the classifier accuracy join.
+        "export_output": config.export.output,
         "weights_source": resolved.source,
         "mlflow_model_uri": resolved.model_uri or "",
         # Lets the benchmarks report key rows to a concrete export directory.
@@ -316,6 +320,7 @@ def run_optimize(
             "weights_source": resolved.source,
             "resolved_weights_path": resolved.weights_path,
             "mlflow_model_uri": resolved.model_uri,
+            "source_model_id": resolved.model_id,
         }
 
         mlflow_info = _log_optimize_to_mlflow(

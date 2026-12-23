@@ -15,6 +15,9 @@ from models.db.repositories.training_runs import (
 )
 from models.db.session import get_session
 from models.model_cards import (
+    SHIPPED_SIMILARITY_CONFIGS,
+    render_similarity_card,
+    similarity_card_payload_from_config,
     GENERATED_MODEL_CARDS_DIR,
     SHIPPED_MODEL_CARDS_DIR,
     SHIPPED_TRAIN_CONFIGS,
@@ -165,8 +168,16 @@ def test_shipped_model_cards_cover_three_architectures(tmp_path: Path) -> None:
         "yolov8n_detection",
     }
     written = write_shipped_model_cards(output_dir=tmp_path / "cards")
-    assert len(written) == 3
-    by_name = {item.name: item.path.read_text() for item in written}
+    # Three train starter cards plus the F5 similarity card.
+    assert [item.name for item in written] == [
+        *SHIPPED_TRAIN_CONFIGS,
+        *SHIPPED_SIMILARITY_CONFIGS,
+    ]
+    by_name = {
+        item.name: item.path.read_text()
+        for item in written
+        if item.name in SHIPPED_TRAIN_CONFIGS
+    }
     assert "resnet" in by_name["resnet50_cifar100_head_only"]
     assert "efficientnet" in by_name["efficientnet_b0_tiny_imagenet"]
     assert "yolo" in by_name["yolov8n_detection"].lower()
@@ -222,3 +233,46 @@ def test_model_cli_card_writes_from_id(
     captured = capsys.readouterr().out
     assert "Wrote" in captured
     assert (out / "card_demo.md").is_file()
+
+
+def test_shipped_similarity_card_matches_committed_card(tmp_path: Path) -> None:
+    """docs/model_cards/ holds the F5 starter card exactly as rendered."""
+    written = write_shipped_model_cards(output_dir=tmp_path / "cards")
+    by_name = {item.name: item.path for item in written}
+    name = "efficientnet_b0_tiny_imagenet_similarity"
+    text = by_name[name].read_text()
+    assert "Not built yet" in text
+    assert "backbone.avgpool" in text
+    assert "train_fit" in text and "`val`" in text
+    assert "imagenet_classify@1" in text
+    assert "INT8" in text
+    committed = Path(__file__).resolve().parents[2] / "docs" / "model_cards"
+    assert (committed / f"{name}.md").read_text() == text
+
+
+def test_similarity_card_renders_metrics_table() -> None:
+    config_path = SHIPPED_SIMILARITY_CONFIGS["efficientnet_b0_tiny_imagenet_similarity"]
+    payload = similarity_card_payload_from_config(config_path)
+    payload.update(
+        embedding_dim=1280,
+        metrics={
+            "fp32": {"recall_at_1": 0.61, "recall_at_5": 0.82, "map_at_10": 0.47},
+            "int8": {"recall_at_1": 0.3, "recall_at_5": 0.5, "map_at_10": 0.2},
+            "int8_query_fp32_index": {
+                "recall_at_1": 0.4,
+                "recall_at_5": 0.6,
+                "map_at_10": 0.3,
+            },
+        },
+        index_dir="models/artifacts/x/index",
+    )
+    payload["index"].update(count=90000, max_batches=2)
+    payload["embedder"].update(model_id="abc", optimize_run_id="run-9")
+    text = render_similarity_card("demo_similarity", payload)
+    assert "| embeddings | recall@1 | recall@5 | mAP@10 |" in text
+    assert "| FP32 index, FP32 queries | 0.6100 | 0.8200 | 0.4700 |" in text
+    assert "| FP32 index, INT8 queries | 0.4000 | 0.6000 | 0.3000 |" in text
+    assert "1280-d" in text and "90000 images" in text
+    assert "Capped run" in text
+    assert "catalog id `abc`" in text and "`run-9`" in text
+    assert "Not built yet" not in text

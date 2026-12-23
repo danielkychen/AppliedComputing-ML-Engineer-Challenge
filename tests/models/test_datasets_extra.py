@@ -202,3 +202,32 @@ def test_build_dataloaders_honours_max_samples(
     )
     assert len(loaders.train.dataset) == 3
     assert len(loaders.val.dataset) == 3
+
+
+def test_classification_sample_paths_follow_subsets_and_wrappers(tmp_path: Path):
+    import torch
+    from torch.utils.data import TensorDataset
+
+    from models.data.datasets import build_dataset, classification_sample_paths
+
+    for class_name in ("a", "b"):
+        folder = tmp_path / "imgs" / class_name
+        folder.mkdir(parents=True)
+        for i in range(4):
+            Image.new("RGB", (4, 4)).save(folder / f"{i}.png")
+
+    folder_ds = build_dataset("image_folder", "val", root=str(tmp_path / "imgs"))
+    paths = classification_sample_paths(folder_ds)
+    assert paths is not None and len(paths) == 8
+    assert paths[0] == tmp_path / "imgs" / "a" / "0.png"
+
+    subset = build_dataset("image_folder", "train_fit", root=str(tmp_path / "imgs"))
+    sub_paths = classification_sample_paths(subset)
+    assert sub_paths == [paths[i] for i in subset.indices]
+
+    class Wrapper:
+        def __init__(self, inner):
+            self.dataset = inner
+
+    assert classification_sample_paths(Wrapper(folder_ds)) == paths
+    assert classification_sample_paths(TensorDataset(torch.zeros(2))) is None

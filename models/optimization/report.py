@@ -1,4 +1,8 @@
-"""Aggregate MLflow optimize metrics into a cross-model benchmarks report."""
+"""Aggregate MLflow optimize metrics into a cross-model benchmarks report.
+
+Also lists the retrieval metrics of the newest similarity-index build per
+experiment (``stage=similarity``).
+"""
 
 from __future__ import annotations
 
@@ -12,6 +16,7 @@ from typing import Any
 from models.mlflow_tracking.lineage import (
     MODEL_TYPE_DETECTION,
     STAGE_OPTIMIZE,
+    STAGE_SIMILARITY,
     STAGE_VALIDATE,
 )
 from models.mlflow_tracking.search import RunSummary, search_runs_by_stage
@@ -50,6 +55,14 @@ _TOP1_ACCURACY_BUDGET = 0.01
 _MAP50_95_ACCURACY_BUDGET = 0.02
 _FP32_ONNX = "model.onnx"
 _INT8_ONNX = "model_int8.onnx"
+# ``export_output`` param of optimize runs; embedder graphs have no top-1.
+_LOGITS_OUTPUT = "logits"
+# Similarity runs log ``<precision>_<metric>``; rows in report order.
+_SIMILARITY_PRECISIONS = (
+    ("fp32", "FP32"),
+    ("int8", "INT8"),
+    ("int8_query_fp32_index", "INT8 query, FP32 index"),
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +92,25 @@ class BenchmarkRow:
     top1: float | None = None
     map50_95: float | None = None
     delta_vs_pytorch: float | None = None
+    output: str = _LOGITS_OUTPUT
+
+
+@dataclass(frozen=True)
+class SimilarityRow:
+    """Retrieval metrics of one similarity-index build (newest per experiment)."""
+
+    experiment: str
+    variant: str
+    embedding_model_uri: str | None
+    index_split: str | None
+    index_count: int | None
+    query_split: str | None
+    query_count: int | None
+    embedding_dim: int | None
+    recall_at: list[int]
+    map_at: int
+    metrics: dict[str, float]
+    run_id: str
 
 
 def _optional_float(value: Any) -> float | None:
@@ -227,6 +259,7 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
             run_id=run.run_id,
             model_uri=model_uri,
             source="mlflow",
+            output=params.get("export_output") or _LOGITS_OUTPUT,
         )
 
     rows: list[BenchmarkRow] = []
@@ -404,7 +437,9 @@ def join_validate_accuracy(
         validate_artifact = _OPTIMIZE_TO_VALIDATE_ARTIFACT.get(row.artifact)
         validate_runs = validate_by_uri.get(model_uri) if model_uri else None
         validate_run = _canonical_validate_run(validate_runs) if validate_runs else None
-        if validate_run is None or validate_artifact is None:
+        # An embedder export shares the classifier's model URI but not its top-1.
+        is_embedder = row.output != _LOGITS_OUTPUT
+        if validate_run is None or validate_artifact is None or is_embedder:
             joined.append(row)
             continue
         metric_name = _accuracy_metric_name(validate_run, row)
@@ -482,6 +517,47 @@ def collect_rows(
     except Exception:  # noqa: BLE001 — empty report is better than a crash
         return []
     return join_validate_accuracy(rows, settings=settings)
+
+
+def _int_list(value: str | None) -> list[int]:
+    return [int(item) for item in (value or "").split(",") if item.strip().isdigit()]
+
+
+def similarity_row_from_run(run: RunSummary) -> SimilarityRow:
+    """Build a report row from one MLflow ``similarity`` run."""
+    params = run.params
+    return SimilarityRow(
+        experiment=params.get("experiment")
+        or (run.run_name or "").removesuffix("_similarity")
+        or run.run_id,
+        variant=run.tags.get("variant") or "",
+        embedding_model_uri=run.tags.get("embedding_model_uri") or None,
+        index_split=params.get("index_split") or None,
+        index_count=_optional_int(run.metrics.get("index_count")),
+        query_split=params.get("query_split") or None,
+        query_count=_optional_int(run.metrics.get("query_count")),
+        embedding_dim=_optional_int(run.metrics.get("embedding_dim")),
+        recall_at=_int_list(params.get("recall_at")),
+        map_at=_optional_int(params.get("map_at")) or 10,
+        metrics=dict(run.metrics),
+        run_id=run.run_id,
+    )
+
+
+def collect_similarity_rows(
+    *,
+    settings: MlflowSettings | None = None,
+) -> list[SimilarityRow]:
+    """Load similarity runs from MLflow; the newest run wins per experiment."""
+    try:
+        runs = search_runs_by_stage(STAGE_SIMILARITY, settings=settings)
+    except Exception:  # noqa: BLE001 — the section is optional
+        return []
+    rows: dict[str, SimilarityRow] = {}
+    for run in runs:
+        row = similarity_row_from_run(run)
+        rows.setdefault(row.experiment, row)
+    return [rows[name] for name in sorted(rows)]
 
 
 def collect_report_environment(
@@ -684,10 +760,59 @@ def _model_highlight_lines(
     return lines
 
 
+def similarity_markdown_lines(rows: list[SimilarityRow]) -> list[str]:
+    """Render the retrieval-metrics section for similarity builds."""
+    lines = ["## Similarity search", ""]
+    if not rows:
+        lines.extend(
+            [
+                "No similarity index builds were found in MLflow. Run "
+                "`make similarity CONFIG=configs/similarity/<model>.yml` first.",
+                "",
+            ]
+        )
+        return lines
+    lines.extend(
+        [
+            "Class labels as relevance. The embedder's size and latency are its "
+            "optimize rows above (`export_output=embeddings`).",
+            "",
+        ]
+    )
+    for row in rows:
+        keys = [f"recall_at_{k}" for k in row.recall_at] + [f"map_at_{row.map_at}"]
+        headers = [f"recall@{k}" for k in row.recall_at] + [f"mAP@{row.map_at}"]
+        lines.extend(
+            [
+                f"### {row.experiment}",
+                "",
+                f"- embedder: `{row.embedding_model_uri or 'n/a'}` "
+                f"(`{row.variant or 'n/a'}`, {row.embedding_dim or 'n/a'}-d)",
+                f"- index: `{row.index_split or 'n/a'}` "
+                f"({row.index_count if row.index_count is not None else 'n/a'} "
+                f"images); queries: `{row.query_split or 'n/a'}` "
+                f"({row.query_count if row.query_count is not None else 'n/a'})",
+                f"- run_id: `{row.run_id}`",
+                "",
+                "| embeddings | " + " | ".join(headers) + " |",
+                "|---|" + "---:|" * len(headers),
+            ]
+        )
+        for precision, label in _SIMILARITY_PRECISIONS:
+            values = [row.metrics.get(f"{precision}_{key}") for key in keys]
+            if all(value is None for value in values):
+                continue
+            cells = [_fmt_accuracy(value) for value in values]
+            lines.append(f"| {label} | " + " | ".join(cells) + " |")
+        lines.append("")
+    return lines
+
+
 def render_markdown(
     rows: list[BenchmarkRow],
     *,
     environment: dict[str, Any] | None = None,
+    similarity: list[SimilarityRow] | None = None,
 ) -> str:
     """Render a Markdown comparison table from aggregated rows."""
     lines = [
@@ -706,6 +831,7 @@ def render_markdown(
                 "",
             ]
         )
+        lines.extend(similarity_markdown_lines(similarity or []))
         return "\n".join(lines)
 
     header = (
@@ -762,9 +888,9 @@ def render_markdown(
     if not grouped:
         lines.append("- No numeric metrics available yet.")
         lines.append("")
-        return "\n".join(lines)
     for key in sorted(grouped):
         lines.extend(_model_highlight_lines(key, grouped[key]))
+    lines.extend(similarity_markdown_lines(similarity or []))
     return "\n".join(lines)
 
 
@@ -795,6 +921,7 @@ def write_csv(path: Path, rows: list[BenchmarkRow]) -> None:
         "top1",
         "map50_95",
         "delta_vs_pytorch",
+        "output",
     ]
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
@@ -808,6 +935,7 @@ def build_summary(
     *,
     mlflow_runs: int,
     environment: dict[str, Any] | None = None,
+    similarity: list[SimilarityRow] | None = None,
 ) -> dict[str, Any]:
     """Build the machine-readable summary payload."""
     return {
@@ -816,6 +944,7 @@ def build_summary(
         "environment": environment,
         "rows": [asdict(row) for row in rows],
         "metric_keys": list(_METRIC_KEYS),
+        "similarity": [asdict(row) for row in similarity or []],
     }
 
 
@@ -842,20 +971,29 @@ def write_benchmark_report(
 
     rows = collect_rows(settings=settings)
     environment = collect_report_environment(settings=settings)
-    summary = build_summary(rows, mlflow_runs=mlflow_run_count, environment=environment)
+    similarity = collect_similarity_rows(settings=settings)
+    summary = build_summary(
+        rows,
+        mlflow_runs=mlflow_run_count,
+        environment=environment,
+        similarity=similarity,
+    )
 
     summary_path = output_dir / "summary.json"
     markdown_path = output_dir / "comparison.md"
     csv_path = output_dir / "comparison.csv"
 
     write_json(summary_path, summary)
-    markdown_path.write_text(render_markdown(rows, environment=environment))
+    markdown_path.write_text(
+        render_markdown(rows, environment=environment, similarity=similarity)
+    )
     write_csv(csv_path, rows)
 
     return {
         "output_dir": str(output_dir),
         "mlflow_optimize_runs": mlflow_run_count,
         "rows": len(rows),
+        "similarity_runs": len(similarity),
         "summary": str(summary_path),
         "comparison_md": str(markdown_path),
         "comparison_csv": str(csv_path),

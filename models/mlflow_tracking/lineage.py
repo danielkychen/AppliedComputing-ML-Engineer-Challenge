@@ -24,6 +24,7 @@ STAGE_VALIDATE = "validate"
 STAGE_AB_TEST = "ab_test"
 STAGE_DRIFT = "drift"
 STAGE_REGRESSION = "regression"
+STAGE_SIMILARITY = "similarity"
 
 ALLOWED_STAGES: frozenset[str] = frozenset(
     {
@@ -33,6 +34,7 @@ ALLOWED_STAGES: frozenset[str] = frozenset(
         STAGE_AB_TEST,
         STAGE_DRIFT,
         STAGE_REGRESSION,
+        STAGE_SIMILARITY,
     }
 )
 
@@ -42,6 +44,7 @@ ALLOWED_ALIASES: frozenset[str] = frozenset({ALIAS_PRODUCTION_READY, ALIAS_CHALL
 
 MODEL_TYPE_CLASSIFICATION = "classification"
 MODEL_TYPE_DETECTION = "object_detection"
+MODEL_TYPE_SIMILARITY = "image_similarity"
 
 # Default artifact subdirectory for checkpoints logged on train runs.
 CHECKPOINT_ARTIFACT_PATH = "checkpoints"

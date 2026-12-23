@@ -202,6 +202,28 @@ def classification_labels(dataset: Dataset) -> list[int]:
     raise ValueError("Could not read classification labels from dataset")
 
 
+def classification_sample_paths(dataset: Dataset) -> list[Path] | None:
+    """Return the image file behind every index of ``dataset``, if it has files.
+
+    Args:
+        dataset: Tiny ImageNet, ImageFolder, or a ``Subset`` of one.
+
+    Returns:
+        One path per index in ``range(len(dataset))``, or ``None`` for
+        in-memory datasets such as CIFAR-100.
+    """
+    if isinstance(dataset, Subset):
+        inner = classification_sample_paths(dataset.dataset)
+        return None if inner is None else [inner[i] for i in dataset.indices]
+    samples = getattr(dataset, "samples", None)
+    if samples is not None:
+        return [Path(path) for path, _label in samples]
+    inner_dataset = getattr(dataset, "dataset", None)
+    if inner_dataset is not None:
+        return classification_sample_paths(inner_dataset)
+    return None
+
+
 def classification_train_labels(name: str, root: str | None = None) -> list[int]:
     """Load official train labels without applying transforms.
 

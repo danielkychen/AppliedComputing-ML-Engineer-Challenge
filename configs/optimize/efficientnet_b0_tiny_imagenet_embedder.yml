@@ -1,0 +1,52 @@
+# Export the F5 similarity embedder: EfficientNet-B0's penultimate layer
+# (backbone.avgpool, 1280-d) instead of the logits. `make similarity` runs
+# this config; it also works alone with `make optimize CONFIG=...`.
+#
+# Same checkpoint resolution as the classifier optimize config. Step 7b of the
+# Part 1 checklist passes the E3 checkpoint with --model-uri.
+experiment:
+  name: efficientnet_b0_tiny_imagenet_embedder
+  output_dir: models/artifacts/efficientnet_b0_tiny_imagenet_embedder
+
+model:
+  architecture: efficientnet
+  variant: efficientnet_b0
+  num_classes: 200
+  weights_path: null
+  mlflow_model_name: efficientnet_b0_tiny_imagenet
+
+export:
+  # The similarity build needs both graphs: it reports FP32 and INT8 recall.
+  formats: [onnx, onnx_int8]
+  output: embeddings
+  image_size: 224
+  batch_size: 1
+  opset: 18
+
+# The classifier's B4 INT8 settings for x86 CPUs without VNNI (see
+# configs/optimize/efficientnet_b0_tiny_imagenet.yml). The accepted INT8
+# accuracy gap shows up here as lower INT8 recall.
+quantization:
+  format: qdq
+  activation_type: quint8
+  weight_type: qint8
+  per_channel: true
+  reduce_range: true
+  calibrate_method: percentile
+
+benchmark:
+  warmup: 10
+  runs: 100
+  intra_op_threads: 0  # 0 = ONNX Runtime default (all available threads)
+  batch_sizes: [1, 8]
+
+calibration:
+  dataset:
+    dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
+    split: train
+  transforms:
+    name: imagenet_classify
+    version: "1"
+  num_samples: 512
+  seed: 42
+  num_workers: 4

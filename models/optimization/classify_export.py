@@ -14,7 +14,10 @@ from models.optimization.benchmark import (
     sweep_onnx_file_metrics,
     sweep_pytorch_file_metrics,
 )
-from models.optimization.config import ClassifyOptimizeConfig
+from models.optimization.config import (
+    EXPORT_OUTPUT_EMBEDDINGS,
+    ClassifyOptimizeConfig,
+)
 from models.optimization.formats import (
     ENGINE_FORMATS,
     ENGINE_FP16,
@@ -35,6 +38,7 @@ from models.optimization.tensorrt_utils import (
     attempt_engines,
     build_engine_with_trtexec,
 )
+from models.similarity.embedder import PenultimateEmbedder
 
 
 def load_classifier(config: ClassifyOptimizeConfig, device: torch.device):
@@ -99,6 +103,10 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_classifier(config, device)
+    output_name = config.export.output
+    if output_name == EXPORT_OUTPUT_EMBEDDINGS:
+        # Every format below then measures and exports the embedder graph.
+        model = PenultimateEmbedder(model).to(device)
     model.eval()
 
     export_dir = Path(config.experiment.output_dir) / "export"
@@ -146,6 +154,7 @@ def export_classifier(config: ClassifyOptimizeConfig) -> ExportResult:
             batch_size=config.export.batch_size,
             opset=config.export.opset,
             device=device,
+            output_name=output_name,
         )
         artifacts[ONNX_FP32] = str(onnx_path)
         metrics["files"]["model.onnx"] = sweep_onnx_file_metrics(

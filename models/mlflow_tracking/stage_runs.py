@@ -23,10 +23,12 @@ from models.mlflow_tracking.lineage import (
     CHECKPOINT_ARTIFACT_PATH,
     MODEL_TYPE_CLASSIFICATION,
     MODEL_TYPE_DETECTION,
+    MODEL_TYPE_SIMILARITY,
     STAGE_AB_TEST,
     STAGE_DRIFT,
     STAGE_OPTIMIZE,
     STAGE_REGRESSION,
+    STAGE_SIMILARITY,
     STAGE_TRAIN,
     STAGE_VALIDATE,
     lineage_tags,
@@ -679,3 +681,73 @@ def log_regression_run(
         run_id=run_id,
         regression_passed=bool(spec.regression_passed),
     )
+
+
+@dataclass(frozen=True)
+class SimilarityTrackingResult:
+    """Identifiers produced by a successful similarity-index logging pass."""
+
+    run_id: str
+
+
+@dataclass(frozen=True)
+class SimilarityRunSpec:
+    """Inputs for ``log_similarity_run``."""
+
+    experiment_name: str
+    architecture: str
+    variant: str
+    params: Mapping[str, Any]
+    metrics: Mapping[str, float | int]
+    artifacts: Sequence[tuple[str | Path, str | None]] = ()
+    config_path: str | Path | None = None
+    embedding_model_uri: str | None = None
+    source_run_id: str | None = None
+    dataset_name: str | None = None
+    dataset_root: str | None = None
+    dataset_split: str | None = None
+
+
+def log_similarity_run(
+    spec: SimilarityRunSpec,
+    *,
+    settings: MlflowSettings | None = None,
+) -> SimilarityTrackingResult:
+    """Log a similarity-index build (retrieval metrics, index, embedder graphs).
+
+    ``embedding_model_uri`` is the registered classifier whose penultimate
+    layer is the embedder; ``source_run_id`` is the embedder's optimize run.
+    Does **not** register a model version or move aliases.
+    """
+    configure_mlflow(settings)
+    tags = lineage_tags(
+        stage=STAGE_SIMILARITY,
+        model_type=MODEL_TYPE_SIMILARITY,
+        architecture=spec.architecture,
+        variant=spec.variant,
+        source_run_id=spec.source_run_id,
+        config_path=str(spec.config_path) if spec.config_path else None,
+        embedding_model_uri=spec.embedding_model_uri,
+        candidate_model_uri=spec.embedding_model_uri,
+        dataset_name=spec.dataset_name,
+        dataset_root=spec.dataset_root,
+        dataset_split=spec.dataset_split,
+    )
+
+    with start_run(
+        run_name=f"{spec.experiment_name}_similarity",
+        tags=tags,
+        params=spec.params,
+    ) as run:
+        run_id = run.info.run_id
+        if spec.metrics:
+            log_metrics(spec.metrics)
+
+        for path, artifact_subdir in spec.artifacts:
+            local = Path(path)
+            if local.is_file():
+                log_artifact(local, artifact_path=artifact_subdir)
+            elif local.is_dir():
+                log_artifacts(local, artifact_path=artifact_subdir)
+
+    return SimilarityTrackingResult(run_id=run_id)

@@ -39,6 +39,7 @@ _REPORT_NAMES = {
     "ab_metrics.json",
     "drift_metrics.json",
     "regression_metrics.json",
+    "similarity_metrics.json",
 }
 _SKIP_DIR_NAMES = {"__pycache__", ".git"}
 
@@ -118,6 +119,8 @@ def infer_job_stage(config: Any) -> str:
         return "drift"
     if name == "RegressionConfig":
         return "regression"
+    if name == "SimilarityConfig":
+        return "similarity"
     raise ValueError(f"Cannot infer job stage from {name}")
 
 
@@ -127,11 +130,13 @@ def _dataset_spec(config: Any) -> Any | None:
         dataset = getattr(calibration, "dataset", None)
         if dataset is not None:
             return dataset
-    eval_cfg = getattr(config, "eval", None)
-    if eval_cfg is not None:
-        dataset = getattr(eval_cfg, "dataset", None)
-        if dataset is not None:
-            return dataset
+    # ``index`` is the similarity build's gallery split.
+    for name in ("eval", "index"):
+        eval_cfg = getattr(config, name, None)
+        if eval_cfg is not None:
+            dataset = getattr(eval_cfg, "dataset", None)
+            if dataset is not None:
+                return dataset
     current = getattr(config, "current", None)
     if current is not None:
         current_eval = getattr(current, "eval", None)
@@ -149,6 +154,7 @@ def _recipe_path(config: Any) -> Path | None:
     for owner in (
         getattr(config, "calibration", None),
         getattr(config, "eval", None),
+        getattr(config, "index", None),
         getattr(getattr(config, "current", None), "eval", None),
         getattr(getattr(config, "reference", None), "eval", None),
     ):
