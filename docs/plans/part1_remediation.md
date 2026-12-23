@@ -248,9 +248,14 @@ On x86 CPUs, ONNX Runtime's fast path is usually unsigned activations with signe
 | --- | --- | --- | --- | --- |
 | EfficientNet-B0 | 15.1 ms (best 12.0) | 14.4 ms (best 13.3) | 0.213 top-1 | No: no clear speed-up, and the gap was accepted |
 | ResNet-50 | 75.1 ms (best 54.8) | 33.4 ms (best 33.3) | 0.091 top-1 | Faster; the gap was accepted |
-| YOLOv8n | 108.1 ms (best 84.5) | 87.7 ms (best 85.4) | 0.009 mAP50-95 | Accuracy yes; speed about equal to FP32's best round |
+| YOLOv8n | 108.1 ms (best 84.5) | 87.7 ms (best 85.4) | 0.009 mAP50-95 | Yes; checked again through the pipeline below |
 
-QOperator with the same settings timed the same as QDQ. Ultralytics' `int8=True` is static INT8, but with signed activations and MinMax: 139.2 ms and a loss of 0.025 mAP50-95 for YOLOv8n. The YOLO export therefore quantizes its FP32 ONNX through `quantize_onnx_static` instead.
+QOperator with the same settings timed the same as QDQ. Ultralytics' `int8=True` is static INT8, but with signed activations and MinMax: 139.2 ms and a loss of 0.025 mAP50-95 for YOLOv8n. The YOLO export therefore quantizes its FP32 ONNX through `quantize_onnx_static` instead. Run end to end on the Dec 20 checkpoint with 512 calibration images (Dec 23), that export gives:
+
+| YOLOv8n export | p50, batch 1 | p50, batch 8 | mAP50-95 (200 `val` images) |
+| --- | --- | --- | --- |
+| FP32 | 90.5 ms | 1,055 ms | 0.412 |
+| INT8 | 76.0 ms | 700 ms | 0.410 |
 
 ### B5 · Score YOLO ONNX and INT8 exports in validate
 
