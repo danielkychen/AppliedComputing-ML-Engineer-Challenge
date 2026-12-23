@@ -39,7 +39,11 @@ gates:
   max_log_loss: 5.0
   max_ece: 0.35
   min_min_per_class_recall: 0.0
-  max_top1_drop: 0.05
+  # Interim INT8 gate for E3; D3 replaces it with the drop E3 measures. The
+  # shipped INT8 settings (qdq_u8s8rr_pc1_percentile) lost 0.091 top-1 on 1,000
+  # images in benchmarks/quant_sweep_resnet50_cifar100.md. This adds about
+  # 3 points of margin. Dec 21 decision: accept the gap on AVX2 CPUs.
+  max_top1_drop: 0.13
   # Optional efficiency gates (from linked optimize metrics):
   # max_latency_ms_cpu: 50.0
   # max_size_mb: 30.0

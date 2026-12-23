@@ -18,6 +18,17 @@ export:
   batch_size: 1
   opset: 18
 
+# INT8 settings from the B4 sweep (benchmarks/quant_sweep_yolov8n.md), chosen
+# for x86 CPUs without VNNI; see configs/optimize/resnet50_cifar100.yml. The
+# decode and detect-head nodes stay in float.
+quantization:
+  format: qdq
+  activation_type: quint8
+  weight_type: qint8
+  per_channel: true
+  reduce_range: true
+  calibrate_method: percentile
+
 benchmark:
   warmup: 10
   runs: 100

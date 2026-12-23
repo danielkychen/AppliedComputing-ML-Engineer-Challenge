@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import yaml
 from PIL import Image
@@ -30,6 +31,7 @@ from models.optimization.ort_quantize import (
     letterbox_yolo_image,
     onnx_input_name,
     quantize_onnx_static,
+    resolve_quantization,
     yolo_nodes_to_exclude,
 )
 from models.training.config import DatasetSpec
@@ -49,7 +51,6 @@ from scripts.quant_sweep import (
     run_quant_sweep,
     scheme_label,
     sibling_validate_config_path,
-    sweep_quantization_base,
     variant_name,
     write_sweep_markdown,
 )
@@ -97,17 +98,46 @@ def test_sweep_grid_includes_overflow_safe_schemes():
     assert not any(name.startswith("qoperator_u8u8_pc1") for name in names)
 
 
-def test_shipped_classifier_configs_avoid_avx2_overflow():
+def load_quantization(path: Path) -> QuantizationConfig:
+    """Return the ``quantization:`` block of an optimize YAML."""
+    return QuantizationConfig(**yaml.safe_load(path.read_text("utf-8"))["quantization"])
+
+
+SHIPPED_MODELS = ("efficientnet_b0_tiny_imagenet", "resnet50_cifar100", "yolov8n")
+
+
+def test_shipped_configs_avoid_avx2_overflow():
     root = Path(__file__).resolve().parents[2] / "configs" / "optimize"
-    for stem in ("efficientnet_b0_tiny_imagenet", "resnet50_cifar100"):
-        raw = yaml.safe_load((root / f"{stem}.yml").read_text(encoding="utf-8"))
-        quant = QuantizationConfig(**raw["quantization"])
+    for stem in SHIPPED_MODELS:
+        quant = load_quantization(root / f"{stem}.yml")
         unsigned_by_signed = (
             quant.activation_type == "quint8" and quant.weight_type == "qint8"
         )
         assert not unsigned_by_signed or quant.reduce_range, stem
         assert quant.per_channel, stem
         assert quant.calibrate_method == "percentile", stem
+
+
+@pytest.mark.parametrize("stem", SHIPPED_MODELS)
+def test_shipped_int8_drop_gate_covers_the_committed_sweep(stem: str):
+    """The INT8 drop gate admits the shipped settings' measured drop."""
+    root = Path(__file__).resolve().parents[2]
+    settings = load_quantization(root / "configs" / "optimize" / f"{stem}.yml")
+    report = (root / "benchmarks" / f"quant_sweep_{stem}.md").read_text("utf-8")
+    header, *rows = [
+        [cell.strip() for cell in line.strip("|").split("|")]
+        for line in report.splitlines()
+        if line.startswith("|") and "---" not in line
+    ]
+    table = {row[0]: dict(zip(header, row, strict=True)) for row in rows}
+    drop = float(table[variant_name(settings)]["delta_vs_fp32"])
+
+    validate = yaml.safe_load(
+        (root / "configs" / "validate" / f"{stem}.yml").read_text("utf-8")
+    )
+    metric = "map50_95" if stem == "yolov8n" else "top1"
+    gate = validate["gates"][f"max_{metric}_drop"]
+    assert drop < gate <= drop + 0.05
 
 
 def _write_tiny_yolo_fp32_onnx(path: Path) -> Path:
@@ -194,12 +224,12 @@ def test_yolo_nodes_to_exclude_keeps_decode_ops_in_float(tmp_path: Path):
     assert "/model.0/conv/Conv" not in excluded
 
 
-def test_sweep_quantization_base_fills_yolo_exclusions(tmp_path: Path):
+def test_resolve_quantization_fills_yolo_exclusions(tmp_path: Path):
     onnx_path = _write_tiny_yolo_fp32_onnx(tmp_path / "yolo.onnx")
     config = _detect_optimize_config(tmp_path)
     assert config.quantization.nodes_to_exclude is None
     assert config.quantization.op_types_to_quantize is None
-    base = sweep_quantization_base(config, onnx_path)
+    base = resolve_quantization(config, onnx_path)
     assert base.nodes_to_exclude == yolo_nodes_to_exclude(onnx_path)
     assert "/model.22/Concat_3" in base.nodes_to_exclude
     assert "/model.22/Sigmoid" in base.nodes_to_exclude
@@ -207,17 +237,17 @@ def test_sweep_quantization_base_fills_yolo_exclusions(tmp_path: Path):
     assert all(item.nodes_to_exclude == base.nodes_to_exclude for item in variants)
 
 
-def test_sweep_quantization_base_keeps_explicit_yolo_exclusions(tmp_path: Path):
+def test_resolve_quantization_keeps_explicit_yolo_exclusions(tmp_path: Path):
     onnx_path = _write_tiny_yolo_fp32_onnx(tmp_path / "yolo.onnx")
     config = _detect_optimize_config(
         tmp_path,
         nodes_to_exclude=["/model.22/Concat_3"],
     )
-    base = sweep_quantization_base(config, onnx_path)
+    base = resolve_quantization(config, onnx_path)
     assert base.nodes_to_exclude == ["/model.22/Concat_3"]
 
 
-def test_sweep_quantization_base_keeps_classifier_defaults(tmp_path: Path):
+def test_resolve_quantization_keeps_classifier_defaults(tmp_path: Path):
     onnx_path = tmp_path / "unused.onnx"
     config = ClassifyOptimizeConfig(
         experiment=OptimizeExperimentConfig(
@@ -233,7 +263,7 @@ def test_sweep_quantization_base_keeps_classifier_defaults(tmp_path: Path):
         export=ExportConfig(formats=["onnx"], image_size=32, batch_size=1, opset=18),
         calibration=ClassifyCalibrationConfig(num_samples=16, seed=42, num_workers=0),
     )
-    base = sweep_quantization_base(config, onnx_path)
+    base = resolve_quantization(config, onnx_path)
     assert base.nodes_to_exclude is None
     assert base.op_types_to_quantize is None
 
@@ -254,7 +284,7 @@ def test_yolo_sweep_quantization_leaves_concat_and_sigmoid_in_float(tmp_path: Pa
     targets = torch.zeros(8, dtype=torch.long)
     loader = DataLoader(TensorDataset(images, targets), batch_size=1)
     config = _detect_optimize_config(tmp_path)
-    settings = sweep_quantization_base(config, onnx_path)
+    settings = resolve_quantization(config, onnx_path)
     int8_path = tmp_path / "yolo_int8.onnx"
     quantize_onnx_static(
         onnx_path,
