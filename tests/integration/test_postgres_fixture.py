@@ -12,7 +12,7 @@ def test_postgres_db_migrates_throwaway_database(postgres_db: str) -> None:
     try:
         tables = set(inspect(engine).get_table_names())
         assert "alembic_version" in tables
-        assert "predictions" in tables
+        assert "h6_throwaway_no_such_table" in tables
         with engine.connect() as connection:
             version = connection.execute(
                 text("SELECT version_num FROM alembic_version")
