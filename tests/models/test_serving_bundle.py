@@ -1018,3 +1018,28 @@ def test_export_unknown_version(tmp_path: Path, catalog_db: Path, monkeypatch):
             version="99",
             output_dir=tmp_path / "out",
         )
+
+
+def test_find_job_run_skips_embedder_optimize_rows(monkeypatch):
+    """A newer F5 embedder export must not become the classifier bundle."""
+    from types import SimpleNamespace
+
+    from models import serving_bundle
+
+    model = SimpleNamespace(
+        id="mid", name="tiny", registry_version="1", mlflow_model_uri=None
+    )
+
+    def job(output: str | None, run_id: str) -> SimpleNamespace:
+        resolved = {"weights_resolution": {"model_id": "mid"}}
+        if output is not None:
+            resolved["export"] = {"output": output}
+        return SimpleNamespace(id=run_id, model_id=None, resolved_config=resolved)
+
+    rows = [job("embeddings", "emb"), job("logits", "cls"), job(None, "old")]
+    monkeypatch.setattr(serving_bundle, "list_job_runs", lambda *a, **k: rows)
+    assert serving_bundle._find_job_run(None, model, stage="optimize").id == "cls"
+    # Other stages are not filtered on export output.
+    assert serving_bundle._find_job_run(None, model, stage="validate").id == "emb"
+    monkeypatch.setattr(serving_bundle, "list_job_runs", lambda *a, **k: rows[:1])
+    assert serving_bundle._find_job_run(None, model, stage="optimize") is None

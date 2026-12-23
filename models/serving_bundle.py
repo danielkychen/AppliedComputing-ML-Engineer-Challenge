@@ -37,7 +37,11 @@ from models.db.tables.job_runs import JobRun
 from models.db.tables.models import ModelRecord
 from models.db.tables.training_runs import TrainingRun
 from models.mlflow_tracking.lineage import ALIAS_PRODUCTION_READY
-from models.optimization.formats import onnx_artifact_files, write_json
+from models.optimization.formats import (
+    EXPORT_OUTPUT_LOGITS,
+    onnx_artifact_files,
+    write_json,
+)
 from models.serving_metadata import (
     BUNDLE_FP32_NAME,
     BUNDLE_INT8_NAME,
@@ -243,11 +247,25 @@ def _training_run_for_model(session, model: ModelRecord) -> TrainingRun:
 
 
 def _find_job_run(session, model: ModelRecord, *, stage: str) -> JobRun | None:
-    """Return the newest succeeded job run for ``model`` at ``stage``."""
+    """Return the newest succeeded job run for ``model`` at ``stage``.
+
+    Optimize runs that export embeddings (F5 similarity embedder) share the
+    classifier's checkpoint but are not a classifier bundle, so they are
+    skipped.
+    """
     for run in list_job_runs(session, stage=stage, status="succeeded", limit=1000):
+        if stage == "optimize" and not _exports_logits(run):
+            continue
         if _job_matches_model(run, model):
             return run
     return None
+
+
+def _exports_logits(run: JobRun) -> bool:
+    """Return True unless an optimize row exported a non-logits graph."""
+    export = (run.resolved_config or {}).get("export")
+    output = export.get("output") if isinstance(export, dict) else None
+    return (output or EXPORT_OUTPUT_LOGITS) == EXPORT_OUTPUT_LOGITS
 
 
 def _require_job_run(session, model: ModelRecord, *, stage: str) -> JobRun:

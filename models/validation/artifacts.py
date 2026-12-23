@@ -8,6 +8,7 @@ from models.mlflow_tracking.lineage import STAGE_OPTIMIZE
 from models.mlflow_tracking.registry import download_model_artifacts
 from models.mlflow_tracking.search import RunSummary, search_runs_by_stage
 from models.mlflow_tracking.settings import MlflowSettings
+from models.optimization.formats import EXPORT_OUTPUT_LOGITS
 
 
 def find_optimize_run_for_model(
@@ -15,12 +16,17 @@ def find_optimize_run_for_model(
     *,
     settings: MlflowSettings | None = None,
 ) -> RunSummary | None:
-    """Return the newest optimize run tagged with ``candidate_model_uri``.
+    """Return the newest classifier/detector optimize run for ``model_uri``.
 
-    Also matches ``params.mlflow_model_uri`` for older runs.
+    Matches ``tags.candidate_model_uri``, or ``params.mlflow_model_uri`` for
+    older runs. Skips embedder exports (``export_output=embeddings``, F5),
+    which share the classifier's model URI but output no logits.
     """
     target = model_uri.strip()
     for run in search_runs_by_stage(STAGE_OPTIMIZE, settings=settings):
+        output = run.params.get("export_output") or EXPORT_OUTPUT_LOGITS
+        if output != EXPORT_OUTPUT_LOGITS:
+            continue
         cand = run.tags.get("candidate_model_uri") or run.params.get("mlflow_model_uri")
         if cand and cand.strip() == target:
             return run

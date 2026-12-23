@@ -24,6 +24,13 @@ ENGINE_FORMATS = frozenset({ENGINE_FP16, ENGINE_INT8})
 # Static INT8 only. Dynamic INT8 needs no calibration dataset.
 INT8_FORMATS = frozenset({ONNX_INT8, ENGINE_INT8})
 
+# ``export.output``: what a classifier graph outputs. Class logits, or the
+# penultimate-layer embeddings (F5 similarity search). Classifier consumers
+# (validate, regression, serving bundles) must skip embedder exports.
+EXPORT_OUTPUT_LOGITS = "logits"
+EXPORT_OUTPUT_EMBEDDINGS = "embeddings"
+EXPORT_OUTPUTS = frozenset({EXPORT_OUTPUT_LOGITS, EXPORT_OUTPUT_EMBEDDINGS})
+
 
 @dataclass
 class ExportResult:

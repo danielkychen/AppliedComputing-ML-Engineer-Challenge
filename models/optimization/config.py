@@ -29,6 +29,8 @@ from models.job_config import (
 from models.optimization.formats import (
     DEFAULT_FORMATS,
     DETECT_FORMATS,
+    EXPORT_OUTPUT_LOGITS,
+    EXPORT_OUTPUTS,
     INT8_FORMATS,
     SUPPORTED_FORMATS,
 )
@@ -51,11 +53,6 @@ _TOP_LEVEL_KEYS = frozenset(
 )
 _EXPERIMENT_KEYS = frozenset({"name", "output_dir"})
 _EXPORT_KEYS = frozenset({"formats", "image_size", "batch_size", "opset", "output"})
-# What a classifier graph outputs: class logits, or the penultimate-layer
-# embeddings (F5 similarity search).
-EXPORT_OUTPUT_LOGITS = "logits"
-EXPORT_OUTPUT_EMBEDDINGS = "embeddings"
-_EXPORT_OUTPUTS = frozenset({EXPORT_OUTPUT_LOGITS, EXPORT_OUTPUT_EMBEDDINGS})
 _CLASSIFY_CALIB_KEYS = frozenset(
     {"dataset", "transforms", "num_samples", "seed", "num_workers"}
 )
@@ -324,7 +321,7 @@ def _parse_export(export_raw: dict[str, Any], *, detect: bool = False) -> Export
     output = _parse_choice(
         export_raw.get("output"),
         field="export.output",
-        allowed=_EXPORT_OUTPUTS,
+        allowed=EXPORT_OUTPUTS,
         default=EXPORT_OUTPUT_LOGITS,
     )
     if detect and output != EXPORT_OUTPUT_LOGITS:

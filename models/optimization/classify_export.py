@@ -14,14 +14,12 @@ from models.optimization.benchmark import (
     sweep_onnx_file_metrics,
     sweep_pytorch_file_metrics,
 )
-from models.optimization.config import (
-    EXPORT_OUTPUT_EMBEDDINGS,
-    ClassifyOptimizeConfig,
-)
+from models.optimization.config import ClassifyOptimizeConfig
 from models.optimization.formats import (
     ENGINE_FORMATS,
     ENGINE_FP16,
     ENGINE_INT8,
+    EXPORT_OUTPUT_EMBEDDINGS,
     ONNX,
     ONNX_FP32,
     ONNX_INT8,

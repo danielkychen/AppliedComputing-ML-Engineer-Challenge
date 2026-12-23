@@ -22,7 +22,7 @@ from models.mlflow_tracking.lineage import (
 from models.mlflow_tracking.search import RunSummary, search_runs_by_stage
 from models.mlflow_tracking.settings import MlflowSettings
 from models.optimization.benchmark import environment_from_mlflow_params
-from models.optimization.formats import write_json
+from models.optimization.formats import EXPORT_OUTPUT_LOGITS, write_json
 
 _SCALAR_METRIC_KEYS = ("size_mb", "latency_ms_cpu", "latency_ms_gpu", "batch_size")
 _CPU_STAT_KEYS = (
@@ -55,8 +55,6 @@ _TOP1_ACCURACY_BUDGET = 0.01
 _MAP50_95_ACCURACY_BUDGET = 0.02
 _FP32_ONNX = "model.onnx"
 _INT8_ONNX = "model_int8.onnx"
-# ``export_output`` param of optimize runs; embedder graphs have no top-1.
-_LOGITS_OUTPUT = "logits"
 # Similarity runs log ``<precision>_<metric>``; rows in report order.
 _SIMILARITY_PRECISIONS = (
     ("fp32", "FP32"),
@@ -92,7 +90,7 @@ class BenchmarkRow:
     top1: float | None = None
     map50_95: float | None = None
     delta_vs_pytorch: float | None = None
-    output: str = _LOGITS_OUTPUT
+    output: str = EXPORT_OUTPUT_LOGITS
 
 
 @dataclass(frozen=True)
@@ -259,7 +257,7 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
             run_id=run.run_id,
             model_uri=model_uri,
             source="mlflow",
-            output=params.get("export_output") or _LOGITS_OUTPUT,
+            output=params.get("export_output") or EXPORT_OUTPUT_LOGITS,
         )
 
     rows: list[BenchmarkRow] = []
@@ -438,7 +436,7 @@ def join_validate_accuracy(
         validate_runs = validate_by_uri.get(model_uri) if model_uri else None
         validate_run = _canonical_validate_run(validate_runs) if validate_runs else None
         # An embedder export shares the classifier's model URI but not its top-1.
-        is_embedder = row.output != _LOGITS_OUTPUT
+        is_embedder = row.output != EXPORT_OUTPUT_LOGITS
         if validate_run is None or validate_artifact is None or is_embedder:
             joined.append(row)
             continue

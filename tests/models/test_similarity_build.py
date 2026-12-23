@@ -192,7 +192,7 @@ def _repo_state() -> set[str]:
 
 
 def test_load_similarity_config(similarity_setup) -> None:
-    from models.optimization.config import EXPORT_OUTPUT_EMBEDDINGS
+    from models.optimization.formats import EXPORT_OUTPUT_EMBEDDINGS
     from models.similarity.config import load_similarity_config
 
     config = load_similarity_config(similarity_setup["config_path"])
@@ -322,6 +322,11 @@ def test_similarity_build_end_to_end(similarity_setup, tmp_path: Path) -> None:
     assert "int8_recall_at_1_drop" in run.metrics
     optimize_runs = search_runs_by_stage("optimize")
     assert optimize_runs[0].params["export_output"] == "embeddings"
+    # Validate / regression must not mistake the embedder export for the
+    # classifier's: the only optimize run here is the embedder.
+    from models.validation.artifacts import find_optimize_run_for_model
+
+    assert find_optimize_run_for_model(similarity_setup["model_uri"]) is None
 
     # Catalog: one succeeded similarity job row (and the embedder optimize row).
     with get_session() as session_db:

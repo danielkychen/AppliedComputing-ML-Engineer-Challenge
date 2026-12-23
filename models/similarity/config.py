@@ -15,12 +15,8 @@ from typing import Any
 import yaml
 
 from models.job_config import optional_mapping, reject_eval_keys, reject_unknown_keys
-from models.optimization.config import (
-    EXPORT_OUTPUT_EMBEDDINGS,
-    ClassifyOptimizeConfig,
-    load_optimize_config,
-)
-from models.optimization.formats import ONNX, ONNX_INT8
+from models.optimization.config import ClassifyOptimizeConfig, load_optimize_config
+from models.optimization.formats import EXPORT_OUTPUT_EMBEDDINGS, ONNX, ONNX_INT8
 from models.similarity.metrics import DEFAULT_MAP_K, DEFAULT_RECALL_KS
 from models.training.config import _reject_disabled_mlflow
 from models.validation.config import ValidateEvalConfig
