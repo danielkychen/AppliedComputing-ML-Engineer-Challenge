@@ -519,7 +519,13 @@ class ModelService:
             raise BundleNotFound(f"No loaded {task} serving bundles")
         names = sorted({bundle.name for bundle in candidates})
         if len(names) > 1:
-            hint = "name or model_id" if not version_v else "name with version"
+            if task == "similarity":
+                # /similar takes only ``model`` (no model_id or legacy name).
+                hint = "model"
+            elif version_v:
+                hint = "name with version"
+            else:
+                hint = "name or model_id"
             raise AmbiguousBundleRequest(
                 f"Multiple {task} bundles loaded ({names}); pass {hint}"
             )

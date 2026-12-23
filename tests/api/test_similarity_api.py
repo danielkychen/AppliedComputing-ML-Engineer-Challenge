@@ -252,7 +252,10 @@ def test_several_indexes_need_a_model_name(models_dir: Path) -> None:
         picked = _query(client, (220, 20, 20), model="index_b", k="1")
 
     assert ambiguous.status_code == 422
-    assert ambiguous.json()["error"]["code"] == "validation_error"
+    error = ambiguous.json()["error"]
+    assert error["code"] == "validation_error"
+    # The hint names the field /similar accepts, not name or model_id.
+    assert error["message"].endswith("pass model")
     assert picked["model_name"] == "index_b"
 
 

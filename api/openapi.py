@@ -284,7 +284,7 @@ AMBIGUOUS_SIMILARITY_INDEX = ErrorExample.of(
     summary="Several similarity indexes are loaded; pass model",
     message=(
         f"Multiple similarity bundles loaded (['{SIMILARITY_NAME}', "
-        "'resnet50_cifar100_similarity']); pass name or model_id"
+        "'resnet50_cifar100_similarity']); pass model"
     ),
 )
 

@@ -1166,7 +1166,7 @@
                     "value": {
                       "error": {
                         "code": "validation_error",
-                        "message": "Multiple similarity bundles loaded (['efficientnet_b0_tiny_imagenet_similarity', 'resnet50_cifar100_similarity']); pass name or model_id",
+                        "message": "Multiple similarity bundles loaded (['efficientnet_b0_tiny_imagenet_similarity', 'resnet50_cifar100_similarity']); pass model",
                         "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
                       }
                     }
