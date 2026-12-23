@@ -20,6 +20,7 @@ from models.optimization.config import (
 from models.optimization.pipeline import run_optimize
 from models.optimization.tensorrt_utils import TensorRTStatus
 from models.optimization.yolo_export import export_yolo, resolve_export_path
+from models.training.config import DatasetSpec
 
 
 @pytest.fixture(autouse=True)
@@ -169,18 +170,23 @@ def test_yolo_int8_onnx_export_mocked(
     data_yaml = yolo_root / "data.yaml"
     data_yaml.write_text("path: .\ntrain: images\nval: images\nnames: {0: a}\n")
     dataset_id = register_yolo_dataset(yolo_root, "yolo_int8")
-    int8_onnx = tmp_path / "best_int8.onnx"
+    fp32_onnx = tmp_path / "best.onnx"
 
     mock_model = MagicMock()
 
     def fake_export(**kwargs):
-        assert kwargs.get("int8") is True
-        assert kwargs.get("data") == str(data_yaml.resolve())
-        assert kwargs.get("split") == "train"
-        int8_onnx.write_bytes(b"int8-onnx")
-        return str(int8_onnx)
+        assert "int8" not in kwargs
+        fp32_onnx.write_bytes(b"fp32-onnx")
+        return str(fp32_onnx)
 
     mock_model.export.side_effect = fake_export
+    quantize_calls: list[dict] = []
+
+    def fake_quantize(fp32, int8, loader, **kwargs):
+        assert fp32.read_bytes() == b"fp32-onnx"
+        quantize_calls.append({"loader": loader, **kwargs})
+        int8.write_bytes(b"int8-onnx")
+        return int8
 
     cfg = {
         "experiment": {"name": "yolo_int8", "output_dir": str(tmp_path / "out")},
@@ -191,7 +197,11 @@ def test_yolo_int8_onnx_export_mocked(
             "mlflow_model_uri": model_uri,
         },
         "export": {"formats": ["onnx_int8"], "image_size": 640},
-        "calibration": {"dataset": {"dataset_id": dataset_id, "split": "train"}},
+        "calibration": {
+            "dataset": {"dataset_id": dataset_id, "split": "train"},
+            "num_samples": 7,
+        },
+        "quantization": {"activation_type": "quint8", "reduce_range": True},
     }
     config_path = tmp_path / "opt.yml"
     config_path.write_text(yaml.safe_dump(cfg))
@@ -203,8 +213,29 @@ def test_yolo_int8_onnx_export_mocked(
             "models.optimization.yolo_export.onnx_file_metrics",
             return_value={"size_mb": 0.2, "latency_ms_cpu": 3.1},
         ),
+        patch(
+            "models.optimization.yolo_export.build_yolo_calibration_loader",
+            return_value="train-loader",
+        ) as build_loader,
+        patch(
+            "models.optimization.yolo_export.quantize_onnx_static",
+            side_effect=fake_quantize,
+        ),
+        patch(
+            "models.optimization.ort_quantize.yolo_nodes_to_exclude",
+            return_value=["/model.22/Sigmoid"],
+        ),
     ):
         summary = run_optimize(config)
+
+    assert build_loader.call_args.args[0].calibration.dataset.split == "train"
+    (call,) = quantize_calls
+    assert call["loader"] == "train-loader"
+    assert call["num_samples"] == 7
+    assert call["image_size"] == 640
+    assert call["quantization"].activation_type == "quint8"
+    assert call["quantization"].reduce_range is True
+    assert call["quantization"].nodes_to_exclude == ["/model.22/Sigmoid"]
 
     assert Path(summary["artifacts"]["onnx_int8"]).exists()
     assert Path(summary["artifacts"]["onnx_int8"]).read_bytes() == b"int8-onnx"
@@ -231,7 +262,7 @@ def test_yolo_engine_builders_invoked(tmp_path: Path):
     def fake_export(**kwargs):
         fmt = kwargs.get("format")
         if fmt == "onnx":
-            path = tmp_path / ("int8.onnx" if kwargs.get("int8") else "fp32.onnx")
+            path = tmp_path / "fp32.onnx"
         else:
             path = tmp_path / ("int8.engine" if kwargs.get("int8") else "fp16.engine")
         path.write_bytes(b"payload")
@@ -252,7 +283,10 @@ def test_yolo_engine_builders_invoked(tmp_path: Path):
             batch_size=1,
             opset=18,
         ),
-        calibration=DetectCalibrationConfig(yolo_data_yaml=str(data_yaml.resolve())),
+        calibration=DetectCalibrationConfig(
+            dataset=DatasetSpec(name="yolo", root=str(tmp_path), split="train"),
+            yolo_data_yaml=str(data_yaml.resolve()),
+        ),
     )
 
     with (
@@ -268,6 +302,12 @@ def test_yolo_engine_builders_invoked(tmp_path: Path):
         patch(
             "models.optimization.yolo_export.engine_file_metrics",
             return_value={"size_mb": 0.5, "latency_ms_gpu": 0.3},
+        ),
+        patch("models.optimization.yolo_export.build_yolo_calibration_loader"),
+        patch("models.optimization.yolo_export.resolve_quantization"),
+        patch(
+            "models.optimization.yolo_export.quantize_onnx_static",
+            side_effect=lambda fp32, int8, *args, **kwargs: int8,
         ),
     ):
         result = export_yolo(config)
@@ -296,7 +336,10 @@ def test_yolo_int8_export_failure_is_skipped(tmp_path: Path):
             weights_path=str(weights),
         ),
         export=ExportConfig(formats=["onnx_int8"], image_size=64, opset=18),
-        calibration=DetectCalibrationConfig(yolo_data_yaml=str(data_yaml.resolve())),
+        calibration=DetectCalibrationConfig(
+            dataset=DatasetSpec(name="yolo", root=str(tmp_path), split="train"),
+            yolo_data_yaml=str(data_yaml.resolve()),
+        ),
     )
 
     with patch("models.optimization.yolo_export.YoloModel", return_value=mock_model):
