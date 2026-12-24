@@ -31,8 +31,10 @@ def _loader(count: int, batch_size: int, *, size: int = 8) -> DataLoader:
     return DataLoader(TensorDataset(images, targets), batch_size=batch_size)
 
 
-def _tiny_conv_graph(path: Path, *, batch: int | str) -> Path:
-    """Write Conv -> Relu with a static or dynamic batch axis."""
+def _tiny_conv_graph(
+    path: Path, *, batch: int | str, side: tuple[int | str, int | str] = (8, 8)
+) -> Path:
+    """Write Conv -> Relu with static or dynamic batch, height and width."""
     weight = np.random.default_rng(0).standard_normal((4, 3, 3, 3)).astype(np.float32)
     graph = helper.make_graph(
         [
@@ -40,8 +42,8 @@ def _tiny_conv_graph(path: Path, *, batch: int | str) -> Path:
             helper.make_node("Relu", ["conv"], ["output"]),
         ],
         "tiny",
-        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [batch, 3, 8, 8])],
-        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [batch, 4, 8, 8])],
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [batch, 3, *side])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [batch, 4, *side])],
         initializer=[numpy_helper.from_array(weight, "w")],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
@@ -125,6 +127,50 @@ def test_calibration_bytes_per_image_reads_activation_shapes(tmp_path: Path):
     junk = tmp_path / "junk.onnx"
     junk.write_bytes(b"not onnx")
     assert calibration_bytes_per_image(junk) is None
+
+
+def test_calibration_bytes_per_image_needs_image_size_for_dynamic_sides(
+    tmp_path: Path,
+):
+    graph = _tiny_conv_graph(
+        tmp_path / "tiny.onnx", batch="batch", side=("height", "width")
+    )
+    assert calibration_bytes_per_image(graph) is None
+    assert calibration_bytes_per_image(graph, image_size=8) == 2 * 4 * 8 * 8 * 4
+
+
+def test_quantize_falls_back_when_symbolic_shape_inference_fails(
+    tmp_path: Path, monkeypatch
+):
+    """YOLO graphs with dynamic axes still quantize, in budget-sized chunks."""
+    from onnxruntime.quantization import shape_inference
+
+    real = shape_inference.quant_pre_process
+    skipped: list[bool] = []
+
+    def flaky(*, skip_symbolic_shape: bool = False, **kwargs):
+        skipped.append(skip_symbolic_shape)
+        if not skip_symbolic_shape:
+            raise Exception("Incomplete symbolic shape inference")
+        real(skip_symbolic_shape=True, **kwargs)
+
+    monkeypatch.setattr(shape_inference, "quant_pre_process", flaky)
+    calls = _count_collect_calls(monkeypatch)
+    graph = _tiny_conv_graph(
+        tmp_path / "tiny.onnx", batch="batch", side=("height", "width")
+    )
+    monkeypatch.setattr(ort_quantize, "_CALIBRATION_MEMORY_OVERHEAD", 512)
+    int8 = quantize_onnx_static(
+        graph,
+        tmp_path / "int8.onnx",
+        _loader(8, 4),
+        num_samples=8,
+        memory_mb=2,
+        image_size=8,
+    )
+    assert skipped == [False, True]
+    assert len(calls) > 1
+    assert _activation_scales(int8)
 
 
 def _count_collect_calls(monkeypatch) -> list[int]:

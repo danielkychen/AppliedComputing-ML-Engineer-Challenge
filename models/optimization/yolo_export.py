@@ -1,4 +1,4 @@
-"""Export and quantize YOLO models via Ultralytics."""
+"""Export YOLO models via Ultralytics and quantize them with ONNX Runtime."""
 
 from __future__ import annotations
 
@@ -21,6 +21,11 @@ from models.optimization.formats import (
     ONNX_FP32,
     ONNX_INT8,
     ExportResult,
+)
+from models.optimization.ort_quantize import (
+    build_yolo_calibration_loader,
+    quantize_onnx_static,
+    resolve_quantization,
 )
 from models.optimization.tensorrt_utils import attempt_engines
 
@@ -103,6 +108,11 @@ def resolve_export_path(
 def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
     """Export YOLO to ONNX / INT8 ONNX / TensorRT engines.
 
+    INT8 ONNX comes from the FP32 graph through :func:`quantize_onnx_static`
+    with the config's ``quantization:`` block, not from Ultralytics
+    ``int8=True``: that always uses signed activations with MinMax ranges, which
+    ran slower than FP32 on an AVX2 CPU (``benchmarks/quant_sweep_yolov8n.md``).
+
     Engine formats are skipped when CUDA/TensorRT tooling is unavailable.
     """
     export_dir = Path(config.experiment.output_dir) / "export"
@@ -155,7 +165,7 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
     # and the report label use the requested size.
     onnx_dynamic = any(size != 1 for size in batch_sizes)
 
-    if ONNX in formats:
+    def export_fp32() -> Path:
         result = model.export(
             format="onnx",
             imgsz=imgsz,
@@ -169,7 +179,10 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
             (".onnx",),
             name_excludes=("int8",),
         )
-        dest = _copy_if_needed(src, export_dir / "model.onnx")
+        return _copy_if_needed(src, export_dir / "model.onnx")
+
+    if ONNX in formats:
+        dest = export_fp32()
         artifacts[ONNX_FP32] = str(dest)
         metrics["files"]["model.onnx"] = sweep_onnx_file_metrics(
             dest,
@@ -182,26 +195,18 @@ def export_yolo(config: DetectOptimizeConfig) -> ExportResult:
         )
 
     if ONNX_INT8 in formats:
-        if not data_yaml:
-            raise ValueError("calibration.yolo_data_yaml required for onnx_int8")
+        if calibration_dataset is None:
+            raise ValueError("calibration.dataset required for onnx_int8")
         try:
-            result = model.export(
-                format="onnx",
-                imgsz=imgsz,
-                int8=True,
-                data=data_yaml,
-                split=calibration_split,
-                simplify=True,
-                opset=config.export.opset,
-                dynamic=onnx_dynamic,
+            fp32_path = Path(artifacts.get(ONNX_FP32) or export_fp32())
+            dest = quantize_onnx_static(
+                fp32_path,
+                export_dir / "model_int8.onnx",
+                build_yolo_calibration_loader(config, onnx_path=fp32_path),
+                num_samples=config.calibration.num_samples,
+                quantization=resolve_quantization(config, fp32_path),
+                image_size=imgsz,
             )
-            src = resolve_export_path(
-                result,
-                fallback_dirs,
-                (".onnx",),
-                name_includes="int8",
-            )
-            dest = _copy_if_needed(src, export_dir / "model_int8.onnx")
             artifacts[ONNX_INT8] = str(dest)
             metrics["files"]["model_int8.onnx"] = sweep_onnx_file_metrics(
                 dest,

@@ -1,12 +1,14 @@
-"""ONNX Runtime INT8 quantization for classifiers and YOLO sweep graphs."""
+"""ONNX Runtime INT8 quantization for classifier and YOLO graphs."""
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import random
 import re
 import tempfile
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +31,11 @@ from models.data.transforms import load_transform_recipe
 from models.optimization.config import (
     ClassifyOptimizeConfig,
     DetectOptimizeConfig,
+    OptimizeConfig,
     QuantizationConfig,
 )
+
+logger = logging.getLogger(__name__)
 
 # Independent of export.batch_size when the ONNX batch axis is dynamic.
 DEFAULT_CALIBRATION_BATCH_SIZE = 32
@@ -407,7 +412,7 @@ def build_yolo_calibration_loader(
     """
     spec = config.calibration.dataset
     if spec is None:
-        raise ValueError("calibration.dataset is required for YOLO int8 sweep")
+        raise ValueError("calibration.dataset is required for YOLO INT8")
     root = spec.root or config.calibration.yolo_data_yaml
     if not root:
         raise ValueError("YOLO calibration requires a dataset root or data YAML")
@@ -478,7 +483,44 @@ def yolo_nodes_to_exclude(onnx_path: Path) -> list[str]:
     ]
 
 
-def calibration_bytes_per_image(onnx_path: Path) -> int | None:
+def resolve_quantization(config: OptimizeConfig, fp32_onnx: Path) -> QuantizationConfig:
+    """Return ``config.quantization`` with YOLO's float nodes filled in.
+
+    Classifier settings are returned as they are. A YOLO config without
+    ``nodes_to_exclude`` keeps the decode and detect-head nodes in float, the
+    same ones Ultralytics INT8 leaves out.
+
+    Args:
+        config: Loaded optimize config.
+        fp32_onnx: FP32 graph used to name YOLO nodes.
+
+    Returns:
+        Quantization settings for :func:`quantize_onnx_static`.
+    """
+    base = config.quantization
+    if isinstance(config, DetectOptimizeConfig) and base.nodes_to_exclude is None:
+        return replace(base, nodes_to_exclude=yolo_nodes_to_exclude(fp32_onnx))
+    return base
+
+
+def _infer_shapes_at(model: Any, image_size: int) -> Any:
+    """Return ``model`` shape-inferred for one ``image_size`` square image."""
+    import onnx
+    from onnxruntime.tools.onnx_model_utils import make_input_shape_fixed
+
+    graph_input = model.graph.input[0]
+    channels = graph_input.type.tensor_type.shape.dim[1].dim_value
+    # Drop shapes inferred for symbolic sizes so they are worked out again.
+    del model.graph.value_info[:]
+    make_input_shape_fixed(
+        model.graph, graph_input.name, [1, channels, image_size, image_size]
+    )
+    return onnx.shape_inference.infer_shapes(model)
+
+
+def calibration_bytes_per_image(
+    onnx_path: Path, *, image_size: int | None = None
+) -> int | None:
     """Estimate the float activation bytes one image produces in a graph.
 
     Sums every float tensor in ``value_info`` and the graph outputs, leaving
@@ -489,6 +531,9 @@ def calibration_bytes_per_image(onnx_path: Path) -> int | None:
 
     Args:
         onnx_path: Shape-inferred ONNX graph.
+        image_size: Side of the square calibration images. Needed when the
+            graph's height and width are dynamic (Ultralytics ``dynamic=True``),
+            whose activation shapes are otherwise unknown.
 
     Returns:
         Bytes per image, or ``None`` when the graph cannot be read or has no
@@ -498,6 +543,8 @@ def calibration_bytes_per_image(onnx_path: Path) -> int | None:
         import onnx
 
         model = onnx.load(str(onnx_path), load_external_data=False)
+        if image_size is not None:
+            model = _infer_shapes_at(model, image_size)
     except Exception:  # noqa: BLE001 — unreadable graphs use the fallback chunk
         return None
     itemsize = {onnx.TensorProto.FLOAT: 4, onnx.TensorProto.FLOAT16: 2}
@@ -566,6 +613,36 @@ def _static_batch_or_none(onnx_path: Path) -> int | None:
         return None
 
 
+def _preprocess_for_quantization(fp32_onnx: Path, preprocessed: Path) -> None:
+    """Write a shape-inferred, optimised copy of ``fp32_onnx``.
+
+    ONNX Runtime's symbolic shape inference cannot finish on a YOLO graph with
+    dynamic axes. Plain ONNX shape inference is enough there, because only
+    ``Conv`` / ``MatMul`` nodes are quantized, so it is the fallback.
+    """
+    from onnxruntime.quantization.shape_inference import quant_pre_process
+
+    # When shape inference fails, ONNX Runtime saves a debug copy of the
+    # model, weights included, into the working directory. Run it from a
+    # temporary directory so a failed variant leaves nothing behind.
+    with tempfile.TemporaryDirectory(prefix="quant-pre-") as scratch:
+        with contextlib.chdir(scratch):
+            paths = {
+                "input_model_path": str(fp32_onnx),
+                "output_model_path": str(preprocessed),
+            }
+            try:
+                quant_pre_process(**paths)
+            except Exception as exc:  # noqa: BLE001 — ORT raises bare Exception
+                logger.warning(
+                    "Symbolic shape inference failed for %s (%s); "
+                    "using ONNX shape inference only",
+                    fp32_onnx.name,
+                    exc,
+                )
+                quant_pre_process(**paths, skip_symbolic_shape=True)
+
+
 def quantize_onnx_static(
     fp32_onnx: Path,
     int8_onnx: Path,
@@ -574,6 +651,7 @@ def quantize_onnx_static(
     num_samples: int,
     quantization: QuantizationConfig | None = None,
     memory_mb: int = DEFAULT_CALIBRATION_MEMORY_MB,
+    image_size: int | None = None,
 ) -> Path:
     """Static INT8 quantization with ONNX Runtime.
 
@@ -592,6 +670,8 @@ def quantize_onnx_static(
         quantization: Resolved ORT settings. ``None`` uses the historical
             defaults (QDQ, QInt8, MinMax, per-tensor).
         memory_mb: Memory one calibration chunk may use, in MiB.
+        image_size: Side of the calibration images, for graphs with a dynamic
+            height and width (see :func:`calibration_bytes_per_image`).
 
     Returns:
         ``int8_onnx`` after quantization.
@@ -603,7 +683,6 @@ def quantize_onnx_static(
         quantize_static,
     )
     from onnxruntime.quantization.calibrate import CalibrationDataReader
-    from onnxruntime.quantization.shape_inference import quant_pre_process
 
     settings = quantization or QuantizationConfig()
     quant_format = {
@@ -623,19 +702,11 @@ def quantize_onnx_static(
     int8_onnx.parent.mkdir(parents=True, exist_ok=True)
     fp32_onnx = Path(fp32_onnx).resolve()
     preprocessed = fp32_onnx.with_name(fp32_onnx.stem + "_preprocessed.onnx")
-    # When shape inference fails, ONNX Runtime saves a debug copy of the
-    # model, weights included, into the working directory. Run it from a
-    # temporary directory so a failed variant leaves nothing behind.
-    with tempfile.TemporaryDirectory(prefix="quant-pre-") as scratch:
-        with contextlib.chdir(scratch):
-            quant_pre_process(
-                input_model_path=str(fp32_onnx),
-                output_model_path=str(preprocessed),
-            )
+    _preprocess_for_quantization(fp32_onnx, preprocessed)
     input_name = onnx_input_name(preprocessed)
     static_batch = _static_batch_or_none(preprocessed)
     chunk_images = calibration_chunk_images(
-        calibration_bytes_per_image(preprocessed),
+        calibration_bytes_per_image(preprocessed, image_size=image_size),
         memory_mb=memory_mb,
     )
     # A static batch axis must be fed whole loader batches; a dynamic one

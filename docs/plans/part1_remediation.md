@@ -242,6 +242,21 @@ On x86 CPUs, ONNX Runtime's fast path is usually unsigned activations with signe
 
 **Decision (Dec 21):** accept the classifier INT8 gap rather than keep layers in float. On the i7-7500U (AVX2, no VNNI) the best fast settings lose about 9 points of top-1 on ResNet-50 (0.525 vs 0.616) and about 21 on EfficientNet-B0 (0.281 vs 0.494). D3, E4 and E5 report and explain this instead of hiding it.
 
+**Results (Dec 21 sweeps, `benchmarks/quant_sweep_*.md`):** all three models ship the same settings, `qdq_u8s8rr_pc1_percentile`. The sweep's single p50 readings are noisy on this laptop, so the leading variants were timed again on Dec 23, idle, in four interleaved rounds. The table gives the median round.
+
+| Model | FP32 p50 | INT8 p50 | INT8 loss | Meets the B4 limit? |
+| --- | --- | --- | --- | --- |
+| EfficientNet-B0 | 15.1 ms (best 12.0) | 14.4 ms (best 13.3) | 0.213 top-1 | No: no clear speed-up, and the gap was accepted |
+| ResNet-50 | 75.1 ms (best 54.8) | 33.4 ms (best 33.3) | 0.091 top-1 | Faster; the gap was accepted |
+| YOLOv8n | 108.1 ms (best 84.5) | 87.7 ms (best 85.4) | 0.009 mAP50-95 | Yes; checked again through the pipeline below |
+
+QOperator with the same settings timed the same as QDQ. Ultralytics' `int8=True` is static INT8, but with signed activations and MinMax: 139.2 ms and a loss of 0.025 mAP50-95 for YOLOv8n. The YOLO export therefore quantizes its FP32 ONNX through `quantize_onnx_static` instead. Run end to end on the Dec 20 checkpoint with 512 calibration images (Dec 23), that export gives:
+
+| YOLOv8n export | p50, batch 1 | p50, batch 8 | mAP50-95 (200 `val` images) |
+| --- | --- | --- | --- |
+| FP32 | 90.5 ms | 1,055 ms | 0.412 |
+| INT8 | 76.0 ms | 700 ms | 0.410 |
+
 ### B5 · Score YOLO ONNX and INT8 exports in validate
 
 **Why:** `configs/validate/yolov8n.yml` scores only `pytorch`, so the accuracy that detection INT8 loses is never measured. Its `output_dir` also says `yolov8n/` where every other YOLO job says `yolov8n_detection/`.
@@ -691,9 +706,9 @@ D3, E4, E5 and E6 come after step 8, because they use E3's results.
 
 - [x] **1. Set up the catalog:** run `make db-up`, `make db-init` and `make dataset-seed`. Training needs Postgres.
 - [x] **2. C6, measure speed:** run `make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet_timing.yml` and note the train images per second and the `model_uri=` line. Result: 3.97 images per second with bf16, `models:/efficientnet_b0_tiny_imagenet_timing/1`.
-- [ ] **3. C7, confirm the speed:** after C7 merges, repeat step 2. Expect about 20 images per second. If it is much lower, recalculate the epochs (hours × 3,600 × images per second ÷ 90,000) before step 4.
-- [ ] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights.
-- [ ] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults, the interim classifier `max_top1_drop` gates and the sweep tables in one B4 results PR. The first EfficientNet-B0 and ResNet-50 sweeps (Dec 20) lost most of their top-1 to integer overflow on this AVX2-only CPU, so the grid now includes 7-bit and unsigned weights and the classifier configs default to `u8s8` with `reduce_range` and percentile calibration. Rerun both classifier sweeps with the new grid before YOLOv8n.
+- [x] **3. C7, confirm the speed:** after C7 merges, repeat step 2. Expect about 20 images per second. If it is much lower, recalculate the epochs (hours × 3,600 × images per second ÷ 90,000) before step 4. Result (Dec 23, quiet laptop): 16.55 images per second, which still gives 2 epochs for a 3-hour run.
+- [x] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights. Result (Dec 20): EfficientNet-B0 0.515 top-1 in 3.3 h, ResNet-50 0.606 top-1 in 3.7 h (both on `holdout`), YOLOv8n 0.392 mAP50-95 in 1.0 h.
+- [x] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults, the interim classifier `max_top1_drop` gates and the sweep tables in one B4 results PR. The first EfficientNet-B0 and ResNet-50 sweeps (Dec 20) lost most of their top-1 to integer overflow on this AVX2-only CPU, so the grid now includes 7-bit and unsigned weights and the classifier configs default to `u8s8` with `reduce_range` and percentile calibration. Rerun both classifier sweeps with the new grid before YOLOv8n. Result (Dec 21): all three models use `qdq` `u8s8` with `reduce_range`, per-channel weights and percentile calibration; see the B4 results.
 - [ ] **6. E3, run the pipeline:** first make sure the B4 results PR from step 5 has merged, because it raises the classifier `max_top1_drop` gates; at 0.05, validate fails on INT8 for both classifiers and `make part1` stops at that step. Then, on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
 - [ ] **7. E3, calibrate drift:** run `uv run python scripts/drift_calibration.py --config configs/drift/<model>.yml` for the two classifiers. Commit after each run, because the script refuses a dirty tree.
 - [ ] **7b. F5, build the similarity model:** once F5 has merged and step 6 has trained EfficientNet-B0, build the index from the E3 EfficientNet checkpoint (the `model_uri=` from step 6), on a clean `main`: `make similarity CONFIG=configs/similarity/efficientnet_b0_tiny_imagenet.yml MODEL_URI=models:/efficientnet_b0_tiny_imagenet/<E3 version> CARD_DIR=docs/model_cards`. It exports the embedder (ONNX FP32 and INT8), embeds `train_fit` and `val` with both graphs, and writes the index, `similarity_metrics.json` and the card. Commit `docs/model_cards/efficientnet_b0_tiny_imagenet_similarity.md`; step 8's `make benchmarks` then lists the similarity metrics and the embedder's latency.

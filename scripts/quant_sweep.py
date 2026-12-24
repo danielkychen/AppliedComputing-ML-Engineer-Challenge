@@ -47,7 +47,7 @@ from models.optimization.ort_quantize import (  # noqa: E402
     build_calibration_loader,
     build_yolo_calibration_loader,
     quantize_onnx_static,
-    yolo_nodes_to_exclude,
+    resolve_quantization,
 )
 from models.optimization.yolo_export import export_yolo  # noqa: E402
 from models.validation.classify_eval import (  # noqa: E402
@@ -164,29 +164,6 @@ def default_output_path(config_path: Path) -> Path:
 def sibling_validate_config_path(config_path: Path) -> Path:
     """Return the validate YAML that shares ``config_path``'s stem."""
     return _REPO_ROOT / "configs" / "validate" / f"{config_path.stem}.yml"
-
-
-def sweep_quantization_base(
-    config: OptimizeConfig,
-    fp32_onnx: Path,
-) -> QuantizationConfig:
-    """Return the sweep base settings, filling YOLO float-head exclusions.
-
-    Classifier configs keep the shipped ``quantization:`` block. YOLO configs
-    reuse those defaults unless ``nodes_to_exclude`` is already set; otherwise
-    the sweep excludes the same non-weighted decode nodes as Ultralytics INT8.
-
-    Args:
-        config: Loaded optimize config.
-        fp32_onnx: FP32 graph used to name YOLO nodes.
-
-    Returns:
-        Quantization settings for :func:`iter_sweep_variants`.
-    """
-    base = config.quantization
-    if isinstance(config, DetectOptimizeConfig) and base.nodes_to_exclude is None:
-        return replace(base, nodes_to_exclude=yolo_nodes_to_exclude(fp32_onnx))
-    return base
 
 
 def is_mislabelled_variant(fmt: str, weight_type: str, per_channel: bool) -> bool:
@@ -609,7 +586,7 @@ def run_quant_sweep(
     if calib_loader is not None:
         num_samples = min(num_samples, max(1, len(calib_loader.dataset)))
 
-    for settings in iter_sweep_variants(sweep_quantization_base(config, fp32_onnx)):
+    for settings in iter_sweep_variants(resolve_quantization(config, fp32_onnx)):
         name = variant_name(settings)
         int8_path = work_dir / f"{name}.onnx"
         try:
