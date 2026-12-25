@@ -143,7 +143,8 @@ def test_write_model_card_without_evaluation_is_explicit(
     assert "No evaluation recorded" in text
     assert "Missing evaluation" in text
     assert f"{SMOKE_RECIPE_NAME}@{SMOKE_RECIPE_VERSION}" in text
-    assert "Head-only fine-tune" in text
+    # Must be a Markdown list item, not a bare paragraph.
+    assert "\n- Head-only fine-tune" in text
     assert "CPU INT8" in text
     assert "TensorRT" in text
     assert "amp_effective" in text
@@ -184,9 +185,8 @@ def test_shipped_model_cards_cover_three_architectures(tmp_path: Path) -> None:
     for text in by_name.values():
         assert "No evaluation recorded" in text
         assert "CPU INT8" in text
-    # Head-only freeze note must be a Markdown list item (not a bare paragraph).
-    resnet_limits = by_name["resnet50_cifar100_head_only"].split("## Limitations", 1)[1]
-    assert "- Head-only fine-tune" in resnet_limits
+        # Every production recipe trains part of the backbone.
+        assert "Head-only fine-tune" not in text
 
 
 def test_catalog_cards_default_outside_tracked_docs(

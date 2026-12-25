@@ -96,17 +96,22 @@ def test_parse_train_identity_requires_uri():
         parse_train_identity("Training complete.\n")
 
 
-def test_challenger_train_flips_efficientnet_to_head_only(tmp_path: Path):
-    spec = spec_for("efficientnet_b0_tiny_imagenet")
+@pytest.mark.parametrize(
+    "model", ["efficientnet_b0_tiny_imagenet", "resnet50_cifar100"]
+)
+def test_challenger_train_flips_partial_unfreeze_to_head_only(
+    model: str, tmp_path: Path
+):
+    spec = spec_for(model)
     dest = tmp_path / "challenger_train.yml"
     write_challenger_train_config(spec, dest, root=_REPO_ROOT)
     payload = yaml.safe_load(dest.read_text())
     freeze = payload["model"]["freeze"]
     assert freeze["backbone"] is True
     assert freeze["except_last_n"] is None
-    assert payload["experiment"]["name"] == "efficientnet_b0_tiny_imagenet"
+    assert payload["experiment"]["name"] == spec.catalog_name
     assert payload["experiment"]["output_dir"].endswith(
-        "models/artifacts/part1/efficientnet_b0_tiny_imagenet/challenger"
+        f"models/artifacts/part1/{model}/challenger"
     )
     source = yaml.safe_load((_REPO_ROOT / spec.train_config).read_text())
     assert source["model"]["freeze"]["except_last_n"] == 2
@@ -116,8 +121,9 @@ def test_challenger_train_flips_efficientnet_to_head_only(tmp_path: Path):
     )
 
 
-def test_challenger_train_unfreezes_resnet_last_blocks(tmp_path: Path):
-    spec = spec_for("resnet50_cifar100")
+def test_challenger_train_unfreezes_head_only_last_blocks(tmp_path: Path):
+    # The smoke recipe is still head-only.
+    spec = spec_for("resnet50_cifar100", smoke=True)
     dest = tmp_path / "challenger_train.yml"
     write_challenger_train_config(spec, dest, root=_REPO_ROOT)
     payload = yaml.safe_load(dest.read_text())

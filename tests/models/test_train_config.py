@@ -35,7 +35,8 @@ def test_load_resnet_sample_config(seeded_catalog: dict[str, str]):
     assert config.data.selection is not None
     assert config.data.selection.fraction == 0.1
     assert config.data.selection.seed == 42
-    assert config.model.freeze.backbone is True
+    assert config.model.freeze.backbone is False
+    assert config.model.freeze.except_last_n == 2
     assert config.data.transforms.name == "cifar100_classify"
     assert config.data.transforms.version == "1"
     assert Path(config.data.transforms.recipe).name == "cifar100_classify.yml"

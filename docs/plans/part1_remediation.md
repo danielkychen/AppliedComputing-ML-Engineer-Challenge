@@ -384,7 +384,7 @@ So the reported accuracy is optimistic.
   - per-step cosine with about 0.5 epoch of warmup;
   - select on `holdout`;
   - set the number of epochs from the timing run (below).
-- ResNet-50: keep head-only (the card already says so), and switch to the holdout split and per-step schedule.
+- ResNet-50: keep head-only (the card already says so), and switch to the holdout split and per-step schedule. Changed Dec 25: E3's A/B test showed that unfreezing the last 2 blocks is much better, so that is now the production recipe (see E3).
 - YOLOv8n: 10–20 epochs on the COCO sample.
 - Keep a `*_smoke.yml` per model for CI and `make demo`.
 - Add `configs/train/efficientnet_b0_tiny_imagenet_timing.yml`: the production config with `max_samples: 2000`, `epochs: 1` and its own `output_dir`.
@@ -392,7 +392,7 @@ So the reported accuracy is optimistic.
   - head-only production gets a challenger with the last 2 blocks unfrozen (ResNet-50);
   - partly unfrozen production gets a head-only challenger (EfficientNet).
 
-  E3's A/B test then still compares head-only training with partial unfreezing, as E1 intends.
+  E3's A/B test then still compares head-only training with partial unfreezing, as E1 intends. Since Dec 25 both production configs are partly unfrozen, so both get a head-only challenger; the smoke configs stay head-only.
 
 **Sizing the run (human):**
 
@@ -518,7 +518,17 @@ Phase E produces what a reviewer actually reads: one reproducible CPU run per mo
 - On a clean tree, run `make part1` for all three models, then `make benchmarks` and `make part1-report`.
 - Commit `benchmarks/*`, `reports/part1/*`, the B4 sweep tables and the D2 drift calibration tables. Delete the stale Dec 7 files.
 - Record the machine, the wall time per step and the git SHA at the top of each report.
-- Budget for two trainings per model: `make part1` trains production and challenger. With C7's configs that is about 5 hours for EfficientNet and 7 to 8 hours for ResNet-50.
+- Budget for two trainings per model: `make part1` trains production and challenger. With C7's configs that is about 5 hours for EfficientNet and 7 to 8 hours for ResNet-50. Measured Dec 24–25 for the whole pipeline: 2.5 hours for YOLOv8n, 7.6 for EfficientNet-B0 and 11 for ResNet-50.
+
+**A/B results (Dec 24–25)**, scored on the official eval splits:
+
+| Model | Production at the start | Challenger | Outcome |
+| --- | --- | --- | --- |
+| EfficientNet-B0, top-1 | last 2 blocks unfrozen: 0.526 | head only: 0.401 | production kept |
+| ResNet-50, top-1 | head only: 0.609 | last 2 blocks unfrozen: 0.784 | challenger promoted |
+| YOLOv8n, mAP50-95 | seed 42: 0.411 | seed 43: 0.417 | no significant difference (p = 0.106), production kept |
+
+**ResNet-50 decision (Dec 25):** promote the challenger, `models:/resnet50_cifar100_head_only/3`. It passed validate with an INT8 top-1 of 0.741, a loss of 0.043 against 0.071 for the head-only model. `configs/train/resnet50_cifar100.yml` now holds the winning recipe, so no retraining is needed. The registered name stays, because the registry, the catalog and the other job configs use it.
 
 **Tests:** none beyond CI; this PR is data.
 
@@ -709,7 +719,7 @@ D3, E4, E5 and E6 come after step 8, because they use E3's results.
 - [x] **3. C7, confirm the speed:** after C7 merges, repeat step 2. Expect about 20 images per second. If it is much lower, recalculate the epochs (hours × 3,600 × images per second ÷ 90,000) before step 4. Result (Dec 23, quiet laptop): 16.55 images per second, which still gives 2 epochs for a 3-hour run.
 - [x] **4. B4, train checkpoints for the sweep:** run `make train CONFIG=…` with each model's production config. The sweep measures accuracy, so it needs trained weights. Result (Dec 20): EfficientNet-B0 0.515 top-1 in 3.3 h, ResNet-50 0.606 top-1 in 3.7 h (both on `holdout`), YOLOv8n 0.392 mAP50-95 in 1.0 h.
 - [x] **5. B4, run the sweep:** run `make quant-sweep CONFIG=…` for each model. Pick the fastest INT8 settings within the accuracy limit, then merge the new defaults, the interim classifier `max_top1_drop` gates and the sweep tables in one B4 results PR. The first EfficientNet-B0 and ResNet-50 sweeps (Dec 20) lost most of their top-1 to integer overflow on this AVX2-only CPU, so the grid now includes 7-bit and unsigned weights and the classifier configs default to `u8s8` with `reduce_range` and percentile calibration. Rerun both classifier sweeps with the new grid before YOLOv8n. Result (Dec 21): all three models use `qdq` `u8s8` with `reduce_range`, per-channel weights and percentile calibration; see the B4 results.
-- [ ] **6. E3, run the pipeline:** first make sure the B4 results PR from step 5 has merged, because it raises the classifier `max_top1_drop` gates; at 0.05, validate fails on INT8 for both classifiers and `make part1` stops at that step. Then, on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it.
+- [x] **6. E3, run the pipeline:** first make sure the B4 results PR from step 5 has merged, because it raises the classifier `max_top1_drop` gates; at 0.05, validate fails on INT8 for both classifiers and `make part1` stops at that step. Then, on a clean `main`, run `make part1 MODEL=…` and then `make part1-report MODEL=…` for `efficientnet_b0_tiny_imagenet`, `resnet50_cifar100` and `yolov8n`. Note each model's first `model_uri=models:/…` line: that is the E3 production checkpoint, and step 9 needs it. Result (Dec 25): production is `models:/efficientnet_b0_tiny_imagenet/2`, `models:/yolov8n_detection/2` and, after its challenger won, `models:/resnet50_cifar100_head_only/3`. All three passed the interim gates.
 - [ ] **7. E3, calibrate drift:** run `uv run python scripts/drift_calibration.py --config configs/drift/<model>.yml` for the two classifiers. Commit after each run, because the script refuses a dirty tree.
 - [ ] **7b. F5, build the similarity model:** once F5 has merged and step 6 has trained EfficientNet-B0, build the index from the E3 EfficientNet checkpoint (the `model_uri=` from step 6), on a clean `main`: `make similarity CONFIG=configs/similarity/efficientnet_b0_tiny_imagenet.yml MODEL_URI=models:/efficientnet_b0_tiny_imagenet/<E3 version> CARD_DIR=docs/model_cards`. It exports the embedder (ONNX FP32 and INT8), embeds `train_fit` and `val` with both graphs, and writes the index, `similarity_metrics.json` and the card. Commit `docs/model_cards/efficientnet_b0_tiny_imagenet_similarity.md`; step 8's `make benchmarks` then lists the similarity metrics and the embedder's latency.
 - [ ] **8. E3, publish the results:** run `make benchmarks`, then commit `benchmarks/` and the reports. `reports/part1/` is gitignored, so add it with `git add -f reports/part1`.
