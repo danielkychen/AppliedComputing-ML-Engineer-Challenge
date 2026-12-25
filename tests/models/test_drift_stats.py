@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from models.validation.drift import (
     DriftThresholds,
@@ -57,6 +58,36 @@ def test_chi_square_shifted_low_pvalue():
     actual = np.array([10.0, 10.0, 40.0, 40.0])
     _stat, p = chi_square_label_pvalue(expected, actual)
     assert p < 0.05
+
+
+def test_chi_square_allows_for_reference_sampling_noise():
+    # Same distribution, small reference and large current window. Goodness of
+    # fit against the reference proportions rejects about 97% of these pairs.
+    rng = np.random.default_rng(0)
+    proportions = np.full(8, 1 / 8)
+    rejected = [
+        chi_square_label_pvalue(
+            rng.multinomial(1280, proportions), rng.multinomial(10_000, proportions)
+        )[1]
+        < 0.05
+        for _ in range(400)
+    ]
+    assert np.mean(rejected) < 0.1
+
+
+def test_chi_square_ignores_categories_empty_in_both_windows():
+    _stat, p = chi_square_label_pvalue(
+        np.array([50.0, 50.0, 0.0]), np.array([500.0, 500.0, 0.0])
+    )
+    assert p > 0.99
+
+
+@pytest.mark.parametrize("empty", ["reference", "current"])
+def test_chi_square_rejects_an_empty_window(empty: str):
+    counts = {"reference": np.ones(3), "current": np.ones(3)}
+    counts[empty] = np.zeros(3)
+    with pytest.raises(ValueError, match="positive in both windows"):
+        chi_square_label_pvalue(counts["reference"], counts["current"])
 
 
 def test_evaluate_drift_pass_and_fail():
