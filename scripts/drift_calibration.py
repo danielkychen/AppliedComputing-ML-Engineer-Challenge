@@ -14,21 +14,30 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
-from models.job_lineage import inspect_job_git
-from models.validation.classify_eval import resolve_device
-from models.validation.drift_calibration import (
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from models.job_lineage import inspect_job_git  # noqa: E402
+from models.validation.classify_eval import resolve_device  # noqa: E402
+from models.validation.drift_calibration import (  # noqa: E402
     DEFAULT_CALIBRATION_WINDOWS,
     calibrate_from_embedding_pools,
     write_calibration_markdown,
 )
-from models.validation.drift_config import load_drift_config
-from models.validation.drift_pipeline import _embed_eval, _load_torch_classifier
-from models.validation.drift_shift import SHIFT_CORRUPTIONS, DriftShiftConfig
-
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+from models.validation.drift_config import load_drift_config  # noqa: E402
+from models.validation.drift_pipeline import (  # noqa: E402
+    _embed_eval,
+    _load_torch_classifier,
+)
+from models.validation.drift_shift import (  # noqa: E402
+    SHIFT_CORRUPTIONS,
+    DriftShiftConfig,
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
