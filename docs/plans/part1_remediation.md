@@ -466,6 +466,8 @@ Phase D gives every model the same validation, A/B, drift and regression coverag
 
 **Done when:** the report shows a false-alarm rate of at most 5% on windows from the same distribution, and the severity at which each corruption is detected.
 
+**Correction (Dec 25):** E3's drift step raised alarms on ordinary `val` images. Three changes fix it before step 7 publishes the false-alarm rate: the cluster chi-square is a two-sample test instead of goodness of fit, the classifier configs fit the reference on 5,000 images instead of 1,280, and `alpha` drops from 0.05 to 0.01.
+
 ### D3 · Release gates set from measured baselines
 
 **Why:** gates such as `min_top1: 0.20` and `min_map50_95: 0.05` are placeholders that almost any checkpoint passes.

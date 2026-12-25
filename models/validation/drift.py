@@ -6,9 +6,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from scipy.stats import chisquare, ks_2samp
+from scipy.stats import chi2_contingency, ks_2samp
 
-# Floor for empty bins so PSI / chi-square stay defined.
+# Floor for empty bins so PSI stays defined.
 _EPS = 1e-6
 
 
@@ -95,19 +95,30 @@ def chi_square_label_pvalue(
     expected_counts: np.ndarray,
     actual_counts: np.ndarray,
 ) -> tuple[float, float]:
-    """Chi-square goodness-of-fit on predicted-label counts (SciPy)."""
+    """Two-sample chi-square test that both windows share category proportions.
+
+    The reference is a finite sample too, so its counts carry sampling noise. A
+    goodness-of-fit test treats them as exact and raises false alarms when the
+    current window is larger than the reference.
+
+    Args:
+        expected_counts: Category counts in the reference window.
+        actual_counts: Category counts in the current window.
+
+    Returns:
+        ``(statistic, pvalue)``.
+    """
     expected = np.asarray(expected_counts, dtype=np.float64).reshape(-1)
     actual = np.asarray(actual_counts, dtype=np.float64).reshape(-1)
     if expected.shape != actual.shape:
         raise ValueError("Chi-square count vectors must share the same shape")
-    # Scale expected to actual total so chisquare compares shapes.
-    if expected.sum() <= 0:
-        raise ValueError("Expected label counts must be positive")
-    exp = expected * (actual.sum() / expected.sum())
-    exp = np.clip(exp, _EPS, None)
-    act = np.clip(actual, 0.0, None)
-    statistic, pvalue = chisquare(f_obs=act, f_exp=exp)
-    return float(statistic), float(pvalue)
+    if expected.sum() <= 0 or actual.sum() <= 0:
+        raise ValueError("Chi-square counts must be positive in both windows")
+    table = np.stack([expected, actual])
+    # A category that neither window contains says nothing about drift.
+    table = table[:, table.sum(axis=0) > 0]
+    result = chi2_contingency(table, correction=False)
+    return float(result.statistic), float(result.pvalue)
 
 
 def histogram_from_scores(

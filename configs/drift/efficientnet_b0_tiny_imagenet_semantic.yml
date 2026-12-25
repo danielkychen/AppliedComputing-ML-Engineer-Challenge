@@ -23,7 +23,10 @@ reference:
     image_size: 224
     batch_size: 64
     num_workers: 4
-    max_batches: 20
+    # Enough rows that the reference isn't distorted by the PCA fitted to it; at
+    # 1,280 rows that alone raised false alarms (see README, "Drift detection").
+    # The fit subsamples to 5,000.
+    max_batches: 79
 
 current:
   eval:
@@ -42,5 +45,5 @@ gate_on_prediction_drift: false
 
 thresholds:
   max_psi: 0.25
-  alpha: 0.05
+  alpha: 0.01  # three gates share the false-alarm budget (at most 5%)
   max_ks_frac_failed: 0.1

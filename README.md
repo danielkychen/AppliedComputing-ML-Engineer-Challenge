@@ -466,6 +466,8 @@ make drift CONFIG=configs/drift/efficientnet_b0_tiny_imagenet_semantic.yml
 
 Primary checks (PCA space): PSI (`psi_max`), KS (`ks_frac_failed`), and chi-square on soft-cluster assignments. Optional `prediction_model` enables secondary score drift. Any gated trip sets `drift_detected=1` and exits non-zero. Drift never moves registry aliases.
 
+The chi-square check is a two-sample test, because the reference is a finite sample too. The classifier configs fit the reference on about 5,000 images and use `alpha: 0.01`. PCA overfits a small reference (1,280 rows for 1,280 features), so the reference's own projections spread wider than those of new images and KS reports drift that isn't there. On EfficientNet-B0 embeddings of Tiny ImageNet `val`, 1,280 images with `alpha: 0.05` raised an alarm on 54 of 60 resampled windows without drift, even with the two-sample test; the shipped settings raised none. The YOLOv8n config has only 200 images and compares them with themselves, so it shows that the check runs, not that it can detect drift.
+
 Optional `current.shift` corrupts every image in the current window before the val recipe. Keys: `corruption` (`gaussian_blur`, `brightness`, `jpeg`, or `gaussian_noise`), `severity` (1–5), and optional `seed` (default 0). The shifted EfficientNet config applies covariate shift; the semantic config scores CIFAR-100 test images against the Tiny-ImageNet reference. Calibrate the configured thresholds with:
 
 ```bash
