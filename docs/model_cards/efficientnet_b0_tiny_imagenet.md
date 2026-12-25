@@ -18,13 +18,7 @@ Image classification for the challenge dataset pinned in the shipped train YAML.
 
 ## Transforms
 
-- **recipe:** `imagenet_classify@2`
-
-## Training
-
-- **mixed_precision.enabled:** False
-- **mixed_precision.dtype:** `bfloat16`
-- Effective AMP dtype is recorded after `make train` (`amp_effective`, `amp_dtype_effective`).
+- **recipe:** `imagenet_classify@1`
 
 ## Metrics
 
@@ -40,6 +34,7 @@ Image classification for the challenge dataset pinned in the shipped train YAML.
 
 - CPU INT8 quantization is typically slower than fp32/GPU inference paths.
 - TensorRT engine export is skipped when CUDA or TensorRT/`trtexec` is unavailable.
+- Head-only fine-tune (`model.freeze.backbone: true`): backbone features stay frozen unless unfrozen later.
 - Starter card only: catalog `model_id`, `training_run`, and evaluation rows are absent until you follow the documented train/validate path.
 
 ## Lineage

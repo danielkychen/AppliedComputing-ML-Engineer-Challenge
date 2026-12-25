@@ -19,10 +19,6 @@ Object detection on the COCO sample catalog dataset (`make dataset-seed` → `co
 
 - Detection jobs use the YOLO `data.yaml` pipeline (no Albumentations recipe pin).
 
-## Training
-
-- Detection AMP is forwarded to Ultralytics (`amp=True`).
-
 ## Metrics
 
 ### Train
