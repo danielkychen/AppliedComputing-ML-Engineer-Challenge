@@ -250,6 +250,8 @@ On x86 CPUs, ONNX Runtime's fast path is usually unsigned activations with signe
 | ResNet-50 | 75.1 ms (best 54.8) | 33.4 ms (best 33.3) | 0.091 top-1 | Faster; the gap was accepted |
 | YOLOv8n | 108.1 ms (best 84.5) | 87.7 ms (best 85.4) | 0.009 mAP50-95 | Yes; checked again through the pipeline below |
 
+The wide gaps between median and best came from thread placement, not only noise (found Dec 25). With `intra_op_threads: 0`, ONNX Runtime pinned its worker to one core, and runs where the calling thread shared that core were up to 1.8x slower. The benchmark now sets the thread count explicitly. The best rounds above are the fair comparison. At batch 1 on this CPU, INT8 is about 1.5x faster than FP32 for ResNet-50, no faster for YOLOv8n and about 10% slower for EfficientNet-B0. E3 re-times all three models before publishing.
+
 QOperator with the same settings timed the same as QDQ. Ultralytics' `int8=True` is static INT8, but with signed activations and MinMax: 139.2 ms and a loss of 0.025 mAP50-95 for YOLOv8n. The YOLO export therefore quantizes its FP32 ONNX through `quantize_onnx_static` instead. Run end to end on the Dec 20 checkpoint with 512 calibration images (Dec 23), that export gives:
 
 | YOLOv8n export | p50, batch 1 | p50, batch 8 | mAP50-95 (200 `val` images) |

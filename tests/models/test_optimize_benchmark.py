@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from models.optimization.benchmark import (
+    _session_options,
     _time_ort_session,
     benchmark_engine,
     benchmark_pytorch,
@@ -449,6 +450,13 @@ def test_benchmark_pytorch_times_tiny_module_under_inference_mode():
     assert set(stats) == {"p50", "p90", "p99", "mean", "std", "throughput_ips"}
     assert stats["p50"] > 0
     assert stats["throughput_ips"] == pytest.approx(2 * 1000.0 / stats["p50"])
+
+
+def test_session_options_set_the_thread_count_explicitly():
+    # ORT pins its workers to cores only when the count is left at 0.
+    with patch("models.optimization.benchmark._physical_core_count", return_value=6):
+        assert _session_options(intra_op_threads=0).intra_op_num_threads == 6
+        assert _session_options(intra_op_threads=3).intra_op_num_threads == 3
 
 
 def test_pytorch_file_metrics_records_checkpoint_size(tmp_path: Path):

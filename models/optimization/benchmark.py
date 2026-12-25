@@ -230,12 +230,25 @@ def _median_ms(samples: list[float]) -> float:
     return ordered[len(ordered) // 2]
 
 
+def _physical_core_count() -> int:
+    """Return the number of physical CPU cores."""
+    _model, cores, _flags = _parse_cpuinfo(_cpuinfo_text())
+    return cores
+
+
 def _session_options(*, intra_op_threads: int) -> Any:
+    """Build ORT options; ``0`` threads means one per physical core.
+
+    ORT's own default uses as many threads but pins its workers to cores. The
+    calling thread isn't pinned, so it can share a core with a worker for a
+    whole run, which made runs up to 1.8x slower on a 2-core CPU. ORT doesn't
+    pin workers when the thread count is set explicitly.
+    """
     import onnxruntime as ort
 
     options = ort.SessionOptions()
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    options.intra_op_num_threads = int(intra_op_threads)
+    options.intra_op_num_threads = int(intra_op_threads) or _physical_core_count()
     return options
 
 
@@ -331,7 +344,7 @@ def benchmark_onnx(
         batch_size: Batch size used when the leading dim is dynamic.
         warmup: Untimed warmup iterations.
         runs: Timed iterations.
-        intra_op_threads: ORT intra-op thread count (``0`` = runtime default).
+        intra_op_threads: ORT intra-op thread count (``0`` = physical cores).
         providers: Execution providers; defaults to CPU.
 
     Returns:
@@ -726,7 +739,7 @@ def sweep_onnx_file_metrics(
         benchmark: When false, record size only.
         warmup: Untimed warmup iterations.
         runs: Timed iterations.
-        intra_op_threads: ORT intra-op thread count (``0`` = runtime default).
+        intra_op_threads: ORT intra-op thread count (``0`` = physical cores).
         measure: Optional metrics function with the ``onnx_file_metrics``
             signature. Defaults to :func:`onnx_file_metrics`.
 
