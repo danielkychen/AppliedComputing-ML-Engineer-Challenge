@@ -1,6 +1,9 @@
-# ResNet-50 on CIFAR-100 (head-only fine-tune)
-# epochs: 2 is sized for about 3 hours on an i7-7500U (about 8 images/s).
+# ResNet-50 on CIFAR-100 (partial unfreeze of the last 2 feature blocks).
+# This recipe beat head-only training in E3's A/B test: 0.784 vs 0.609 test top-1.
+# epochs: 2 takes about 5 hours on an i7-7500U (about 5.3 images/s).
 experiment:
+  # The registered name predates the recipe change. The registry, catalog and
+  # other job configs use it, so it stays.
   name: resnet50_cifar100_head_only
   output_dir: models/artifacts/resnet50_cifar100_head_only
   seed: 42
@@ -14,8 +17,8 @@ model:
   pretrained: true
   weights_path: null
   freeze:
-    backbone: true
-    except_last_n: null
+    backbone: false
+    except_last_n: 2
     unfreeze_modules: []
 
 data:
