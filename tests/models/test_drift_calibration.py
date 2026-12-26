@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -171,3 +174,20 @@ def test_calibration_cli_defaults() -> None:
     assert args.windows == 20
     assert args.window_size is None
     assert args.seed == 0
+
+
+def test_calibration_script_runs_from_the_command_line() -> None:
+    # Importing the script hides a missing repo root on sys.path, because pytest
+    # has already added it. Run it as the README and checklist do.
+    script = Path(__file__).resolve().parents[2] / "scripts" / "drift_calibration.py"
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    result = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--config" in result.stdout
