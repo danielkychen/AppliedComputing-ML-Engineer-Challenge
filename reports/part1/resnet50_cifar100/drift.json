@@ -1,0 +1,47 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "bdfea2825c31415a81bde1116ea0f645",
+    "git_sha": "c667a77a39dc8c2cdbbef84ecedd8617dd2ae798",
+    "wall_time": "29 min 47 s"
+  },
+  "experiment": "resnet50_cifar100_drift",
+  "reference_run_id": "bootstrap",
+  "embedding_model_uri": "pretrained:resnet/resnet50",
+  "prediction_model_uri": null,
+  "mode": "embedding",
+  "thresholds": {
+    "max_psi": 0.25,
+    "alpha": 0.01,
+    "max_ks_frac_failed": 0.1
+  },
+  "include_prediction_drift": false,
+  "gate_on_prediction_drift": false,
+  "n_current": 10000,
+  "shift": null,
+  "drift_detected": false,
+  "tests": [
+    {
+      "name": "psi_embedding",
+      "statistic": 0.00228466781542343,
+      "pvalue": null,
+      "failed": false,
+      "detail": "psi_max=0.00228467 psi_mean=0.000955204 max_psi=0.25"
+    },
+    {
+      "name": "ks_embedding",
+      "statistic": 0.015400000000000025,
+      "pvalue": 0.40659399758410014,
+      "failed": false,
+      "detail": "ks_frac_failed=0 max_ks_frac_failed=0.1 ks_min_pvalue=0.406594"
+    },
+    {
+      "name": "chi_square_clusters",
+      "statistic": 0.9930262780431337,
+      "pvalue": 0.9949402491435169,
+      "failed": false,
+      "detail": "chi2_pvalue=0.99494 alpha=0.01"
+    }
+  ],
+  "mlflow_run_id": "bdfea2825c31415a81bde1116ea0f645"
+}

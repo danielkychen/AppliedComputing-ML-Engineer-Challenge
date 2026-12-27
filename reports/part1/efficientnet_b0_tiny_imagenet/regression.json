@@ -1,0 +1,98 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "cd13bf84070f443583ad02922873c0b0",
+    "git_sha": "2c9e6082577f7301a9be3fffdfe74d43c2cf992e",
+    "wall_time": "7 min 34 s",
+    "baseline_model_id": "5c76b185-7f8e-485d-8bf0-f59ef89b4df7",
+    "candidate_model_id": "b4423950-f9c1-4bbd-8dd2-5cd45825bcd5"
+  },
+  "experiment": "efficientnet_b0_tiny_imagenet_regression",
+  "baseline_model_uri": "models:/efficientnet_b0_tiny_imagenet/2",
+  "candidate_model_uri": "models:/efficientnet_b0_tiny_imagenet/3",
+  "baseline_validate_run_id": "07da4087139c4108ad058ef2d362532d",
+  "baseline_metrics": {
+    "top1": 0.5262,
+    "macro_f1": 0.5095435669929815,
+    "ece": 0.20478170775066154,
+    "size_mb": 16.87904930114746,
+    "latency_ms_cpu": 17.92798600217793
+  },
+  "candidate_metrics": {
+    "top5": 0.6743,
+    "macro_precision": 0.48623908470893684,
+    "ece": 0.3475905430638397,
+    "log_loss": 3.676982355090861,
+    "min_per_class_recall": 0.0,
+    "top1": 0.4005,
+    "macro_f1": 0.3753069627770338,
+    "weighted_f1": 0.3753069627770338,
+    "macro_recall": 0.4005,
+    "size_mb": 16.87904930114746,
+    "latency_ms_cpu": 11.222864497540286
+  },
+  "deltas": {
+    "delta_ece": 0.14280883531317815,
+    "delta_latency_ms_cpu": -6.705121504637646,
+    "delta_macro_f1": -0.13423660421594774,
+    "delta_size_mb": 0.0,
+    "delta_top1": -0.12569999999999998
+  },
+  "budgets": {
+    "max_top1_drop": 0.02,
+    "max_macro_f1_drop": 0.03,
+    "max_map50_95_drop": null,
+    "max_ece_increase": 0.05,
+    "max_latency_ratio": 1.25,
+    "max_size_mb_increase": 5.0
+  },
+  "regression_passed": 0,
+  "checks": [
+    {
+      "name": "top1_drop",
+      "baseline": 0.5262,
+      "candidate": 0.4005,
+      "value": 0.12569999999999998,
+      "budget": 0.02,
+      "failed": true,
+      "detail": "drop=0.1257 budget=0.02"
+    },
+    {
+      "name": "macro_f1_drop",
+      "baseline": 0.5095435669929815,
+      "candidate": 0.3753069627770338,
+      "value": 0.13423660421594774,
+      "budget": 0.03,
+      "failed": true,
+      "detail": "drop=0.134237 budget=0.03"
+    },
+    {
+      "name": "ece_increase",
+      "baseline": 0.20478170775066154,
+      "candidate": 0.3475905430638397,
+      "value": 0.14280883531317815,
+      "budget": 0.05,
+      "failed": true,
+      "detail": "increase=0.142809 budget=0.05"
+    },
+    {
+      "name": "size_mb_increase",
+      "baseline": 16.87904930114746,
+      "candidate": 16.87904930114746,
+      "value": 0.0,
+      "budget": 5.0,
+      "failed": false,
+      "detail": "increase=0 budget=5.0"
+    },
+    {
+      "name": "latency_ratio",
+      "baseline": 17.92798600217793,
+      "candidate": 11.222864497540286,
+      "value": 0.6259969466830746,
+      "budget": 1.25,
+      "failed": false,
+      "detail": "ratio=0.625997 budget=1.25"
+    }
+  ],
+  "mlflow_run_id": "cd13bf84070f443583ad02922873c0b0"
+}

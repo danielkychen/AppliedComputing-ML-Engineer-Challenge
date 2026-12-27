@@ -1,0 +1,94 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "07da4087139c4108ad058ef2d362532d",
+    "git_sha": "2c9e6082577f7301a9be3fffdfe74d43c2cf992e",
+    "wall_time": "12 min 18 s",
+    "model_id": "5c76b185-7f8e-485d-8bf0-f59ef89b4df7"
+  },
+  "experiment": "efficientnet_b0_tiny_imagenet_validate",
+  "model_uri": "models:/efficientnet_b0_tiny_imagenet/2",
+  "registered_name": "efficientnet_b0_tiny_imagenet",
+  "version": "2",
+  "source_run_id": "ae254feb810f405da7332be94bd15800",
+  "artifacts_scored": [
+    "pytorch",
+    "onnx",
+    "onnx_int8"
+  ],
+  "metrics": {
+    "pytorch": {
+      "weighted_f1": 0.5095435669929815,
+      "top1": 0.5262,
+      "top5": 0.7787,
+      "macro_recall": 0.5262,
+      "macro_precision": 0.5479661097545002,
+      "macro_f1": 0.5095435669929815,
+      "log_loss": 2.1963595422782265,
+      "ece": 0.20478170775066154,
+      "min_per_class_recall": 0.02
+    },
+    "onnx": {
+      "weighted_f1": 0.5095435669929815,
+      "top1": 0.5262,
+      "top5": 0.7787,
+      "macro_recall": 0.5262,
+      "macro_precision": 0.5479661097545002,
+      "macro_f1": 0.5095435669929815,
+      "log_loss": 2.196359442046891,
+      "ece": 0.20478170057083792,
+      "min_per_class_recall": 0.02
+    },
+    "onnx_int8": {
+      "weighted_f1": 0.2849417747805188,
+      "top1": 0.3051,
+      "top5": 0.5632,
+      "macro_recall": 0.30510000000000004,
+      "macro_precision": 0.3998621166313795,
+      "macro_f1": 0.2849417747805188,
+      "log_loss": 3.2474056773832554,
+      "ece": 0.12204923857035263,
+      "min_per_class_recall": 0.0
+    }
+  },
+  "drops": {
+    "onnx_top1_drop": 0.0,
+    "top1_drop": 0.22110000000000002,
+    "onnx_int8_top1_drop": 0.22110000000000002
+  },
+  "runtime": {
+    "model_onnx__size_mb": 16.87904930114746,
+    "size_mb": 16.87904930114746,
+    "model_onnx__latency_ms_cpu": 17.92798600217793,
+    "latency_ms_cpu": 17.92798600217793,
+    "model_int8_onnx__size_mb": 5.3213090896606445,
+    "model_int8_onnx__latency_ms_cpu": 12.228121000589454
+  },
+  "gates": {
+    "passed": true,
+    "failures": [],
+    "checked": [
+      "top1",
+      "top5",
+      "macro_f1",
+      "log_loss",
+      "ece",
+      "min_per_class_recall",
+      "top1_drop"
+    ],
+    "thresholds": {
+      "min_top1": 0.2,
+      "min_top5": 0.4,
+      "min_macro_f1": 0.1,
+      "max_log_loss": 5.0,
+      "max_ece": 0.35,
+      "min_min_per_class_recall": 0.0,
+      "max_top1_drop": 0.25,
+      "max_latency_ms_cpu": null,
+      "max_size_mb": null,
+      "min_map50_95": null,
+      "max_map50_95_drop": null
+    }
+  },
+  "validation_passed": 1
+}

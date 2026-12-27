@@ -1,0 +1,98 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "b5fcc571c01140ae8fd219690dc7e012",
+    "git_sha": "2c9e6082577f7301a9be3fffdfe74d43c2cf992e",
+    "wall_time": "19 min 19 s",
+    "baseline_model_id": "9ad47268-c778-4813-8d72-f484659eaa28",
+    "candidate_model_id": "96e6aa0e-dc20-4c5e-9d11-e0771b5a65a0"
+  },
+  "experiment": "resnet50_cifar100_regression",
+  "baseline_model_uri": "models:/resnet50_cifar100_head_only/2",
+  "candidate_model_uri": "models:/resnet50_cifar100_head_only/3",
+  "baseline_validate_run_id": "ab9b46a6e9e44395b40c81ff9234a581",
+  "baseline_metrics": {
+    "top1": 0.6089,
+    "macro_f1": 0.6020958394553693,
+    "ece": 0.18537855134134668,
+    "size_mb": 90.60626792907715,
+    "latency_ms_cpu": 93.0367649962136
+  },
+  "candidate_metrics": {
+    "macro_f1": 0.7843776386464415,
+    "top5": 0.9614,
+    "min_per_class_recall": 0.48,
+    "log_loss": 0.7037486122495322,
+    "weighted_f1": 0.7843776386464416,
+    "top1": 0.784,
+    "ece": 0.013598491011691425,
+    "macro_recall": 0.784,
+    "macro_precision": 0.7874289951364258,
+    "size_mb": 90.60626792907715,
+    "latency_ms_cpu": 52.522767495247535
+  },
+  "deltas": {
+    "delta_ece": -0.17178006032965526,
+    "delta_latency_ms_cpu": -40.51399750096607,
+    "delta_macro_f1": 0.18228179919107224,
+    "delta_size_mb": 0.0,
+    "delta_top1": 0.17510000000000003
+  },
+  "budgets": {
+    "max_top1_drop": 0.02,
+    "max_macro_f1_drop": 0.03,
+    "max_map50_95_drop": null,
+    "max_ece_increase": 0.05,
+    "max_latency_ratio": 1.25,
+    "max_size_mb_increase": 5.0
+  },
+  "regression_passed": 1,
+  "checks": [
+    {
+      "name": "top1_drop",
+      "baseline": 0.6089,
+      "candidate": 0.784,
+      "value": -0.17510000000000003,
+      "budget": 0.02,
+      "failed": false,
+      "detail": "drop=-0.1751 budget=0.02"
+    },
+    {
+      "name": "macro_f1_drop",
+      "baseline": 0.6020958394553693,
+      "candidate": 0.7843776386464415,
+      "value": -0.18228179919107224,
+      "budget": 0.03,
+      "failed": false,
+      "detail": "drop=-0.182282 budget=0.03"
+    },
+    {
+      "name": "ece_increase",
+      "baseline": 0.18537855134134668,
+      "candidate": 0.013598491011691425,
+      "value": -0.17178006032965526,
+      "budget": 0.05,
+      "failed": false,
+      "detail": "increase=-0.17178 budget=0.05"
+    },
+    {
+      "name": "size_mb_increase",
+      "baseline": 90.60626792907715,
+      "candidate": 90.60626792907715,
+      "value": 0.0,
+      "budget": 5.0,
+      "failed": false,
+      "detail": "increase=0 budget=5.0"
+    },
+    {
+      "name": "latency_ratio",
+      "baseline": 93.0367649962136,
+      "candidate": 52.522767495247535,
+      "value": 0.5645377663054503,
+      "budget": 1.25,
+      "failed": false,
+      "detail": "ratio=0.564538 budget=1.25"
+    }
+  ],
+  "mlflow_run_id": "b5fcc571c01140ae8fd219690dc7e012"
+}

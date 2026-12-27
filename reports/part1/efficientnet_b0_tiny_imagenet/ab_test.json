@@ -1,0 +1,82 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "cfa439ed8c1a40ddb4c9ea904f2155cd",
+    "git_sha": "2c9e6082577f7301a9be3fffdfe74d43c2cf992e",
+    "wall_time": "14 min 10 s",
+    "baseline_model_id": "5c76b185-7f8e-485d-8bf0-f59ef89b4df7",
+    "candidate_model_id": "b4423950-f9c1-4bbd-8dd2-5cd45825bcd5"
+  },
+  "experiment": "efficientnet_b0_tiny_imagenet_ab",
+  "baseline_model_uri": "models:/efficientnet_b0_tiny_imagenet/2",
+  "candidate_model_uri": "models:/efficientnet_b0_tiny_imagenet/3",
+  "baseline_version": "2",
+  "candidate_version": "3",
+  "primary_metric": "top1",
+  "pvalue_primary": 1.0,
+  "alpha": 0.05,
+  "baseline_metrics": {
+    "log_loss": 2.1963595422782265,
+    "top1": 0.5262,
+    "macro_f1": 0.5095435669929815,
+    "top5": 0.7787,
+    "min_per_class_recall": 0.02,
+    "macro_recall": 0.5262,
+    "ece": 0.20478170775066154,
+    "weighted_f1": 0.5095435669929815,
+    "macro_precision": 0.5479661097545002
+  },
+  "candidate_metrics": {
+    "log_loss": 3.676982355090861,
+    "top1": 0.4005,
+    "macro_f1": 0.3753069627770338,
+    "top5": 0.6743,
+    "min_per_class_recall": 0.0,
+    "macro_recall": 0.4005,
+    "ece": 0.3475905430638397,
+    "weighted_f1": 0.3753069627770338,
+    "macro_precision": 0.48623908470893684
+  },
+  "deltas": {
+    "delta_ece": 0.14280883531317815,
+    "delta_log_loss": 1.4806228128126344,
+    "delta_macro_f1": -0.13423660421594774,
+    "delta_macro_precision": -0.06172702504556338,
+    "delta_macro_recall": -0.12569999999999998,
+    "delta_min_per_class_recall": -0.02,
+    "delta_top1": -0.12569999999999998,
+    "delta_top5": -0.10439999999999994,
+    "delta_weighted_f1": -0.13423660421594774
+  },
+  "mcnemar": {
+    "n01": 344,
+    "n10": 1601,
+    "pvalue": 1.0
+  },
+  "macro_f1_bootstrap": {
+    "estimate": 0.3753069627770338,
+    "low": 0.36427463839652063,
+    "high": 0.3813474365741637,
+    "n_resamples": 500
+  },
+  "per_image_ap50": null,
+  "decision": {
+    "challenger_wins": false,
+    "primary_metric": "top1",
+    "baseline_primary": 0.5262,
+    "candidate_primary": 0.4005,
+    "delta_primary": -0.12569999999999998,
+    "pvalue_primary": 1.0,
+    "alpha": 0.05,
+    "gates_passed": true,
+    "gate_failures": [],
+    "reasons": [
+      "top1: candidate 0.4005 did not improve on baseline 0.5262",
+      "pvalue_top1=1 >= alpha=0.05"
+    ]
+  },
+  "challenger_wins": false,
+  "promote": false,
+  "promoted": false,
+  "mlflow_run_id": "cfa439ed8c1a40ddb4c9ea904f2155cd"
+}

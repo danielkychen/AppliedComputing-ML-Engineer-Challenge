@@ -1,0 +1,77 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "3827c74e3b944707872cd00f5f0903b9",
+    "git_sha": "2c9e6082577f7301a9be3fffdfe74d43c2cf992e",
+    "wall_time": "1 min 3 s",
+    "model_id": "4aa5b795-250b-428b-a3fa-791025f882be"
+  },
+  "experiment": "yolov8n_validate",
+  "model_uri": "models:/yolov8n_detection/2",
+  "registered_name": "yolov8n_detection",
+  "version": "2",
+  "source_run_id": "d8f1238316a34d35a93d3985fa056f45",
+  "artifacts_scored": [
+    "pytorch",
+    "onnx",
+    "onnx_int8"
+  ],
+  "metrics": {
+    "pytorch": {
+      "precision": 0.6938261838897808,
+      "map50_95": 0.4109367011706932,
+      "map50": 0.5721705448812479,
+      "min_per_class_ap50": 0.0,
+      "recall": 0.5021570536202398
+    },
+    "onnx": {
+      "precision": 0.6938263432643637,
+      "map50_95": 0.41093670043972697,
+      "map50": 0.5721705411103901,
+      "min_per_class_ap50": 0.0,
+      "recall": 0.5021571256648517
+    },
+    "onnx_int8": {
+      "precision": 0.6950858364072523,
+      "map50_95": 0.41272641432434964,
+      "map50": 0.5733877575308419,
+      "min_per_class_ap50": 0.0,
+      "recall": 0.49002514308250017
+    }
+  },
+  "drops": {
+    "onnx_map50_95_drop": 7.309662319876509e-10,
+    "map50_95_drop": 7.309662319876509e-10,
+    "onnx_int8_map50_95_drop": -0.001789713153656447
+  },
+  "runtime": {
+    "model_onnx__size_mb": 12.090422630310059,
+    "size_mb": 12.090422630310059,
+    "model_onnx__latency_ms_cpu": 82.2324179998759,
+    "latency_ms_cpu": 82.2324179998759,
+    "model_int8_onnx__size_mb": 3.366292953491211,
+    "model_int8_onnx__latency_ms_cpu": 77.28423149956143
+  },
+  "gates": {
+    "passed": true,
+    "failures": [],
+    "checked": [
+      "map50_95",
+      "map50_95_drop"
+    ],
+    "thresholds": {
+      "min_top1": null,
+      "min_top5": null,
+      "min_macro_f1": null,
+      "max_log_loss": null,
+      "max_ece": null,
+      "min_min_per_class_recall": null,
+      "max_top1_drop": null,
+      "max_latency_ms_cpu": null,
+      "max_size_mb": null,
+      "min_map50_95": 0.05,
+      "max_map50_95_drop": 0.05
+    }
+  },
+  "validation_passed": 1
+}
