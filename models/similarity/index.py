@@ -16,8 +16,10 @@ On-disk format (``INDEX_FORMAT_VERSION`` 1), one directory:
 - ``image_ids.json``: list of ``count`` stable image ids (paths relative to
   the dataset root), in row order.
 
-The scikit-learn ``NearestNeighbors`` object is rebuilt on load rather than
-pickled: brute-force cosine search needs only the embedding matrix.
+Search is exact: on unit rows, cosine similarity is a plain dot product.
+scikit-learn's ``NearestNeighbors(metric="cosine")`` returns the same
+neighbours, but it copies and re-normalises the whole matrix on every query,
+which dominates the time of a single-image search.
 """
 
 from __future__ import annotations
@@ -29,8 +31,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import normalize
+from sklearn.utils import gen_batches
+from sklearn.utils.extmath import row_norms
 
 INDEX_FORMAT_VERSION = 1
 INDEX_MANIFEST_NAME = "index.json"
@@ -39,9 +42,19 @@ INDEX_LABELS_NAME = "labels.npy"
 INDEX_IMAGE_IDS_NAME = "image_ids.json"
 INDEX_METRIC = "cosine"
 
+# Queries scored per matrix product. Each one needs a row of ``count`` scores
+# and ``count`` sort positions, so this bounds memory when a whole split is
+# searched (about 280 MB for 90,000 indexed images).
+SEARCH_BATCH_SIZE = 256
+# Largest distance from 1 accepted for the norm of a stored row.
+UNIT_NORM_TOLERANCE = 1e-3
+# scikit-learn's ``normalize`` treats shorter rows as zero and does not scale
+# them. Their dot products are negligible, so they match nothing.
+ZERO_NORM_CUTOFF = 10 * float(np.finfo(np.float32).eps)
+
 
 def l2_normalize(embeddings: np.ndarray) -> np.ndarray:
-    """Return ``float32`` rows scaled to unit L2 norm (zero rows stay zero).
+    """Return ``float32`` rows scaled to unit L2 norm (near-zero rows are kept).
 
     Args:
         embeddings: ``(N, d)`` array.
@@ -74,10 +87,9 @@ class SimilarityIndex:
     class_names: list[str] | None = None
     embedder: dict[str, Any] = field(default_factory=dict)
     preprocessing: dict[str, Any] = field(default_factory=dict)
-    _neighbors: NearestNeighbors = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Check shapes and fit the brute-force cosine neighbour search."""
+        """Check shapes and that every row is L2-normalised (or near zero)."""
         if self.embeddings.ndim != 2 or self.embeddings.dtype != np.float32:
             raise ValueError("embeddings must be a 2-D float32 array")
         count = int(self.embeddings.shape[0])
@@ -89,9 +101,10 @@ class SimilarityIndex:
             )
         if len(self.image_ids) != count:
             raise ValueError(f"{len(self.image_ids)} image ids for {count} embeddings")
-        neighbors = NearestNeighbors(metric=INDEX_METRIC, algorithm="brute")
-        neighbors.fit(self.embeddings)
-        object.__setattr__(self, "_neighbors", neighbors)
+        norms = row_norms(self.embeddings)
+        is_unit = np.abs(norms - 1.0) <= UNIT_NORM_TOLERANCE
+        if not np.all(is_unit | (norms < ZERO_NORM_CUTOFF)):
+            raise ValueError("embeddings must be finite and L2-normalised")
 
     @classmethod
     def build(
@@ -154,10 +167,19 @@ class SimilarityIndex:
             raise ValueError(
                 f"query dim {normalized.shape[1]} != index dim {self.embedding_dim}"
             )
-        distances, indices = self._neighbors.kneighbors(
-            normalized, n_neighbors=min(int(k), self.count)
-        )
-        return (1.0 - distances).astype(np.float32), indices.astype(np.int64)
+        depth = min(int(k), self.count)
+        scores = np.empty((len(normalized), depth), dtype=np.float32)
+        indices = np.empty((len(normalized), depth), dtype=np.int64)
+        for batch in gen_batches(len(normalized), SEARCH_BATCH_SIZE):
+            similarities = normalized[batch] @ self.embeddings.T
+            # Select the top rows first, so only ``depth`` of them are sorted.
+            top = np.argpartition(similarities, -depth, axis=1)[:, -depth:]
+            top_scores = np.take_along_axis(similarities, top, axis=1)
+            order = np.argsort(-top_scores, axis=1)
+            indices[batch] = np.take_along_axis(top, order, axis=1)
+            scores[batch] = np.take_along_axis(top_scores, order, axis=1)
+        # Rounding can push a float32 dot product just outside [-1, 1].
+        return np.clip(scores, -1.0, 1.0), indices
 
     def manifest(self) -> dict[str, Any]:
         """Return the ``index.json`` payload."""

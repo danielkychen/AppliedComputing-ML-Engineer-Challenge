@@ -9,10 +9,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from sklearn.neighbors import NearestNeighbors
 
 from models.similarity.index import (
     INDEX_FORMAT_VERSION,
     INDEX_MANIFEST_NAME,
+    SEARCH_BATCH_SIZE,
     SimilarityIndex,
     l2_normalize,
     load_similarity_index,
@@ -83,6 +85,60 @@ def test_search_caps_k_and_validates_queries() -> None:
         index.search(np.ones((1, 3)), 0)
     with pytest.raises(ValueError, match="query dim"):
         index.search(np.ones((1, 4)), 1)
+
+
+def test_search_matches_scikit_learn_across_batches() -> None:
+    """The dot-product search ranks exactly like brute-force cosine k-NN."""
+    rng = np.random.default_rng(0)
+    index = SimilarityIndex.build(
+        rng.normal(size=(500, 16)), np.zeros(500), [str(i) for i in range(500)]
+    )
+    queries = rng.normal(size=(SEARCH_BATCH_SIZE + 3, 16))
+    scores, rows = index.search(queries, 10)
+
+    reference = NearestNeighbors(metric="cosine", algorithm="brute")
+    distances, expected = reference.fit(index.embeddings).kneighbors(queries, 10)
+    np.testing.assert_array_equal(rows, expected)
+    np.testing.assert_allclose(scores, 1.0 - distances, atol=1e-6)
+
+
+def test_search_scores_stay_within_cosine_bounds() -> None:
+    """The API documents scores of at most 1, so rounding must not exceed it."""
+    embeddings = np.random.default_rng(0).normal(size=(200, 64))
+    index = SimilarityIndex.build(
+        embeddings, np.zeros(200), [str(i) for i in range(200)]
+    )
+    raw = index.embeddings @ index.embeddings.T
+    assert raw.max() > 1.0  # the case this test guards against does occur
+    scores, rows = index.search(embeddings, 1)
+    assert scores.max() <= 1.0
+    np.testing.assert_array_equal(rows[:, 0], np.arange(200))
+
+
+def test_search_scores_a_zero_query_as_unrelated() -> None:
+    scores, _rows = _toy_index().search(np.zeros((1, 3)), 2)
+    np.testing.assert_array_equal(scores, [[0.0, 0.0]])
+
+
+@pytest.mark.parametrize("bad", [2.0, np.nan])
+def test_index_rejects_rows_that_are_not_normalised(bad: float) -> None:
+    """A dot product over such rows would rank by length, not by direction."""
+    embeddings = np.eye(3, dtype=np.float32)
+    embeddings[1, 1] = bad
+    with pytest.raises(ValueError, match="L2-normalised"):
+        SimilarityIndex(
+            embeddings=embeddings,
+            labels=np.zeros(3, dtype=np.int64),
+            image_ids=list("abc"),
+        )
+
+
+def test_index_accepts_near_zero_rows() -> None:
+    """``normalize`` leaves such rows unscaled; they must not outrank a match."""
+    index = SimilarityIndex.build([[1e-13, 0.0], [3.0, 4.0]], [0, 1], ["a", "b"])
+    scores, rows = index.search(np.array([[1.0, 0.1]]), 2)
+    assert rows.tolist() == [[1, 0]]
+    assert scores[0, 1] == pytest.approx(0.0, abs=1e-6)
 
 
 def test_index_rejects_inconsistent_rows() -> None:
