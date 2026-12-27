@@ -5,7 +5,7 @@
 - **task:** image similarity search (k nearest gallery images)
 - **embedder:** `efficientnet` / `efficientnet_b0` penultimate layer (`backbone.avgpool`, pooled features before the classifier, 1280-d)
 - **embedder checkpoint:** `models:/efficientnet_b0_tiny_imagenet/2`
-- **index:** scikit-learn `NearestNeighbors` (brute force, cosine) over L2-normalised `float32` embeddings
+- **index:** exact cosine search (NumPy dot product, brute force) over L2-normalised `float32` embeddings
 - **embedder export:** `configs/optimize/efficientnet_b0_tiny_imagenet_embedder.yml` (ONNX FP32 and static INT8 graphs that output embeddings)
 
 ## Intended use

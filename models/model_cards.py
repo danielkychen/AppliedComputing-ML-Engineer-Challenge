@@ -267,7 +267,7 @@ def render_similarity_card(name: str, payload: dict[str, Any]) -> str:
                 if embedder.get("model_id")
                 else ""
             ),
-            "- **index:** scikit-learn `NearestNeighbors` (brute force, cosine) "
+            "- **index:** exact cosine search (NumPy dot product, brute force) "
             "over L2-normalised `float32` embeddings",
             f"- **embedder export:** `{payload.get('optimize_config')}` "
             "(ONNX FP32 and static INT8 graphs that output embeddings)",

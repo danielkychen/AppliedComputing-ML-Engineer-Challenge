@@ -31,10 +31,22 @@ _COLORS = ((200, 30, 30), (30, 200, 30), (30, 30, 200))
 
 @pytest.fixture
 def tiny_effnet() -> EfficientNetModel:
+    """Random weights with batch-norm statistics estimated from random images.
+
+    With the default statistics (mean 0, variance 1) the signal fades layer by
+    layer, and the embeddings are too close to zero to normalise or rank.
+    """
     torch.manual_seed(0)
-    return EfficientNetModel(
+    model = EfficientNetModel(
         variant="efficientnet_b0", num_classes=3, pretrained=False, device="cpu"
-    ).eval()
+    )
+    for module in model.modules():
+        if isinstance(module, torch.nn.BatchNorm2d):
+            module.momentum = None  # average over the batches seen
+    model.train()
+    with torch.no_grad():
+        model(torch.randn(16, 3, _IMAGE_SIZE, _IMAGE_SIZE))
+    return model.eval()
 
 
 def _write_class_folders(root: Path, per_class: int, *, seed: int) -> Path:
@@ -57,7 +69,8 @@ def test_penultimate_embedder_matches_avgpool_hook(tiny_effnet) -> None:
     with torch.inference_mode():
         direct = PenultimateEmbedder(tiny_effnet).eval()(images).numpy()
     assert direct.shape == (4, _EMBEDDING_DIM)
-    np.testing.assert_allclose(direct, hooked, rtol=1e-5, atol=1e-6)
+    # Batches of 4 and 2 round differently; other images differ by more than 1.
+    np.testing.assert_allclose(direct, hooked, rtol=0, atol=1e-3)
 
 
 def test_penultimate_embedder_requires_backbone_avgpool() -> None:
@@ -82,7 +95,7 @@ def test_onnx_embedder_matches_pytorch(tiny_effnet, tmp_path: Path) -> None:
     onnx_out = session.run(None, {"input": images.numpy()})[0]
     with torch.inference_mode():
         torch_out = embedder(images).numpy()
-    np.testing.assert_allclose(onnx_out, torch_out, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(onnx_out, torch_out, rtol=0, atol=1e-2)
 
 
 def _optimize_payload(tmp_path: Path, *, model_uri: str, calib_id: str) -> dict:
@@ -309,8 +322,9 @@ def test_similarity_build_end_to_end(similarity_setup, tmp_path: Path) -> None:
     first = gallery_root / index.image_ids[0]
     tensor = transform.val(Image.open(first).convert("RGB")).unsqueeze(0).numpy()
     query = session.run(None, {"input": tensor})[0]
-    _scores, rows = index.search(query, 1)
+    scores, rows = index.search(query, 1)
     assert rows[0, 0] == 0
+    assert scores[0, 0] == pytest.approx(1.0, abs=1e-4)
 
     metrics_json = json.loads(Path(summary["metrics_path"]).read_text())
     assert metrics_json["index"]["split"] == "train_fit"

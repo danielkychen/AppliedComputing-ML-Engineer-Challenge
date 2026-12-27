@@ -424,7 +424,7 @@ One run:
 
 1. runs the embedder optimize config named by `optimize_config` (ONNX FP32 + static INT8 graphs that output embeddings; a normal `stage=optimize` run and job row);
 2. embeds the `index` split (`train_fit`) and the `query` split (official `val`) with both graphs;
-3. builds a scikit-learn `NearestNeighbors` index (brute force, cosine) over L2-normalised `float32` embeddings for each precision and scores the queries with class labels as relevance: recall@k (a relevant image in the top k) and mAP@k (AP@k = sum of P@i at relevant ranks / min(k, relevant images));
+3. builds an exact cosine index (NumPy dot product, brute force) over L2-normalised `float32` embeddings for each precision and scores the queries with class labels as relevance: recall@k (a relevant image in the top k) and mAP@k (AP@k = sum of P@i at relevant ranks / min(k, relevant images));
 4. writes `<output_dir>/index/` (the serving artifact: `index.json`, `embeddings.npy`, `labels.npy`, `image_ids.json`, `model_fp32.onnx`, `model_int8.onnx`), `similarity_metrics.json` and `model_card.md` (also to `--card-dir`);
 5. logs a `stage=similarity` MLflow run (flat `fp32_*`, `int8_*`, `int8_query_fp32_index_*` metrics and `int8_*_drop`) and a `similarity` `job_runs` row.
 

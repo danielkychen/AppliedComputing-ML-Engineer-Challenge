@@ -654,7 +654,7 @@ Phase F removes noise and makes the repo cheap to run and check. F2 and F3 land 
 **Change:**
 
 - An embedder: the EfficientNet-B0 penultimate layer.
-- An index over `train_fit`: scikit-learn `NearestNeighbors`, or FAISS. Query it with the official `val` split.
+- An index over `train_fit`: scikit-learn `NearestNeighbors`, or FAISS. Query it with the official `val` split. (Dec 26: replaced `NearestNeighbors` with an exact NumPy dot product, which finds the same neighbours faster.)
 - Metrics: recall@1, recall@5 and mAP@10, with class labels as relevance.
 - ONNX and INT8 export through the existing optimize path.
 - A model card.
