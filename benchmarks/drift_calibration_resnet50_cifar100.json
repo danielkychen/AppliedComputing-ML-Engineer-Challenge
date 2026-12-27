@@ -1,0 +1,161 @@
+{
+  "model_name": "resnet50_cifar100",
+  "config_path": "configs/drift/resnet50_cifar100.yml",
+  "n_windows": 20,
+  "window_size": 10000,
+  "false_alarm_rate": 0.0,
+  "n_false_alarms": 0,
+  "thresholds": {
+    "max_psi": 0.25,
+    "alpha": 0.01,
+    "max_ks_frac_failed": 0.1
+  },
+  "first_detected_severity": {
+    "brightness": 1,
+    "gaussian_blur": 1,
+    "gaussian_noise": 1,
+    "jpeg": 1
+  },
+  "corruptions": [
+    {
+      "corruption": "brightness",
+      "severity": 1,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "brightness",
+      "severity": 2,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "brightness",
+      "severity": 3,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "brightness",
+      "severity": 4,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "brightness",
+      "severity": 5,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_blur",
+      "severity": 1,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_blur",
+      "severity": 2,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_blur",
+      "severity": 3,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_blur",
+      "severity": 4,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_blur",
+      "severity": 5,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_noise",
+      "severity": 1,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_noise",
+      "severity": 2,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_noise",
+      "severity": 3,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_noise",
+      "severity": 4,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "gaussian_noise",
+      "severity": 5,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "jpeg",
+      "severity": 1,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "jpeg",
+      "severity": 2,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "jpeg",
+      "severity": 3,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "jpeg",
+      "severity": 4,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    },
+    {
+      "corruption": "jpeg",
+      "severity": 5,
+      "detection_rate": 1.0,
+      "n_detected": 20,
+      "n_windows": 20
+    }
+  ]
+}
