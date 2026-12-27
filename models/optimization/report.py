@@ -607,7 +607,8 @@ def _fmt_num(value: float | None, digits: int = 3) -> str:
 def _fmt_accuracy(value: float | None, digits: int = 4) -> str:
     if value is None:
         return ""
-    return f"{value:.{digits}f}"
+    # Adding 0.0 turns a rounded -0.0 into 0.0.
+    return f"{round(value, digits) + 0.0:.{digits}f}"
 
 
 def _yes_no(value: Any) -> str:

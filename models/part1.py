@@ -9,7 +9,8 @@ Job summaries stay under gitignored ``models/artifacts/`` so a rerun does
 not dirty the tree.
 
 ``make part1-report MODEL=…`` copies the small validate / A/B / drift /
-regression summaries into ``reports/part1/<model>/``.
+regression summaries into ``reports/part1/<model>/``. Smoke summaries go to
+``reports/part1/smoke/<model>/``, so they never replace the committed ones.
 
 ``--smoke`` (``make part1 SMOKE=1``) swaps every job YAML for its
 ``*_smoke.yml`` sibling so ``make demo`` can finish on a laptop CPU.
@@ -707,11 +708,12 @@ def write_part1_report(
     Args:
         model: One of ``SUPPORTED_MODELS``.
         root: Repo root that holds job artifacts and configs.
-        dest_root: Optional override for the ``reports/part1`` parent.
+        dest_root: Optional override for the parent of ``<model>``.
         smoke: Read summaries from the ``*_smoke.yml`` output directories.
 
     Returns:
-        Destination directory ``reports/part1/<model>``.
+        Destination directory ``reports/part1/<model>``, or
+        ``reports/part1/smoke/<model>`` for a smoke run.
 
     Raises:
         FileNotFoundError: A required job config or summary JSON is missing.
@@ -746,7 +748,11 @@ def write_part1_report(
             "Missing Part 1 summaries (run `make part1` first): " + ", ".join(absent)
         )
 
-    dest = (dest_root if dest_root is not None else base / "reports" / "part1") / model
+    if dest_root is None:
+        dest_root = base / "reports" / "part1"
+        if smoke:
+            dest_root /= "smoke"
+    dest = dest_root / model
     dest.mkdir(parents=True, exist_ok=True)
     provenance = load_provenance()
     environment = collect_report_environment()
@@ -958,7 +964,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--report",
         action="store_true",
-        help="Copy job summaries into reports/part1/<model>/ and exit.",
+        help="Copy job summaries into reports/part1/[smoke/]<model>/ and exit.",
     )
     parser.add_argument(
         "--smoke",

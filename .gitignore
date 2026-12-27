@@ -248,8 +248,9 @@ tiny-imagenet-200.zip
 # H3 load-test and memory-profile output (make load-test / profile-memory*)
 benchmarks/load/
 
-# Generated Part 1 summaries (`make demo` / `make part1-report`)
-reports/part1/
+# Smoke-run summaries (`make demo` / `make part1-report SMOKE=1`); the full-run
+# ones in reports/part1/<model>/ are committed.
+reports/part1/smoke/
 
 # Serving bundles are built locally; keep the format README.
 serving/*

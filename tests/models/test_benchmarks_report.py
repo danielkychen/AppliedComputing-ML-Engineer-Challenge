@@ -9,10 +9,17 @@ from unittest.mock import patch
 from models.benchmarks_report import main, parse_args
 from models.optimization.report import (
     BenchmarkRow,
+    _fmt_accuracy,
     metric_stem_to_artifact,
     render_markdown,
     write_benchmark_report,
 )
+
+
+def test_accuracy_cells_never_show_negative_zero():
+    assert _fmt_accuracy(-0.00001) == "0.0000"
+    assert _fmt_accuracy(-0.0431) == "-0.0431"
+    assert _fmt_accuracy(None) == ""
 
 
 def test_metric_stem_to_artifact():

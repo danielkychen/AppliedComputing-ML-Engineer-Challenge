@@ -384,7 +384,9 @@ def test_run_pipeline_passes_uris_between_steps(tmp_path: Path):
     assert not (tmp_path / "reports").exists()
 
 
-def test_smoke_pipeline_points_report_copy_at_smoke_outputs(tmp_path: Path, capsys):
+def test_smoke_pipeline_points_report_copy_at_smoke_outputs(
+    tmp_path: Path, capsys, mlflow_env: Path
+):
     spec = spec_for("efficientnet_b0_tiny_imagenet", smoke=True)
     for relative in (
         spec.train_config,
@@ -460,6 +462,13 @@ def test_smoke_pipeline_points_report_copy_at_smoke_outputs(tmp_path: Path, caps
     assert code == 0
     out = capsys.readouterr().out
     assert "make part1-report MODEL=efficientnet_b0_tiny_imagenet SMOKE=1" in out
+    # Smoke reports stay apart from the committed full-run ones.
+    report = write_part1_report(
+        "efficientnet_b0_tiny_imagenet", root=tmp_path, smoke=True
+    )
+    assert report == (
+        tmp_path / "reports" / "part1" / "smoke" / "efficientnet_b0_tiny_imagenet"
+    )
     challenger = yaml.safe_load(
         (
             tmp_path

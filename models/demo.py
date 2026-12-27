@@ -3,7 +3,7 @@
 ``make demo`` is the one-command path for a fresh clone with Docker and uv.
 It downloads only the three datasets the smoke configs pin, then runs the
 Part 1 chain for every shipped model with ``*_smoke.yml`` and copies the
-summaries into ``reports/part1/<model>/``.
+summaries into ``reports/part1/smoke/<model>/``.
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ def run_demo(
         runner: Optional command runner (tests inject a fake).
 
     Returns:
-        Process exit code. ``0`` when every model writes ``reports/part1``.
+        Process exit code. ``0`` when every model writes its report.
     """
     base = root if root is not None else repo_root()
     execute = runner or run_command
@@ -155,14 +155,14 @@ def run_demo(
             print(f"demo part1 failed for {model}", file=sys.stderr)
             return code
 
-    # Copy reports only after every model finishes. ``reports/part1/`` is
-    # generated output; writing it between models would dirty the git tree
-    # and the next train / optimize / validate job would refuse to run.
+    # Smoke reports go to the gitignored ``reports/part1/smoke/``: changing the
+    # committed full-run reports would dirty the git tree, and the next train /
+    # optimize / validate job would refuse to run.
     for model in SUPPORTED_MODELS:
         dest = write_part1_report(model, root=base, smoke=True)
         print(f"Wrote {dest}")
 
-    print("Demo finished. Summaries are under reports/part1/.")
+    print("Demo finished. Summaries are under reports/part1/smoke/.")
     return 0
 
 
