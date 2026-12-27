@@ -246,6 +246,15 @@ def test_load_similarity_config_rejects_bad_input(
         load_similarity_config(path)
 
 
+def test_repo_relative_hides_the_checkout_location(tmp_path: Path) -> None:
+    from models.similarity.config import repo_relative
+
+    inside = _REPO_ROOT / "configs" / "similarity" / "demo.yml"
+    assert repo_relative(inside) == "configs/similarity/demo.yml"
+    outside = tmp_path / "demo.yml"
+    assert repo_relative(outside) == str(outside)
+
+
 def test_similarity_build_end_to_end(similarity_setup, tmp_path: Path) -> None:
     from sqlmodel import select
 
