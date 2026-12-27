@@ -475,7 +475,7 @@ uv run python scripts/drift_calibration.py \
   --config configs/drift/efficientnet_b0_tiny_imagenet.yml
 ```
 
-The script resamples K=20 windows from the eval split, reports the false-alarm rate, and records the detection rate for each corruption and severity in `benchmarks/drift_calibration_<model>.md`.
+The script resamples K=20 windows from the eval split, reports the false-alarm rate, and records the detection rate for each corruption and severity in `benchmarks/drift_calibration_<model>.md`. With the shipped settings, neither classifier config raised a false alarm in 20 windows, and both detected every corruption from severity 1 ([EfficientNet-B0](benchmarks/drift_calibration_efficientnet_b0_tiny_imagenet.md), [ResNet-50](benchmarks/drift_calibration_resnet50_cifar100.md)). The windows are resampled from the same 10,000 images that supply the reference, so new data may raise alarms slightly more often.
 
 ### Performance regression
 
