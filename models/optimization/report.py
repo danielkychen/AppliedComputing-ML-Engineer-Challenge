@@ -18,6 +18,7 @@ from models.mlflow_tracking.lineage import (
     MODEL_TYPE_DETECTION,
     STAGE_OPTIMIZE,
     STAGE_SIMILARITY,
+    STAGE_TRAIN,
     STAGE_VALIDATE,
 )
 from models.mlflow_tracking.search import RunSummary, search_runs_by_stage
@@ -1059,36 +1060,32 @@ def _is_smoke_run(run: RunSummary) -> bool:
 
 
 def _require_full_production_models(
-    runs: list[RunSummary], provenance: Provenance
+    train_runs: list[RunSummary], provenance: Provenance
 ) -> None:
-    """Refuse to report a smoke model as production when full runs exist.
+    """Refuse to report a smoke model as production when a full one exists.
 
     ``make demo`` promotes its smoke models under the same names as the full
     ones, so without this check the next report would swap the full results
-    for smoke ones. A catalog that only holds smoke models passes.
+    for smoke ones. The training config decides what a version is, because
+    any config can export or validate it later. A catalog that only holds
+    smoke models passes.
 
     Raises:
         SmokeProductionError: A smoke version replaced a full one.
     """
+    models_by_id = {model.model_id: model for model in provenance.models.values()}
     smoke_production: set[str] = set()
-    full_uris: set[str] = set()
-    for run in runs:
-        uri = _normalize_model_uri(
-            run.tags.get("candidate_model_uri") or run.params.get("mlflow_model_uri")
-        )
-        origin = provenance.models.get(uri or "")
-        if origin is None:
+    full_names: set[str] = set()
+    for run in train_runs:
+        origin = provenance.runs.get(run.run_id)
+        model = models_by_id.get(origin.model_id or "") if origin else None
+        if model is None:
             continue
         if not _is_smoke_run(run):
-            full_uris.add(origin.model_uri)
-        elif origin.alias == ALIAS_PRODUCTION_READY:
-            smoke_production.add(origin.model_uri)
-    full_names = {provenance.models[uri].name for uri in full_uris}
-    replaced = sorted(
-        provenance.models[uri].name
-        for uri in smoke_production - full_uris
-        if provenance.models[uri].name in full_names
-    )
+            full_names.add(model.name)
+        elif model.alias == ALIAS_PRODUCTION_READY:
+            smoke_production.add(model.name)
+    replaced = sorted(smoke_production & full_names)
     if replaced:
         raise SmokeProductionError(
             f"A smoke run holds production_ready for: {', '.join(replaced)}. "
@@ -1117,11 +1114,13 @@ def write_benchmark_report(
     """
     try:
         optimize_runs = search_runs_by_stage(STAGE_OPTIMIZE, settings=settings)
+        train_runs = search_runs_by_stage(STAGE_TRAIN, settings=settings)
     except Exception:  # noqa: BLE001 — report still writes empty outputs
         optimize_runs = []
+        train_runs = []
 
     provenance = load_provenance()
-    _require_full_production_models(optimize_runs, provenance)
+    _require_full_production_models(train_runs, provenance)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     rows = collect_rows(settings=settings, provenance=provenance)

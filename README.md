@@ -405,7 +405,7 @@ The report reads only MLflow runs tagged `stage=optimize` (via `search_runs_by_s
 - `benchmarks/comparison.md` — environment header (CPU, VNNI) + Markdown table with pytorch / ONNX rows, a `batch` column, p50/p90/p99/throughput + fastest/smallest highlights, and a **Sources** table with the MLflow run, catalog `model_id`, git commit and wall time behind the numbers
 - `benchmarks/comparison.csv` — spreadsheet-friendly export
 
-`make demo` gives its smoke models the `production_ready` alias. If full runs of the same models exist, `make benchmarks` then stops without writing anything and says how to restore the full version.
+`make demo` gives its smoke models the `production_ready` alias. If fully trained versions of the same models exist, `make benchmarks` then stops without writing anything and says how to restore the full version.
 
 Embedder exports (`export.output: embeddings`, logged as the `export_output` param) appear as ordinary rows with an `output` column and never receive the classifier's validate top-1. The newest `stage=similarity` run per experiment adds a **Similarity search** section (recall@k and mAP@k for FP32, INT8, and INT8 queries against the FP32 index) to `comparison.md` and a `similarity` list to `summary.json`.
 

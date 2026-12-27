@@ -39,7 +39,6 @@ def _log_optimize(
     variant: str = "efficientnet_b0",
     model_type: str = "classification",
     extra_params: dict[str, str] | None = None,
-    config_path: str | None = None,
 ) -> str:
     export_metrics = {"files": files}
     params: dict[str, str] = {
@@ -64,7 +63,6 @@ def _log_optimize(
             params=params,
             metrics=flatten_export_file_metrics(export_metrics),
             candidate_model_uri=model_uri,
-            config_path=config_path,
         )
     )
     return result.run_id

@@ -16,6 +16,8 @@ from models.db.tables.files import CatalogFile
 from models.db.tables.job_runs import JobRun
 from models.db.tables.models import ModelRecordCreate
 from models.db.tables.training_runs import TrainingRun
+from models.mlflow_tracking.client import configure_mlflow, start_run
+from models.mlflow_tracking.lineage import STAGE_TRAIN, lineage_tags
 from models.provenance import format_duration, load_provenance, short_sha
 
 _START = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
@@ -215,29 +217,47 @@ def test_benchmark_report_is_not_replaced_by_smoke_models(
     from tests.models.test_benchmarks_mlflow import _log_optimize
 
     out = tmp_path / "out"
+    configure_mlflow()
 
-    def optimize(version: int, config_path: str) -> None:
+    def add_version(version: int, train_config: str) -> str:
+        """Train, promote and export one version, as ``make part1`` does."""
+        model_id = _add_model("demo", version, production=True)
+        with start_run(
+            run_name="demo",
+            tags=lineage_tags(
+                stage=STAGE_TRAIN,
+                model_type="classification",
+                architecture="efficientnet",
+                variant="efficientnet_b0",
+                config_path=train_config,
+            ),
+        ) as run:
+            train_run_id = run.info.run_id
+        _add_run(train_run_id, stage="train", model_id=model_id)
+        optimize(version, "demo_optimize")
+        return model_id
+
+    def optimize(version: int, experiment: str, output: str = "logits") -> None:
         _log_optimize(
-            experiment_name="demo_optimize",
-            export_dir=tmp_path / f"v{version}",
+            experiment_name=experiment,
+            export_dir=tmp_path / f"{experiment}_v{version}",
             files={"model.onnx": {"size_mb": 1.0, "latency_ms_cpu": 1.0}},
             model_uri=f"models:/demo/{version}",
-            config_path=config_path,
+            extra_params={"export_output": output},
         )
 
-    # Only smoke runs exist, as in a fresh clone: the report is written.
-    _add_model("demo", 1, production=True)
-    optimize(1, "configs/optimize/demo_smoke.yml")
+    # Only smoke models exist, as in a fresh clone: the report is written.
+    add_version(1, "configs/train/demo_smoke.yml")
     assert main(["--output-dir", str(out)]) == 0
 
-    full_id = _add_model("demo", 2, production=True)
-    optimize(2, "configs/optimize/demo.yml")
+    full_id = add_version(2, "configs/train/demo.yml")
     assert main(["--output-dir", str(out)]) == 0
     published = (out / "summary.json").read_text()
     assert "models:/demo/2" in published
 
-    _add_model("demo", 3, production=True)
-    optimize(3, "models/artifacts/part1/demo_smoke/configs/challenger_optimize.yml")
+    add_version(3, "models/artifacts/part1/demo_smoke/configs/challenger_train.yml")
+    # Exporting the smoke model with a full config doesn't make it a full model.
+    optimize(3, "demo_embedder", output="embeddings")
     assert main(["--output-dir", str(out)]) == 1
     assert "production_ready for: demo." in capsys.readouterr().err
     assert (out / "summary.json").read_text() == published
