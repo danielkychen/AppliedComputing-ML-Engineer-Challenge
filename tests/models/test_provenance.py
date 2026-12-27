@@ -204,6 +204,51 @@ def test_benchmark_report_shows_each_production_model_once(
     ) in markdown
 
 
+def test_benchmark_report_is_not_replaced_by_smoke_models(
+    catalog_db: Path,
+    mlflow_env: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``make demo`` promotes smoke models; full results must survive that."""
+    from models.benchmarks_report import main
+    from tests.models.test_benchmarks_mlflow import _log_optimize
+
+    out = tmp_path / "out"
+
+    def optimize(version: int, config_path: str) -> None:
+        _log_optimize(
+            experiment_name="demo_optimize",
+            export_dir=tmp_path / f"v{version}",
+            files={"model.onnx": {"size_mb": 1.0, "latency_ms_cpu": 1.0}},
+            model_uri=f"models:/demo/{version}",
+            config_path=config_path,
+        )
+
+    # Only smoke runs exist, as in a fresh clone: the report is written.
+    _add_model("demo", 1, production=True)
+    optimize(1, "configs/optimize/demo_smoke.yml")
+    assert main(["--output-dir", str(out)]) == 0
+
+    full_id = _add_model("demo", 2, production=True)
+    optimize(2, "configs/optimize/demo.yml")
+    assert main(["--output-dir", str(out)]) == 0
+    published = (out / "summary.json").read_text()
+    assert "models:/demo/2" in published
+
+    _add_model("demo", 3, production=True)
+    optimize(3, "models/artifacts/part1/demo_smoke/configs/challenger_optimize.yml")
+    assert main(["--output-dir", str(out)]) == 1
+    assert "production_ready for: demo." in capsys.readouterr().err
+    assert (out / "summary.json").read_text() == published
+
+    with get_session() as session:
+        set_alias(session, uuid.UUID(full_id), "production_ready")
+    assert main(["--output-dir", str(out)]) == 0
+    rows = json.loads((out / "summary.json").read_text())["rows"]
+    assert {row["model_uri"] for row in rows} == {"models:/demo/2"}
+
+
 def test_part1_report_lists_runs_models_and_commits(
     catalog_db: Path, mlflow_env: Path, tmp_path: Path
 ) -> None:

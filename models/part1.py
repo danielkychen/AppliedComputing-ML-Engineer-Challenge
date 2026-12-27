@@ -82,7 +82,12 @@ _REPORT_OUTCOME_KEYS = {
     "drift": "drift_detected",
     "regression": "regression_passed",
 }
-_MODEL_URI_KEYS = ("model_uri", "baseline_model_uri", "candidate_model_uri")
+_MODEL_URI_KEYS = (
+    "model_uri",
+    "baseline_model_uri",
+    "candidate_model_uri",
+    "prediction_model_uri",
+)
 
 Runner = Callable[[Sequence[str], Path], "CommandResult"]
 

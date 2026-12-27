@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from models.mlflow_tracking.lineage import (
+    ALIAS_PRODUCTION_READY,
     MODEL_TYPE_DETECTION,
     STAGE_OPTIMIZE,
     STAGE_SIMILARITY,
@@ -1044,6 +1045,60 @@ def build_summary(
     }
 
 
+class SmokeProductionError(RuntimeError):
+    """A smoke-run model holds ``production_ready`` in place of a full one."""
+
+
+def _is_smoke_run(run: RunSummary) -> bool:
+    """True for ``*_smoke.yml`` jobs and the challenger configs made from them.
+
+    Challenger configs live in ``models/artifacts/part1/<model>_smoke/configs``.
+    """
+    path = Path(str(run.tags.get("config_path") or "").replace("\\", "/"))
+    return path.stem.endswith("_smoke") or path.parent.parent.name.endswith("_smoke")
+
+
+def _require_full_production_models(
+    runs: list[RunSummary], provenance: Provenance
+) -> None:
+    """Refuse to report a smoke model as production when full runs exist.
+
+    ``make demo`` promotes its smoke models under the same names as the full
+    ones, so without this check the next report would swap the full results
+    for smoke ones. A catalog that only holds smoke models passes.
+
+    Raises:
+        SmokeProductionError: A smoke version replaced a full one.
+    """
+    smoke_production: set[str] = set()
+    full_uris: set[str] = set()
+    for run in runs:
+        uri = _normalize_model_uri(
+            run.tags.get("candidate_model_uri") or run.params.get("mlflow_model_uri")
+        )
+        origin = provenance.models.get(uri or "")
+        if origin is None:
+            continue
+        if not _is_smoke_run(run):
+            full_uris.add(origin.model_uri)
+        elif origin.alias == ALIAS_PRODUCTION_READY:
+            smoke_production.add(origin.model_uri)
+    full_names = {provenance.models[uri].name for uri in full_uris}
+    replaced = sorted(
+        provenance.models[uri].name
+        for uri in smoke_production - full_uris
+        if provenance.models[uri].name in full_names
+    )
+    if replaced:
+        raise SmokeProductionError(
+            f"A smoke run holds production_ready for: {', '.join(replaced)}. "
+            "The report was not written, so the full-run results are kept. Find "
+            "the full version with `python -m models.model_cli list --name "
+            "<name>`, then restore it with `python -m models.model_cli promote "
+            "--id <model_id>`."
+        )
+
+
 def write_benchmark_report(
     *,
     output_dir: Path | str = "benchmarks",
@@ -1055,24 +1110,27 @@ def write_benchmark_report(
         - ``summary.json``
         - ``comparison.md``
         - ``comparison.csv``
-    """
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
 
-    mlflow_run_count = 0
+    Raises:
+        SmokeProductionError: A smoke model replaced a full production model;
+            nothing is written.
+    """
     try:
-        mlflow_run_count = len(search_runs_by_stage(STAGE_OPTIMIZE, settings=settings))
+        optimize_runs = search_runs_by_stage(STAGE_OPTIMIZE, settings=settings)
     except Exception:  # noqa: BLE001 — report still writes empty outputs
-        mlflow_run_count = 0
+        optimize_runs = []
 
     provenance = load_provenance()
+    _require_full_production_models(optimize_runs, provenance)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
     rows = collect_rows(settings=settings, provenance=provenance)
     environment = collect_report_environment(settings=settings)
     similarity = collect_similarity_rows(settings=settings)
     sources = collect_sources(rows, similarity, provenance)
     summary = build_summary(
         rows,
-        mlflow_runs=mlflow_run_count,
+        mlflow_runs=len(optimize_runs),
         environment=environment,
         similarity=similarity,
         sources=sources,
@@ -1092,7 +1150,7 @@ def write_benchmark_report(
 
     return {
         "output_dir": str(output_dir),
-        "mlflow_optimize_runs": mlflow_run_count,
+        "mlflow_optimize_runs": len(optimize_runs),
         "rows": len(rows),
         "similarity_runs": len(similarity),
         "summary": str(summary_path),

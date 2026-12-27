@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 
-from models.optimization.report import write_benchmark_report
+from models.optimization.report import SmokeProductionError, write_benchmark_report
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -34,7 +35,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Build the benchmarks report and print a short summary."""
     args = parse_args(argv)
-    result = write_benchmark_report(output_dir=args.output_dir)
+    try:
+        result = write_benchmark_report(output_dir=args.output_dir)
+    except SmokeProductionError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print("Benchmarks report written.")
     print(json.dumps(result, indent=2))
     print(f"Markdown: {result['comparison_md']}")
