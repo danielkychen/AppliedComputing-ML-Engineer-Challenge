@@ -253,6 +253,7 @@ def test_shipped_similarity_card_starter_and_committed_card(tmp_path: Path) -> N
     committed = (SHIPPED_MODEL_CARDS_DIR / f"{name}.md").read_text()
     assert text.splitlines()[0] == committed.splitlines()[0]
     assert "backbone.avgpool" in committed
+    assert "`/" not in committed, "the committed card contains an absolute path"
 
 
 def test_similarity_card_renders_metrics_table() -> None:

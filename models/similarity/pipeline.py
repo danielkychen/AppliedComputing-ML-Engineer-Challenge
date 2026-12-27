@@ -36,7 +36,7 @@ from models.optimization.formats import (
 from models.optimization.pipeline import run_optimize
 from models.serving_bundle import copy_onnx_bundle_file, preprocess_from_recipe
 from models.serving_metadata import BUNDLE_FP32_NAME, BUNDLE_INT8_NAME
-from models.similarity.config import SimilarityConfig
+from models.similarity.config import SimilarityConfig, repo_relative
 from models.similarity.embedder import EMBEDDING_OUTPUT_NAME, PENULTIMATE_NODE
 from models.similarity.index import SimilarityIndex
 from models.similarity.metrics import evaluate_retrieval
@@ -320,8 +320,10 @@ def run_similarity(
         index_dir = save_index_artifact(fp32_index, graphs, output_dir / INDEX_DIRNAME)
         payload = {
             "experiment": config.experiment.name,
-            "config_path": str(config.source_path) if config.source_path else None,
-            "optimize_config": str(config.optimize_config),
+            "config_path": (
+                repo_relative(config.source_path) if config.source_path else None
+            ),
+            "optimize_config": repo_relative(config.optimize_config),
             "embedder": embedder,
             "embedding_dim": fp32_index.embedding_dim,
             "index": _split_summary(config.index, gallery),
