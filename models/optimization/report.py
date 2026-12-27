@@ -23,6 +23,13 @@ from models.mlflow_tracking.search import RunSummary, search_runs_by_stage
 from models.mlflow_tracking.settings import MlflowSettings
 from models.optimization.benchmark import environment_from_mlflow_params
 from models.optimization.formats import EXPORT_OUTPUT_LOGITS, write_json
+from models.provenance import (
+    Provenance,
+    format_duration,
+    load_provenance,
+    repo_relative,
+    short_sha,
+)
 
 _SCALAR_METRIC_KEYS = ("size_mb", "latency_ms_cpu", "latency_ms_gpu", "batch_size")
 _CPU_STAT_KEYS = (
@@ -91,6 +98,8 @@ class BenchmarkRow:
     map50_95: float | None = None
     delta_vs_pytorch: float | None = None
     output: str = EXPORT_OUTPUT_LOGITS
+    model_id: str | None = None
+    validate_run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -207,7 +216,7 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
     export_dir = params.get("export_dir") or ""
     if export_dir:
         try:
-            export_dir = str(Path(export_dir).resolve())
+            export_dir = repo_relative(Path(export_dir).resolve())
         except OSError:
             pass
 
@@ -296,11 +305,15 @@ def rows_from_optimize_run(run: RunSummary) -> list[BenchmarkRow]:
     return rows
 
 
-def _run_group_key(row: BenchmarkRow) -> str:
-    """Identify the optimize export a report row belongs to."""
-    if row.export_dir:
-        return f"export:{row.export_dir}"
-    return f"experiment:{row.experiment}"
+def _run_group_keys(row: BenchmarkRow) -> set[str]:
+    """Identify the optimize export and model version a report row belongs to."""
+    keys = {
+        f"export:{row.export_dir}" if row.export_dir else f"experiment:{row.experiment}"
+    }
+    if row.model_uri:
+        # An embedder export shares its classifier's URI but is another graph.
+        keys.add(f"model:{row.model_uri}:{row.output}")
+    return keys
 
 
 def _normalize_model_uri(value: str | None) -> str | None:
@@ -460,6 +473,7 @@ def join_validate_accuracy(
                     row,
                     map50_95=accuracy,
                     delta_vs_pytorch=delta,
+                    validate_run_id=validate_run.run_id,
                 )
             )
         else:
@@ -468,6 +482,7 @@ def join_validate_accuracy(
                     row,
                     top1=accuracy,
                     delta_vs_pytorch=delta,
+                    validate_run_id=validate_run.run_id,
                 )
             )
     return joined
@@ -476,12 +491,17 @@ def join_validate_accuracy(
 def collect_mlflow_optimize_rows(
     *,
     settings: MlflowSettings | None = None,
+    provenance: Provenance | None = None,
 ) -> list[BenchmarkRow]:
     """Load optimize-stage runs from MLflow; newest run wins per export.
 
     A later run of the same ``export_dir`` replaces every artifact and batch
-    row from the previous run, including batches the new sweep omitted.
+    row from the previous run, including batches the new sweep omitted. So
+    does a later run of the same model version from another directory, which
+    is how a promoted challenger gets re-timed. Versions that the catalog has
+    replaced with another ``production_ready`` one are left out.
     """
+    origins = provenance if provenance is not None else Provenance()
     # search_runs_by_stage returns newest-first; first group write keeps latest.
     seen_groups: set[str] = set()
     rows: list[BenchmarkRow] = []
@@ -489,11 +509,14 @@ def collect_mlflow_optimize_rows(
         run_rows = rows_from_optimize_run(run)
         if not run_rows:
             continue
-        key = _run_group_key(run_rows[0])
-        if key in seen_groups:
+        if origins.is_superseded(run_rows[0].model_uri):
             continue
-        seen_groups.add(key)
-        rows.extend(run_rows)
+        keys = _run_group_keys(run_rows[0])
+        if keys & seen_groups:
+            continue
+        seen_groups |= keys
+        model_id = origins.model_id(run_rows[0].model_uri)
+        rows.extend(replace(row, model_id=model_id) for row in run_rows)
     rows.sort(
         key=lambda row: (
             row.experiment,
@@ -508,10 +531,11 @@ def collect_mlflow_optimize_rows(
 def collect_rows(
     *,
     settings: MlflowSettings | None = None,
+    provenance: Provenance | None = None,
 ) -> list[BenchmarkRow]:
     """Collect optimize rows and join matching validate accuracy."""
     try:
-        rows = collect_mlflow_optimize_rows(settings=settings)
+        rows = collect_mlflow_optimize_rows(settings=settings, provenance=provenance)
     except Exception:  # noqa: BLE001 — empty report is better than a crash
         return []
     return join_validate_accuracy(rows, settings=settings)
@@ -590,7 +614,8 @@ def _yes_no(value: Any) -> str:
     return "yes" if bool(value) else "no"
 
 
-def _environment_header_lines(environment: dict[str, Any] | None) -> list[str]:
+def environment_header_lines(environment: dict[str, Any] | None) -> list[str]:
+    """Render the machine a report was measured on as a Markdown list."""
     if not environment:
         return []
     cores = environment.get("cpu_physical_cores")
@@ -601,13 +626,16 @@ def _environment_header_lines(environment: dict[str, Any] | None) -> list[str]:
     else:
         providers_txt = str(providers) or "n/a"
     return [
-        f"CPU: {environment.get('cpu_model') or 'unknown'} ({cores_txt})",
+        f"- CPU: {environment.get('cpu_model') or 'unknown'} ({cores_txt})",
         (
-            f"AVX2: {_yes_no(environment.get('avx2'))}; "
+            f"- AVX2: {_yes_no(environment.get('avx2'))}; "
             f"AVX-512: {_yes_no(environment.get('avx512'))}; "
             f"VNNI: {_yes_no(environment.get('vnni'))}"
         ),
-        (f"ONNX Runtime: {environment.get('ort_version') or 'n/a'} ({providers_txt})"),
+        (
+            f"- ONNX Runtime: {environment.get('ort_version') or 'n/a'} "
+            f"({providers_txt})"
+        ),
         "",
     ]
 
@@ -806,11 +834,75 @@ def similarity_markdown_lines(rows: list[SimilarityRow]) -> list[str]:
     return lines
 
 
+def collect_sources(
+    rows: list[BenchmarkRow],
+    similarity: list[SimilarityRow],
+    provenance: Provenance,
+) -> list[dict[str, Any]]:
+    """List every MLflow run behind the report, with its model and commit.
+
+    Args:
+        rows: Benchmark rows (an optimize run and maybe a validate run each).
+        similarity: Similarity-index builds.
+        provenance: Catalog lookups.
+
+    Returns:
+        One entry per run, in report order.
+    """
+    used: dict[str, tuple[str, str | None]] = {}
+    for row in rows:
+        if row.run_id:
+            used.setdefault(row.run_id, (STAGE_OPTIMIZE, row.model_uri))
+        if row.validate_run_id:
+            used.setdefault(row.validate_run_id, (STAGE_VALIDATE, row.model_uri))
+    for build in similarity:
+        used.setdefault(build.run_id, (STAGE_SIMILARITY, build.embedding_model_uri))
+    sources = []
+    for run_id, (stage, model_uri) in used.items():
+        origin = provenance.runs.get(run_id)
+        sources.append(
+            {
+                "stage": stage,
+                "run_id": run_id,
+                "model_uri": model_uri,
+                "model_id": provenance.model_id(model_uri),
+                "git_sha": origin.git_sha if origin else None,
+                "wall_time_seconds": origin.seconds if origin else None,
+            }
+        )
+    return sources
+
+
+def source_markdown_lines(sources: list[dict[str, Any]]) -> list[str]:
+    """Render ``collect_sources`` as a Markdown table."""
+    if not sources:
+        return []
+    lines = [
+        "## Sources",
+        "",
+        "The jobs behind the numbers above. `optimize` measures size and latency, "
+        "`validate` accuracy, and `similarity` retrieval.",
+        "",
+        "| stage | run_id | model_uri | model_id | git commit | wall time |",
+        "|---|---|---|---|---|---:|",
+    ]
+    for source in sources:
+        lines.append(
+            f"| {source['stage']} | {source['run_id']} "
+            f"| {source['model_uri'] or 'n/a'} | {source['model_id'] or 'n/a'} "
+            f"| {short_sha(source['git_sha'])} "
+            f"| {format_duration(source['wall_time_seconds'])} |"
+        )
+    lines.append("")
+    return lines
+
+
 def render_markdown(
     rows: list[BenchmarkRow],
     *,
     environment: dict[str, Any] | None = None,
     similarity: list[SimilarityRow] | None = None,
+    sources: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render a Markdown comparison table from aggregated rows."""
     lines = [
@@ -819,7 +911,7 @@ def render_markdown(
         f"Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}",
         "",
     ]
-    lines.extend(_environment_header_lines(environment))
+    lines.extend(environment_header_lines(environment))
     if not rows:
         lines.extend(
             [
@@ -889,6 +981,7 @@ def render_markdown(
     for key in sorted(grouped):
         lines.extend(_model_highlight_lines(key, grouped[key]))
     lines.extend(similarity_markdown_lines(similarity or []))
+    lines.extend(source_markdown_lines(sources or []))
     return "\n".join(lines)
 
 
@@ -920,6 +1013,8 @@ def write_csv(path: Path, rows: list[BenchmarkRow]) -> None:
         "map50_95",
         "delta_vs_pytorch",
         "output",
+        "model_id",
+        "validate_run_id",
     ]
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
@@ -934,6 +1029,7 @@ def build_summary(
     mlflow_runs: int,
     environment: dict[str, Any] | None = None,
     similarity: list[SimilarityRow] | None = None,
+    sources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the machine-readable summary payload."""
     return {
@@ -943,6 +1039,7 @@ def build_summary(
         "rows": [asdict(row) for row in rows],
         "metric_keys": list(_METRIC_KEYS),
         "similarity": [asdict(row) for row in similarity or []],
+        "sources": sources or [],
     }
 
 
@@ -967,14 +1064,17 @@ def write_benchmark_report(
     except Exception:  # noqa: BLE001 — report still writes empty outputs
         mlflow_run_count = 0
 
-    rows = collect_rows(settings=settings)
+    provenance = load_provenance()
+    rows = collect_rows(settings=settings, provenance=provenance)
     environment = collect_report_environment(settings=settings)
     similarity = collect_similarity_rows(settings=settings)
+    sources = collect_sources(rows, similarity, provenance)
     summary = build_summary(
         rows,
         mlflow_runs=mlflow_run_count,
         environment=environment,
         similarity=similarity,
+        sources=sources,
     )
 
     summary_path = output_dir / "summary.json"
@@ -983,7 +1083,9 @@ def write_benchmark_report(
 
     write_json(summary_path, summary)
     markdown_path.write_text(
-        render_markdown(rows, environment=environment, similarity=similarity)
+        render_markdown(
+            rows, environment=environment, similarity=similarity, sources=sources
+        )
     )
     write_csv(csv_path, rows)
 

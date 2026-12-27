@@ -152,7 +152,7 @@ make dataset-seed
 | `make regression CONFIG=...` | Quality + latency/size budgets vs `production_ready` |
 | `make similarity CONFIG=...` | Build the image similarity index and report recall@k / mAP@10 for FP32 and INT8 embeddings (`MODEL_URI=`, `CARD_DIR=` optional; see Similarity search) |
 | `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. `SMOKE=1` uses `*_smoke.yml`. |
-| `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/` (`SMOKE=1` reads smoke output dirs) |
+| `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/`, each with its machine, MLflow run, git commit, wall time and model ids (`SMOKE=1` reads smoke output dirs) |
 | `make demo` | Download smoke datasets, start the catalog, run Part 1 smoke configs for all three models, and write `reports/part1/`. `DRY_RUN=1` prints the chain. |
 | `make format` | Format code with ruff |
 | `make lint` | Run ruff + docstring coverage checks |
@@ -399,10 +399,10 @@ make benchmarks
 uv run python -m models.benchmarks_report
 ```
 
-The report reads only MLflow runs tagged `stage=optimize` (via `search_runs_by_stage`), reconstructing size/latency from logged `<stem>__size_mb` / `<stem>__latency_ms_*` / `<stem>__cpu_*` metrics. When multiple optimize runs share the same `export_dir` + artifact, the newest run wins. Optimize still writes `export_metrics.json` next to the engines (and logs it as an MLflow artifact) for local inspection; that file is not used as a report input. Outputs include `run_id` and `model_uri` when available:
+The report reads only MLflow runs tagged `stage=optimize` (via `search_runs_by_stage`), reconstructing size/latency from logged `<stem>__size_mb` / `<stem>__latency_ms_*` / `<stem>__cpu_*` metrics. When multiple optimize runs share the same `export_dir` or model version, the newest run wins. For a model with a `production_ready` version in the catalog, only that version is listed, so rejected challengers don't appear. Optimize still writes `export_metrics.json` next to the engines (and logs it as an MLflow artifact) for local inspection; that file is not used as a report input. Outputs include `run_id` and `model_uri` when available:
 
 - `benchmarks/summary.json` — machine-readable rows plus the environment header
-- `benchmarks/comparison.md` — environment header (CPU, VNNI) + Markdown table with pytorch / ONNX rows, a `batch` column, p50/p90/p99/throughput + fastest/smallest highlights
+- `benchmarks/comparison.md` — environment header (CPU, VNNI) + Markdown table with pytorch / ONNX rows, a `batch` column, p50/p90/p99/throughput + fastest/smallest highlights, and a **Sources** table with the MLflow run, catalog `model_id`, git commit and wall time behind the numbers
 - `benchmarks/comparison.csv` — spreadsheet-friendly export
 
 Embedder exports (`export.output: embeddings`, logged as the `export_output` param) appear as ordinary rows with an `output` column and never receive the classifier's validate top-1. The newest `stage=similarity` run per experiment adds a **Similarity search** section (recall@k and mAP@k for FP32, INT8, and INT8 queries against the FP32 index) to `comparison.md` and a `similarity` list to `summary.json`.

@@ -61,6 +61,17 @@ def _write_class_folders(root: Path, per_class: int, *, seed: int) -> Path:
     return root
 
 
+def _assert_same_embeddings(actual: np.ndarray, expected: np.ndarray) -> None:
+    """Compare embeddings up to float32 rounding.
+
+    Rounding depends on the batch size and thread count, and grows with the
+    largest activation. It measures up to 4e-5 of that; another image differs
+    by at least 3e-2 of it.
+    """
+    atol = 1e-3 * float(np.abs(expected).max())
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=atol)
+
+
 def test_penultimate_embedder_matches_avgpool_hook(tiny_effnet) -> None:
     """The embedder is the same layer validate/drift already embed with."""
     images = torch.randn(4, 3, _IMAGE_SIZE, _IMAGE_SIZE)
@@ -69,8 +80,7 @@ def test_penultimate_embedder_matches_avgpool_hook(tiny_effnet) -> None:
     with torch.inference_mode():
         direct = PenultimateEmbedder(tiny_effnet).eval()(images).numpy()
     assert direct.shape == (4, _EMBEDDING_DIM)
-    # Batches of 4 and 2 round differently; other images differ by more than 1.
-    np.testing.assert_allclose(direct, hooked, rtol=0, atol=1e-3)
+    _assert_same_embeddings(direct, hooked)
 
 
 def test_penultimate_embedder_requires_backbone_avgpool() -> None:
@@ -95,7 +105,7 @@ def test_onnx_embedder_matches_pytorch(tiny_effnet, tmp_path: Path) -> None:
     onnx_out = session.run(None, {"input": images.numpy()})[0]
     with torch.inference_mode():
         torch_out = embedder(images).numpy()
-    np.testing.assert_allclose(onnx_out, torch_out, rtol=0, atol=1e-2)
+    _assert_same_embeddings(onnx_out, torch_out)
 
 
 def _optimize_payload(tmp_path: Path, *, model_uri: str, calib_id: str) -> dict:
@@ -260,7 +270,7 @@ def test_load_similarity_config_rejects_bad_input(
 
 
 def test_repo_relative_hides_the_checkout_location(tmp_path: Path) -> None:
-    from models.similarity.config import repo_relative
+    from models.provenance import repo_relative
 
     inside = _REPO_ROOT / "configs" / "similarity" / "demo.yml"
     assert repo_relative(inside) == "configs/similarity/demo.yml"

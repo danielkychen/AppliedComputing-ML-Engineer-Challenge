@@ -243,7 +243,7 @@ def _write_stage_report(
     return path
 
 
-def test_part1_report_copies_json_and_markdown(tmp_path: Path):
+def test_part1_report_copies_json_and_markdown(tmp_path: Path, mlflow_env: Path):
     _write_job_summaries(tmp_path)
     dest = write_part1_report(
         "efficientnet_b0_tiny_imagenet",
