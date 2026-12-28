@@ -25,7 +25,7 @@ curl -s http://localhost:8000/api/v1/classify -H "X-API-Key: <your API_KEY>" \
   -F file=@docs/api/sample.jpg
 ```
 
-`make demo` downloads about 1.5 GB of datasets and runs the whole training pipeline with small settings. The smoke models are barely trained, so expect poor predictions.
+`make demo` downloads about 1.5 GB of datasets and runs the whole training pipeline with small settings. After the downloads, that took about 40 minutes on a two-core laptop. The smoke models are barely trained, so expect poor predictions.
 
 > **If you already have fully trained models in the catalog,** `make demo` gives its smoke models the `production_ready` alias instead. `make benchmarks` then stops and says how to restore the full versions.
 
