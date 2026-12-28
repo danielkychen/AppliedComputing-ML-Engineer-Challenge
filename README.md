@@ -68,7 +68,7 @@ A request passes the gateway's per-address limit, then the API checks the key an
 | Keep answering when something fails | INT8 falls back to FP32, and single images are still served without Redis or Postgres ([fallbacks](docs/api/README.md#fallbacks-and-degraded-health)) |
 | API keys with tiers, not user accounts | Enough for service-to-service calls; only hashes are stored when `API_KEYS` is used |
 
-The [technical report](docs/technical_report.md) covers model choice, optimisation, architecture and scalability, and the [deployment guide](docs/deployment.md) covers scaling.
+The [technical report](docs/technical_report.md) has separate, more detailed diagrams of the [training pipeline](docs/technical_report.md#part-1-pipeline) and the [deployed system](docs/technical_report.md#serving-architecture). It covers model choice, optimisation, architecture and scalability, and the [deployment guide](docs/deployment.md) covers scaling.
 
 ## Using the API
 
