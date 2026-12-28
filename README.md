@@ -1,34 +1,87 @@
 # Applied Computing — ML Engineer Challenge
 
-ML engineer take-home project: dataset tooling, model training/serving, and API.
+This project trains three computer vision models and serves them behind a production-style API. It covers image classification, object detection and image similarity search. The models were trained and benchmarked on a two-core laptop CPU, with no GPU.
 
-## Prerequisites
+Part 1 is complete: the models are trained, exported to ONNX and INT8, and checked for accuracy, drift and regressions. The [technical report](docs/part1_technical_report.md) explains the choices and findings. The API runs as a Docker Compose stack with a gateway, rate limits, a cache, batch jobs and monitoring; see the [API guide](docs/api/README.md).
 
-- [uv](https://docs.astral.sh/uv/) (Python package manager)
-- Python **3.12+** (pinned via `.python-version`)
-- Docker & Docker Compose (Postgres + catalog API), with BuildKit (the `docker buildx` plugin) to build the API image
+## Part 1 results
 
-## Getting started
+| Model | Data | Score | Recommended format | p50 latency | Speed-up over PyTorch |
+| --- | --- | ---: | --- | ---: | ---: |
+| [ResNet-50](docs/model_cards/resnet50_cifar100_head_only.md) | CIFAR-100 | 0.784 top-1 | FP32 ONNX | 52.8 ms | 1.7× |
+| [EfficientNet-B0](docs/model_cards/efficientnet_b0_tiny_imagenet.md) | Tiny ImageNet | 0.526 top-1 | FP32 ONNX | 11.3 ms | 2.6× |
+| [YOLOv8n](docs/model_cards/yolov8n_detection.md) | COCO sample | 0.413 mAP50-95 | INT8 ONNX | 74.3 ms | 1.6× |
+| [Similarity search](docs/model_cards/efficientnet_b0_tiny_imagenet_similarity.md) | Tiny ImageNet | 0.707 recall@5 | FP32 ONNX | 11.1 ms | 2.6× |
 
-From the repository root:
+Latency is for one image on an Intel i7-7500U. For similarity search it covers the embedding only, not the index lookup.
 
-```bash
-# 1. Install dependencies into .venv (from pyproject.toml / uv.lock)
-uv sync
+- **INT8 suits only YOLOv8n here.** On this CPU it costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1. The [report](docs/part1_technical_report.md#why-int8-hurts-the-classifiers) shows what was tried and what is known about the cause.
+- **All results are committed:** [benchmarks](benchmarks/comparison.md), and the validation, A/B, drift and regression reports for [ResNet-50](reports/part1/resnet50_cifar100/index.md), [EfficientNet-B0](reports/part1/efficientnet_b0_tiny_imagenet/index.md) and [YOLOv8n](reports/part1/yolov8n/index.md). Each names the MLflow run, model and commit behind it.
 
-# 2. Download all challenge datasets into ./datasets
-make download_all_datasets
-```
+## Quickstart
 
-To exercise Part 1 without the full datasets and multi-hour CPU runs:
+You need [uv](https://docs.astral.sh/uv/) and Docker with Compose. From the repository root:
 
 ```bash
 make demo
 ```
 
-`make demo` downloads CIFAR-100, Tiny ImageNet, and the COCO sample (not `test_images`), starts Postgres, migrates, seeds the catalog, then runs `make part1` for all three models with the `*_smoke.yml` configs. Summaries land in `reports/part1/smoke/<model>/`, which is gitignored so a second run is not blocked by a dirty tree. The full-run results are committed in [`reports/part1/`](reports/part1/) and [`benchmarks/comparison.md`](benchmarks/comparison.md).
+This installs the dependencies, downloads the three training datasets, starts Postgres, and runs the whole Part 1 pipeline for all three models with small smoke configs. Summaries land in `reports/part1/smoke/<model>/`, which is gitignored. The smoke models are barely trained, so expect low scores.
 
-Datasets already present under `datasets/<name>/` are skipped on re-run.
+> **If you already have fully trained models in the catalog,** `make demo` gives its smoke models the `production_ready` alias instead. `make benchmarks` then stops and says how to restore the full versions.
+
+For a full run, use `make part1` with one model at a time. On the i7-7500U it took 2.5 hours for YOLOv8n, 7.6 for EfficientNet-B0 and 11 for ResNet-50:
+
+```bash
+make download_all_datasets
+make part1 MODEL=yolov8n        # or efficientnet_b0_tiny_imagenet, resnet50_cifar100
+make part1-report MODEL=yolov8n # copy the summaries into reports/part1/
+```
+
+## Repository map
+
+```text
+.
+├── api/                # FastAPI service: routers, services, middleware, Celery worker
+├── models/             # Training, optimisation, validation, similarity, catalog; one CLI module per job
+│   ├── architectures/  # ResNet, EfficientNet and YOLO wrappers
+│   ├── data/           # Datasets, transforms, MixUp / CutMix
+│   ├── training/       # Trainers and train configs
+│   ├── optimization/   # ONNX / TensorRT export, INT8 quantization, benchmarks
+│   ├── validation/     # Release gates, A/B, drift, regression
+│   ├── similarity/     # Embedder, cosine index, retrieval metrics
+│   ├── db/             # Postgres catalog: tables, repositories, seeding
+│   └── mlflow_tracking/ # MLflow settings, runs and registry helpers
+├── configs/            # One folder of YAML files per job, plus transform recipes
+├── scripts/            # Dataset download, sweeps, calibration, load test, API docs export
+├── tests/              # Unit, integration, end-to-end and performance tests
+├── docs/               # Technical report, model cards, API guide, lineage, plans
+├── benchmarks/         # Committed benchmark, sweep and drift calibration results
+├── reports/part1/      # Committed validation, A/B, drift and regression results
+├── docker/             # Images for the gateway, API and worker
+├── monitoring/         # Prometheus and Grafana configuration
+├── serving/            # ONNX serving bundles (gitignored) and their format
+├── alembic/            # Catalog schema migrations
+└── docker-compose.yml  # Local stack; docker-compose.prod.yml runs replicas
+```
+
+`datasets/`, `outputs/`, `models/artifacts/` and `models/mlflow/` are created locally and gitignored.
+
+| Read more | |
+| --- | --- |
+| [Technical report](docs/part1_technical_report.md) | Model choice, training, INT8 findings, validation, limitations |
+| [Model cards](docs/model_cards/) | Data, metrics, intended use and limits of each model |
+| [Lineage and catalog](docs/lineage.md) | Rules every job follows, the Postgres catalog, reproducing a run, MLflow |
+| [API guide](docs/api/README.md) | Endpoints, keys, rate limits, errors, batch jobs, versions, Postman |
+| [Serving bundles](serving/README.md) | Files the API loads |
+| [API load test](benchmarks/api_load_test.md) | How to load-test the API; its results are not filled in yet |
+
+## Setup
+
+- [uv](https://docs.astral.sh/uv/) manages Python and the dependencies. `uv sync` installs them; Python is pinned in `.python-version`.
+- Docker and Docker Compose run Postgres and the API stack. Building the API image needs BuildKit (the `docker buildx` plugin).
+
+If `docker` fails with permission denied on `/var/run/docker.sock`, add your user to the `docker` group and open a new login shell.
 
 ### CPU-only PyTorch (and the GPU override)
 
@@ -40,13 +93,15 @@ To use a CUDA GPU on Linux (TensorRT export, CUDA training or latency):
 2. Run `uv lock && uv sync`.
 3. Don't commit those two changes. CI and the shared lock stay CPU-only.
 
-### Download a single dataset
+### Datasets
 
 ```bash
+make download_all_datasets
+# Or one at a time:
 uv run python scripts/download_datasets.py --dataset cifar100 --data-dir datasets
 ```
 
-Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_images`, `all`.
+Available `--dataset` values: `cifar100`, `tiny_imagenet`, `coco_sample`, `test_images`, `all`. Datasets already under `datasets/<name>/` are skipped.
 
 `coco_sample` downloads COCO val2017 + annotations, keeps a 1000-image subset with YOLO labels, and writes `datasets/coco-sample/data.yaml`. A fixed seed divides the subset into `train.txt` (800 images, used for training and INT8 calibration) and `val.txt` (200 held-out images, used for validate, A/B, drift and regression).
 
@@ -57,189 +112,9 @@ uv run python scripts/download_datasets.py --dataset coco_sample --data-dir data
 make dataset-seed
 ```
 
-## Project layout
-
-```text
-.
-├── api/                 # FastAPI catalog + thin /api/v1/classify /detect
-├── models/
-│   ├── architectures/   # ResNet / EfficientNet / YOLO wrappers
-│   ├── data/            # Datasets + transforms
-│   ├── training/        # Trainers + train configs
-│   ├── optimization/    # Export, quantize, benchmark, report helpers
-│   ├── validation/      # Release-gate metrics, gates, eval, pipeline
-│   ├── similarity/      # F5 image similarity: embedder, cosine index, metrics (`python -m models.similarity`)
-│   ├── mlflow_tracking/ # MLflow settings, client, registry, lineage helpers
-│   ├── db/              # Postgres catalog settings, session, tables, repos
-│   ├── dataset_cli.py   # Dataset catalog CLI (register / list / seed)
-│   ├── run_cli.py       # Training-run catalog CLI (list / get)
-│   ├── job_cli.py       # Later-job catalog CLI (list / get)
-│   ├── train.py         # Training CLI
-│   ├── loading.py       # Hash-checked catalog load + eval transform
-│   ├── reproduce.py     # Retrain from training_run.resolved_config
-│   ├── model_cards.py   # Markdown model cards from catalog / shipped configs
-│   ├── optimize.py      # Optimize / export CLI
-│   ├── validate.py      # Validate / release-gate CLI
-│   ├── ab_test.py       # Offline A/B test CLI
-│   ├── drift.py         # Drift detection CLI
-│   ├── regression.py    # Performance regression CLI
-│   ├── part1.py         # `make part1` end-to-end pipeline and report copy
-│   ├── demo.py          # `make demo` smoke path for all three models
-│   └── benchmarks_report.py  # Aggregate export metrics
-├── configs/train/       # Classification / detection train YAMLs
-├── configs/optimize/    # Export / quantization YAMLs
-├── configs/validate/    # Release-gate validate YAMLs
-├── configs/ab_test/     # Offline A/B comparison YAMLs
-├── configs/drift/       # Drift detection YAMLs
-├── configs/regression/  # Performance regression YAMLs
-├── configs/similarity/  # Similarity-index build YAMLs (F5)
-├── configs/transforms/  # Albumentations train/val recipes
-├── configs/mlflow.yml   # Local MLflow tracking + artifact store defaults
-├── configs/database.yml # Operational catalog (Postgres) defaults
-├── alembic/             # Alembic env + catalog schema revisions
-├── alembic.ini          # Alembic config (URL from DATABASE_URL / database.yml)
-├── docs/model_cards/    # Published cards for the production models and similarity search
-├── docs/images/         # Augmentation preview grids
-├── outputs/model_cards/ # Catalog-backed cards from train/validate (gitignored)
-├── benchmarks/          # Aggregated comparison reports (make benchmarks)
-├── tests/               # Test suite
-├── scripts/             # Dataset download and augmentation preview
-├── datasets/            # Downloaded data (gitignored)
-├── models/artifacts/    # Train/export outputs (gitignored)
-├── models/mlflow/       # Local MLflow DB + artifacts (gitignored)
-├── Makefile             # Common developer commands
-├── pyproject.toml       # Project metadata and dependencies
-├── uv.lock              # Locked dependency versions
-├── Dockerfile           # Link to docker/ml-api/Dockerfile (API image)
-└── docker-compose.yml   # Local stack: gateway, ml-api, worker, redis, postgres, monitoring
-```
-
-## Make targets
-
-| Command | Description |
-|---------|-------------|
-| `make download_all_datasets` | Create `datasets/` if needed and download all datasets |
-| `make db-up` | Start local Postgres via Docker Compose |
-| `make db-down` | Stop local Postgres |
-| `make db-init` | Apply Alembic migrations to head (`python -m models.db` / `alembic upgrade head`) |
-| `make dataset-seed` | Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults |
-| `make dataset-list` | List registered datasets |
-| `make model-list` | List registered model records |
-| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`OUT=docs/model_cards` publishes it; `SHIPPED=1` writes starters without metrics) |
-| `make run-list` | List catalog training runs |
-| `make job-list` | List catalog optimize/validate/A-B/drift/regression/similarity runs |
-| `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
-| `make api-down` | Stop the Compose stack except Postgres |
-| `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
-| `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
-| `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
-| `make tests` | Run the unit pytest suite with coverage for `models` and `api` |
-| `make test-unit` | Same unit suite as `make tests` |
-| `make test-integration` | Run `pytest -m integration` against real Postgres and Redis, with the env from `.env` |
-| `make test-e2e` | Run `tests/e2e` (`-m e2e`) |
-| `make test-performance` | Run `tests/performance` (`-m performance`) |
-| `make load-test` | Locust load test, headless, per cache phase (`LOAD_USERS`, `LOAD_DURATION`, `LOAD_CONTAINER`); results in `benchmarks/load/` |
-| `make profile-memory` | Memory per serving model while bundles load (RSS and `tracemalloc`) |
-| `make profile-memory-serve` | API memory under load with `tracemalloc` (`make profile-memory-native` runs it under memray) |
-| `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
-| `make train CONFIG=...` | Train from a YAML config (see Training) |
-| `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
-| `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
-| `make benchmarks` | Aggregate MLflow optimize metrics (and similarity retrieval metrics) into `benchmarks/` |
-| `make validate CONFIG=...` | Release-gate validate; set `production_ready` on pass |
-| `make ab_test CONFIG=...` | Offline A/B (`production_ready` vs `challenger`); optional promote |
-| `make drift CONFIG=...` | Drift vs passing validate reference (PSI / KS / chi-square) |
-| `make regression CONFIG=...` | Quality + latency/size budgets vs `production_ready` |
-| `make similarity CONFIG=...` | Build the image similarity index and report recall@k / mAP@10 for FP32 and INT8 embeddings (`MODEL_URI=`, `CARD_DIR=` optional; see Similarity search) |
-| `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. `SMOKE=1` uses `*_smoke.yml`. |
-| `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/`, each with its machine, MLflow run, git commit, wall time and model ids (`SMOKE=1` copies the smoke run's into `reports/part1/smoke/<model>/`) |
-| `make demo` | Download smoke datasets, start the catalog, run Part 1 smoke configs for all three models, and write `reports/part1/smoke/`. `DRY_RUN=1` prints the chain. |
-| `make format` | Format code with ruff |
-| `make lint` | Run ruff + docstring coverage checks |
-| `make docstrings` | Check docstring coverage (interrogate) |
-| `make check-all` | Run format, lint, docstrings, and tests |
-
-## Running tests
-
-After `uv sync`, from the repository root:
-
-```bash
-make tests
-```
-
-This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models` and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup). `make test-unit` is the same suite.
-
-The default pytest run (and `make tests`) skips the `integration`, `e2e`, and `performance` markers. Existing tests stay in `tests/models`, `tests/api`, and `tests/scripts`. Later layers live in their own folders and run with:
-
-```bash
-make test-integration
-make test-e2e
-make test-performance
-```
-
-| Layer | Folder | Marker | Command |
-|-------|--------|--------|---------|
-| Unit | `tests/models`, `tests/api`, `tests/scripts`, and other tests outside the folders below | *(none)* | `make test-unit` / `make tests` / default `pytest` |
-| Integration | `tests/integration` | `integration` | `make test-integration` |
-| End-to-end | `tests/e2e` | `e2e` | `make test-e2e` |
-| Performance | `tests/performance` | `performance` | `make test-performance` |
-
-The performance layer holds the H3 load-test tooling: `tests/performance/locustfile.py` (run by `make load-test`) and a smoke run of it against tiny ONNX bundles: one user sends a fixed classify, detect and batch sequence over every model twice (`LOAD_SEQUENTIAL=1`), so its coverage and cache-hit checks are exact. The report, with the exact commands for a full run, is [`benchmarks/api_load_test.md`](benchmarks/api_load_test.md).
-
-Shared fixtures in `tests/conftest.py` provide a SQLite catalog (`catalog_db`), a fakeredis client (`fake_redis`), and a Postgres fixture (`postgres_db`) that creates a throwaway database, runs Alembic migrations, and drops it afterwards. `postgres_db` skips when no Postgres server is configured (`DATABASE_ENABLED=false`, a non-Postgres URL, or an unreachable server), so the default CI job stays green without Postgres. If a server is reachable but rejects the session (bad credentials or a missing catalog database), the fixture fails instead of skipping. The `redis_url` fixture does the same for Redis: it reads `REDIS_URL` (default `redis://localhost:6379/0`, as in the API), skips when the server is unreachable, and fails on bad credentials. Redis is not throwaway, so integration tests never flush it; they use their own API key, images and Celery queue, and delete the keys they create.
-
-The integration tests in `tests/integration` start the app against a migrated throwaway Postgres database, a real Redis and the tiny ONNX bundles from `tests/api/bundle_fixtures.py`. They check that each request writes a prediction row, that Alembic migrations run down to base and back up, that rate-limit windows and cache entries land in Redis, that bundles load from disk, and that a queued batch job runs in a real `celery -A api.worker worker` process. `make test-integration` loads `.env` (variables already set in the shell win), so with the Compose Postgres and a local Redis running:
-
-```bash
-make db-up
-redis-server --daemonize yes   # or any Redis at REDIS_URL
-make test-integration
-```
-
-The end-to-end tests in `tests/e2e` build and start the whole Compose stack (`docker-compose.yml` with the `monitoring` profile) with the tiny bundles, then call it through the gateway as a client would: classify, detect, a queued batch job finished by the worker container, 401 without a key, 429 once the `free` tier's limit (set low for the run) is passed, `/api/v1/metrics` blocked with 403, and Prometheus showing the `ml-api` target as up (read through Grafana's datasource proxy). The run is isolated from a stack you already have, such as the Postgres that Part 1 training uses: it has its own Compose project name (`ml-e2e`, or `E2E_COMPOSE_PROJECT`), free host ports, and its own env file instead of `.env`, and it removes its containers and volumes (`down --volumes`) at the end, even when a test fails. It needs Docker with the Compose plugin and skips when Docker is not available:
-
-```bash
-make test-e2e
-```
-
-GitHub Actions runs `make tests` as its own job ("Full test suite + coverage") on every PR, with the 90% gate enforced, and uploads `coverage.xml` and `htmlcov/` as the `coverage-report` artifact. To write those files locally after `make tests`, run `make coverage-files`. CI has no `datasets/`, so tests that need downloaded data are skipped there.
-
-For a faster lineage-contract check (what GitHub Actions runs after `make lint`):
-
-```bash
-make ci
-```
-
-That suite loads every shipped job YAML under `configs/`, asserts unknown keys fail, checks transform golden hashes, and runs the CPU train smoke. A deliberately unknown YAML key or a silent transform-recipe edit fails CI.
-
-## Lineage contracts (wave 1)
-
-Wave 1 hardens train and later-job lineage without rewriting the stack:
-
-| PR | Contract |
-|----|----------|
-| 1 | Strict train YAML — unknown keys are errors |
-| 2 | Immutable hashed `files` catalog on local storage |
-| 3 | `training_runs` with submitted/resolved config, git SHA, hashed weights |
-| 4 | Append-only dataset versions with content hashes |
-| 5 | Versioned transform recipes + golden tensor hashes |
-| 6 | Same `dataset_id` / strict YAML / file hashes on optimize, validate, A/B, drift, regression |
-| 7 | Passing `evaluations` row required before `production_ready` |
-| 8 | CI for lint, shipped configs, golden transforms, and train smoke (`.github/workflows/ci.yml`) |
-| 9 | Alembic migrations — `make db-init` runs `upgrade head`; SQLModel stays the schema source |
-| 10 | `load_model` — verify `artifact_file_id`, rebuild from `training_run.resolved_config`, attach eval transform |
-| 11 | `reproduce` — retrain from a `training_run`, compare CPU metrics, link `source_run_id` |
-| 12 | Model cards — catalog cards under `outputs/model_cards/`; published cards in `docs/model_cards/`; CLI `model_cli card` |
-| 13 | Thin inference API — `POST /api/v1/classify` and `POST /api/v1/detect` via `load_model` + prediction logging |
-| 14 | Detection A/B — paired bootstrap of per-image AP@0.5; promote needs significance + evaluation |
-
-`make db-init` runs Alembic to `head`. Never hand-edit production tables — ship a new revision under `alembic/versions/` for each later schema PR.
-
 ## Training
 
-Training is config-driven: each experiment is a YAML file under `configs/train/`.
-
-Training jobs require Postgres. Download datasets, then register them (`make download_all_datasets && make db-up && make db-init && make dataset-seed`) and pin the catalog UUID in the train YAML.
+Training is config-driven: each experiment is a YAML file under `configs/train/`. Jobs need Postgres and registered datasets (`make db-up && make db-init && make dataset-seed`), and refuse to run on a dirty git tree. [Lineage and catalog](docs/lineage.md#rules-every-job-follows) lists the rules that apply to every job.
 
 ```bash
 # Classification (ResNet / EfficientNet)
@@ -266,17 +141,9 @@ data:
     seed: 42
 ```
 
-`name` / `root` / `slug` are rejected on train configs. Copy a new UUID from `make dataset-list` after registering a custom dataset. Shipped IDs are stable `uuid5` values created by `make dataset-seed` on a new catalog. Unknown train YAML keys are errors and fail before dataset lookup.
+Dataset ids come from `make dataset-list`. Configs load as `ClassifyTrainConfig` (`resnet` / `efficientnet`) with freeze policy, datasets, Albumentations recipes, and optimizer/scheduler/AMP/grad-clip knobs. Each run copies the train config (and transform recipe) into `output_dir` and writes checkpoints plus `metrics.json`. The run is recorded in the catalog and registered in MLflow as `models:/<name>/<version>`, but training never makes a model `production_ready`.
 
-Configs load as `ClassifyTrainConfig` (`resnet` / `efficientnet`) with freeze policy, datasets, Albumentations recipes, and optimizer/scheduler/AMP/grad-clip knobs. Each run copies the train config (and transform recipe) into `output_dir` and writes checkpoints plus `metrics.json`.
-
-`make train` also writes `submitted_config.yml` and `resolved_config.yml`, catalogs those bytes, snapshots dataset / recipe / YOLO `data.yaml` hashes, and inserts a `training_runs` row. A dirty git tree is refused unless you pass `--allow-dirty` (or `make train CONFIG=... ALLOW_DIRTY=1`). Dirty trees and missing git SHAs are stored with `reproducible=false`. List runs with `make run-list`. Re-run `make db-init` after pulling this schema.
-
-After a successful train, the CLI also logs an MLflow run (`stage=train`), uploads config/metrics/`best.pt`, and registers a model version named after `experiment.name`. It prints `mlflow_run_id` and `models:/<name>/<version>`. Training does **not** set the `production_ready` alias. Tracking is always on (`mlflow.enabled: false` is rejected).
-
-YOLO train configs use `data.dataset_id` for a `format=yolo` catalog row. The loader resolves that row to `data.yaml` under the registered root (`datasets/coco-sample` after download + seed).
-
-Supported classification formats: `cifar100`, `tiny_imagenet`, `image_folder`. Official eval splits remain `test` for CIFAR-100 (no official val split) and `val` for Tiny ImageNet (`val_annotations.txt`). Shipped classifier train configs set `data.selection: {fraction: 0.1, seed: 42}` and train on `split: train_fit` while early stopping and `best.pt` use `split: holdout`. Those two splits are a class-stratified partition of the official train set (10%: 5,000 CIFAR-100 / 10,000 Tiny-ImageNet images). Combining `data.selection` with `val_dataset.split: val` or `test` is rejected. Validate, A/B, drift, and regression keep the official eval split. The resolved train config records a SHA-256 of the holdout index list so `reproduce` rebuilds the same split.
+Supported classification formats: `cifar100`, `tiny_imagenet`, `image_folder`. Official eval splits remain `test` for CIFAR-100 (no official val split) and `val` for Tiny ImageNet (`val_annotations.txt`). Shipped classifier train configs set `data.selection: {fraction: 0.1, seed: 42}` and train on `split: train_fit` while early stopping and `best.pt` use `split: holdout`. Those two splits are a class-stratified partition of the official train set (10%: 5,000 CIFAR-100 / 10,000 Tiny-ImageNet images). Combining `data.selection` with `val_dataset.split: val` or `test` is rejected. Validate, A/B, drift, and regression keep the official eval split.
 
 Optional `data.max_samples` caps each of the train and val loaders after that split (seeded). The `*_smoke.yml` train configs set this so `make demo` stays cheap on CPU. YOLO smoke configs use `train.yolo_kwargs.fraction` instead.
 
@@ -365,7 +232,7 @@ uv run python -m models.optimize \
   --model-uri models:/efficientnet_b0_tiny_imagenet/1
 ```
 
-Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `model.mlflow_model_name` (+ optional version/alias), or CLI `--model-uri`. Optional `model.weights_path` overrides the downloaded checkpoint with a local file. There is no pretrained / `<output_dir>/best.pt` fallthrough. Train and optimize always log to MLflow (`mlflow.enabled: false` is rejected). INT8 calibration pins a catalog `dataset_id` (classifiers draw a class-stratified sample from the **train** split, or from C1 `holdout` when configured; YOLO jobs resolve `data.yaml` from a `format=yolo` row). Unknown YAML keys fail at load. `make optimize` writes `submitted_config.yml` / `resolved_config.yml` with git SHA, inserts a `job_runs` row, and hashes export ONNX/engines, reports, and the resolved checkpoint into the `files` table. Artifact hashing is scoped to `<output_dir>/export/` so leftover train files in a shared output dir are not cataloged as optimize outputs. A dirty git tree is refused unless you pass `--allow-dirty` (or `make optimize CONFIG=... ALLOW_DIRTY=1`). Artifacts are written under `<output_dir>/export/`:
+Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `model.mlflow_model_name` (+ optional version/alias), or CLI `--model-uri`. Optional `model.weights_path` overrides the downloaded checkpoint with a local file. There is no pretrained / `<output_dir>/best.pt` fallthrough. INT8 calibration pins a catalog `dataset_id` (classifiers draw a class-stratified sample from the **train** split, or from `holdout` when configured; YOLO jobs resolve `data.yaml` from a `format=yolo` row). Artifacts are written under `<output_dir>/export/`:
 
 - `model.onnx` — fp32 ONNX
 - `model_int8.onnx` — ORT static INT8 (classifiers and YOLO)
@@ -411,7 +278,7 @@ Embedder exports (`export.output: embeddings`, logged as the `export_output` par
 
 ### Similarity search
 
-F5 builds an image similarity index from EfficientNet-B0's penultimate layer:
+This job builds an image similarity index from EfficientNet-B0's penultimate layer:
 
 ```bash
 make similarity CONFIG=configs/similarity/efficientnet_b0_tiny_imagenet.yml \
@@ -430,7 +297,7 @@ One run:
 4. writes `<output_dir>/index/` (the serving artifact: `index.json`, `embeddings.npy`, `labels.npy`, `image_ids.json`, `model_fp32.onnx`, `model_int8.onnx`), `similarity_metrics.json` and `model_card.md` (also to `--card-dir`);
 5. logs a `stage=similarity` MLflow run (flat `fp32_*`, `int8_*`, `int8_query_fp32_index_*` metrics and `int8_*_drop`) and a `similarity` `job_runs` row.
 
-Config keys: `experiment` (`name`, `output_dir`), `optimize_config` (must set `export.output: embeddings` and include `onnx` and `onnx_int8`), `index` and `query` (catalog `dataset`, `transforms`, `image_size`, `batch_size`, `num_workers`, optional `max_batches`; both blocks need the same transforms and image size, matching the embedder export, and must be different splits) and `metrics` (`recall_at`, default `[1, 5]`; `map_at`, default `10`). `models.similarity.index.load_similarity_index` loads the index with NumPy and scikit-learn only; `docs/plans/part1_remediation.md` (F5) documents the serving contract for G14. INT8 embeddings lose accuracy on AVX2-only CPUs, like the INT8 classifier, and the metrics report that gap. Re-run `make db-init` after pulling F5: Alembic revision `0004` allows the `similarity` job stage.
+Config keys: `experiment` (`name`, `output_dir`), `optimize_config` (must set `export.output: embeddings` and include `onnx` and `onnx_int8`), `index` and `query` (catalog `dataset`, `transforms`, `image_size`, `batch_size`, `num_workers`, optional `max_batches`; both blocks need the same transforms and image size, matching the embedder export, and must be different splits) and `metrics` (`recall_at`, default `[1, 5]`; `map_at`, default `10`). `models.similarity.index.load_similarity_index` loads the index with NumPy and scikit-learn only; the [API guide](docs/api/README.md#similarity-indexes) shows how to serve it. INT8 embeddings lose accuracy on AVX2-only CPUs, like the INT8 classifier, and the metrics report that gap.
 
 ### Validate (release gate)
 
@@ -443,7 +310,7 @@ uv run python -m models.validate --config configs/validate/efficientnet_b0_tiny_
   --model-uri models:/efficientnet_b0_tiny_imagenet/1
 ```
 
-Validate always re-infers (never copies train metrics). Eval datasets pin catalog `dataset_id`; YOLO validate resolves `data.yaml` from that row. Unknown YAML keys fail at load. Optional `artifacts: [pytorch, onnx, …]` also scores exports from the linked optimize run and checks `top1_drop`. Each validate run writes an append-only `evaluations` row with `model_id`, `dataset_id`, metrics JSON, and hashed report file ids. On pass it logs `validation_passed=1` and sets the Postgres `production_ready` alias only when that model has a passing evaluation; on failure the CLI exits non-zero and leaves the alias alone. The full configs set each gate from the production model's measured result minus a small margin, with the source run in a comment; `tests/models/test_release_gates.py` checks them against `reports/part1/`. Validate, A/B, drift, and regression use the same submitted/resolved snapshots, `job_runs` rows, file hashes (including embedding `.npy` / `.npz` references), and dirty-tree gate as optimize. Re-run `make db-init` after pulling this schema so `job_runs` and `evaluations` exist.
+Validate always re-infers (never copies train metrics). Optional `artifacts: [pytorch, onnx, …]` also scores exports from the linked optimize run and checks `top1_drop`. On pass it logs `validation_passed=1` and sets the Postgres `production_ready` alias only when that model has a passing evaluation; on failure the CLI exits non-zero and leaves the alias alone. The full configs set each gate from the production model's measured result minus a small margin, with the source run in a comment; `tests/models/test_release_gates.py` checks them against `reports/part1/`.
 
 ### A/B test
 
@@ -489,37 +356,26 @@ make regression CONFIG=configs/regression/efficientnet_b0_tiny_imagenet.yml
 
 Baseline quality comes from the latest passing validate; the candidate is re-scored on the locked eval split. Latency/size come from each side’s optimize run. Any exceeded budget sets `regression_passed=0` and exits non-zero. Regression never moves registry aliases.
 
-## Operational catalog (Postgres)
+## API and Compose stack
 
-Postgres is the source of truth for datasets, model records, and predictions (catalog metadata and pointers only — not weight bytes). Defaults live in [`configs/database.yml`](configs/database.yml); override with `DATABASE_URL` / `DATABASE_ENABLED` (see [`.env.example`](.env.example)). A repo-root `.env` is loaded for unset keys so Compose and `make db-init` share credentials.
-
-### Schema migrations (Alembic)
-
-SQLModel table classes remain the schema source. `make db-init` / `python -m models.db` run `alembic upgrade head` (see `alembic/versions/`). Do **not** hand-edit live Postgres tables. After this PR, every catalog schema change needs a new Alembic revision (`uv run alembic revision -m "..."` / `--autogenerate` when appropriate, then review). A fresh database reaches the current schema via migrations; a second `upgrade head` is a no-op.
+Export serving bundles from trained models, then start the stack:
 
 ```bash
-cp .env.example .env   # optional local overrides
-make db-up             # docker compose up -d --wait postgres
-make db-init           # alembic upgrade head (re-run after pulling new revisions)
-make dataset-seed      # register CIFAR-100, Tiny-ImageNet, and COCO sample defaults
-make dataset-list
-make api-up            # Compose stack, through the gateway → http://127.0.0.1:8000
-# or: make api-dev     # host uvicorn (uses DATABASE_URL → localhost)
-# Mutating routes require API_KEY (set it in .env).
-curl -s http://127.0.0.1:8000/health | jq .
+cp -n .env.example .env         # then set API_KEY in .env
+make serving-bundle MODEL=yolov8n_detection   # a name from `make model-list`
+make api-up                     # gateway on http://127.0.0.1:8000
+curl -s http://127.0.0.1:8000/health
 ```
 
-If `docker` fails with permission denied on `/var/run/docker.sock`, add your user to the `docker` group and open a new login shell (`newgrp docker` or log out/in).
+The [API guide](docs/api/README.md) has a `curl` example for every endpoint, plus keys, rate limits, errors, batch jobs and model versions.
 
-### Local Compose stack
-
-`docker-compose.yml` runs the whole serving stack. All public traffic goes through the Nginx `gateway`, published on `GATEWAY_PORT` (default 8000); `ml-api`, `worker` and `redis` are reachable only on the internal `backend` network. Postgres keeps its published port (`POSTGRES_PORT`, default 5432) for Part 1 training and host tools, and its service name, image, credentials and `pgdata` volume are unchanged.
+`docker-compose.yml` runs the whole serving stack. All public traffic goes through the Nginx `gateway`, published on `GATEWAY_PORT` (default 8000); `ml-api`, `worker` and `redis` are reachable only on the internal `backend` network. Postgres keeps its published port (`POSTGRES_PORT`, default 5432) for Part 1 training and host tools.
 
 | Service | Image | Health check | Default limits |
 | --- | --- | --- | --- |
-| `gateway` | `docker/gateway` (I3) | `/nginx-health` (Dockerfile) | 0.25 CPU, 64 MB |
-| `ml-api` | `docker/ml-api` (I1) | `/health` (Dockerfile) | 1 CPU, 1.5 GB |
-| `worker` | `docker/worker` (I2), built on `ml-api` | `celery inspect ping` (Dockerfile) | 1 CPU, 1 GB |
+| `gateway` | `docker/gateway` | `/nginx-health` (Dockerfile) | 0.25 CPU, 64 MB |
+| `ml-api` | `docker/ml-api` | `/health` (Dockerfile) | 1 CPU, 1.5 GB |
+| `worker` | `docker/worker`, built on `ml-api` | `celery inspect ping` (Dockerfile) | 1 CPU, 1 GB |
 | `redis` | `redis:7.4.10-alpine`, AOF on | `redis-cli ping` | 0.25 CPU, 256 MB |
 | `postgres` | `postgres:16` | `pg_isready` | 1 CPU, 512 MB |
 | `prometheus` (profile `monitoring`) | `prom/prometheus:v3.5.0` | `/-/ready` | 0.5 CPU, 512 MB |
@@ -527,158 +383,115 @@ If `docker` fails with permission denied on `/var/run/docker.sock`, add your use
 
 Every setting comes from `.env`; `.env.example` lists each one with its default, including the limits. Prometheus and Grafana sit behind the `monitoring` profile so the default stack stays small next to a training run on the 2-core, 7.5 GB laptop. Start them with `COMPOSE_PROFILES=monitoring make api-up` or `docker compose --profile monitoring up -d --wait`.
 
-To try the stack while training uses the Compose Postgres, run it as another project with other host ports, so the training database is not touched: `GATEWAY_PORT=8001 POSTGRES_PORT=5433 docker compose -p ml-dev up -d --build --wait`. The first `make db-up` after pulling this change recreates the `postgres` container once (new network and limits; the data in `pgdata` stays), so run it between training runs.
+To try the stack while training uses the Compose Postgres, run it as another project with other host ports, so the training database is not touched: `GATEWAY_PORT=8001 POSTGRES_PORT=5433 docker compose -p ml-dev up -d --build --wait`.
 
 `make api-up` builds the `ml-api` image from `docker/ml-api/Dockerfile` (the root `Dockerfile` links to it). The build uses a BuildKit cache mount for uv, so it needs BuildKit: install the Docker buildx plugin (`docker buildx version` should print a version). Without it the build fails with "the --mount option requires BuildKit". Serving bundles are mounted read-only from `./serving/models` (override with `SERVING_MODELS_HOST_DIR`), and `UVICORN_WORKERS` sets the worker count.
 
 The Celery batch worker has its own image, `docker/worker/Dockerfile`, built on top of the `ml-api` image so both share one dependency install and the same code. `make worker-image` builds `ml-api` and then `worker`; rebuild both after code changes. The worker runs `celery -A api.worker worker` as a non-root user with a `celery inspect ping` health check, reads `REDIS_URL` (or `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND`), `DATABASE_URL` and the bundles at `SERVING_MODELS_DIR`, and takes extra worker options as arguments (`docker run worker --concurrency=2`). In the Compose stack, the `worker` service builds from the `ml-api` service's image (`additional_contexts`), so `make api-up` rebuilds both together.
 
-Register a custom root and fetch it:
+`make prod-up` runs `docker-compose.prod.yml` with two API and two worker replicas. Its settings are in the production section of `.env.example`.
+
+## Make targets
+
+| Command | Description |
+|---------|-------------|
+| `make download_all_datasets` | Create `datasets/` if needed and download all datasets |
+| `make db-up` | Start local Postgres via Docker Compose |
+| `make db-down` | Stop local Postgres |
+| `make db-init` | Apply Alembic migrations to head (`python -m models.db` / `alembic upgrade head`) |
+| `make dataset-seed` | Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults |
+| `make dataset-list` | List registered datasets |
+| `make model-list` | List registered model records |
+| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`OUT=docs/model_cards` publishes it; `SHIPPED=1` writes starters without metrics) |
+| `make run-list` | List catalog training runs |
+| `make job-list` | List catalog optimize/validate/A-B/drift/regression/similarity runs |
+| `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
+| `make api-down` | Stop the Compose stack except Postgres |
+| `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
+| `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
+| `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
+| `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
+| `make tests` | Run the unit pytest suite with coverage for `models` and `api` |
+| `make test-unit` | Same unit suite as `make tests` |
+| `make test-integration` | Run `pytest -m integration` against real Postgres and Redis, with the env from `.env` |
+| `make test-e2e` | Run `tests/e2e` (`-m e2e`) |
+| `make test-performance` | Run `tests/performance` (`-m performance`) |
+| `make load-test` | Locust load test, headless, per cache phase (`LOAD_USERS`, `LOAD_DURATION`, `LOAD_CONTAINER`); results in `benchmarks/load/` |
+| `make profile-memory` | Memory per serving model while bundles load (RSS and `tracemalloc`) |
+| `make profile-memory-serve` | API memory under load with `tracemalloc` (`make profile-memory-native` runs it under memray) |
+| `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
+| `make train CONFIG=...` | Train from a YAML config (see Training) |
+| `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
+| `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
+| `make benchmarks` | Aggregate MLflow optimize metrics (and similarity retrieval metrics) into `benchmarks/` |
+| `make validate CONFIG=...` | Release-gate validate; set `production_ready` on pass |
+| `make ab_test CONFIG=...` | Offline A/B (`production_ready` vs `challenger`); optional promote |
+| `make drift CONFIG=...` | Drift vs passing validate reference (PSI / KS / chi-square) |
+| `make regression CONFIG=...` | Quality + latency/size budgets vs `production_ready` |
+| `make quant-sweep CONFIG=...` | Measure 30 INT8 variants of one model and write `benchmarks/quant_sweep_<config>.md` |
+| `make serving-bundle MODEL=...` | Export the ONNX files and metadata that the API loads (`VERSION=` optional) |
+| `make similarity CONFIG=...` | Build the image similarity index and report recall@k / mAP@10 for FP32 and INT8 embeddings (`MODEL_URI=`, `CARD_DIR=` optional; see Similarity search) |
+| `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. `SMOKE=1` uses `*_smoke.yml`. |
+| `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/`, each with its machine, MLflow run, git commit, wall time and model ids (`SMOKE=1` copies the smoke run's into `reports/part1/smoke/<model>/`) |
+| `make demo` | Download smoke datasets, start the catalog, run Part 1 smoke configs for all three models, and write `reports/part1/smoke/`. `DRY_RUN=1` prints the chain. |
+| `make requirements` | Write `requirements.txt` from `uv.lock` (`make check-requirements` fails if it is stale) |
+| `make format` | Format code with ruff |
+| `make lint` | Run ruff + docstring coverage checks |
+| `make docstrings` | Check docstring coverage (interrogate) |
+| `make check-all` | Run format, lint, docstrings, and tests |
+
+## Running tests
+
+After `uv sync`, from the repository root:
 
 ```bash
-uv run python -m models.dataset_cli register \
-  --slug my_cifar --format cifar100 --root datasets/cifar-100-python \
-  --num-classes 100 --json
-
-curl -s http://127.0.0.1:8000/api/v1/catalog/datasets | jq .
-curl -s 'http://127.0.0.1:8000/api/v1/catalog/datasets/by-slug/cifar100?version=1' | jq .
+make tests
 ```
 
-`root_uri` values are stored as **absolute** paths. Unit tests use SQLite so CI does not require Docker. Helpers live in `models/db/` (`Dataset` table, repositories, `seed_default_datasets`, `normalize_uri`).
+This runs `coverage run -m pytest` under `tests/`, then prints a terminal coverage report for `models` and `api`. Prefer this over `pytest --cov` with the current Torch stack (pytest-cov can abort during tracer startup). `make test-unit` is the same suite.
 
-Dataset rows are append-only versions. Registering the same slug with identical bytes returns the existing `dataset_id`. Changed content keeps a requested free `version`, otherwise allocates N+1 and a new UUID; `make dataset-list` is the source for that id. Updates, deletes, and Postgres `TRUNCATE` are rejected. Resolve and train recompute `content_hash` and fail if the registered root changed on disk; Ultralytics `*.cache` files are not part of the hash. Seed requires dataset roots to exist (`make download_all_datasets` first); `--allow-missing` skips absent defaults so a later seed after download can pin version 1 to the real bytes. CIFAR-100 seed creates separate `cifar100` (train) and `cifar100_test` (val) rows. Re-run `make db-init` after pulling this schema.
-
-The catalog also keeps an append-only `files` table. `store_file` hashes a local path with SHA-256 and reuses an existing row for the same `(kind, sha256)`. Reuse is content-addressed: a second path with the same bytes returns the original row even if the first URI is gone. `verify_file` recomputes the digest of the stored URI and fails if those on-disk bytes changed. After `make train`, configs, recipes, `metrics.json`, and `best.pt` are hashed into this table. Re-run `make db-init` after pulling this schema so the `files` table, CHECK constraints, and immutability triggers exist.
-
-Train, optimize, validate, A/B, drift, and regression configs must pin a catalog `dataset_id`. `name` / `root` / `slug` and YOLO path fallbacks such as `yolo_data_yaml` are rejected on those jobs.
-
-```yaml
-eval:
-  dataset:
-    dataset_id: 47f264f7-d233-5300-8efc-0dce8835673b  # tiny_imagenet@1
-    split: val
-```
-
-Shipped configs pin seed IDs (`make dataset-seed`). YOLO jobs resolve `data.yaml` from the registered `format=yolo` root.
-
-### Model records (Postgres SoT)
-
-After `make train`, a `model_records` row is inserted with an absolute `artifact_uri` (weights pointer) and `artifact_file_id` for the hashed `best.pt`. The `training_runs` row keeps `config_file_id`, resolved config, dataset/recipe hashes, git SHA, and status. Validate writes an `evaluations` row. Validate / A/B promote, `model_cli promote --alias production_ready`, and the API alias endpoint set `production_ready` **only in Postgres** and only when that model version has a passing evaluation. Alias pins in stage YAML (`mlflow_model_alias`) resolve through the catalog, not the MLflow registry.
+The default pytest run (and `make tests`) skips the `integration`, `e2e`, and `performance` markers. Existing tests stay in `tests/models`, `tests/api`, and `tests/scripts`. Later layers live in their own folders and run with:
 
 ```bash
-make model-list
-uv run python -m models.model_cli promote --id <uuid> --alias production_ready
-curl -s http://127.0.0.1:8000/api/v1/catalog/models | jq .
+make test-integration
+make test-e2e
+make test-performance
 ```
 
-### Load a catalog model
+| Layer | Folder | Marker | Command |
+|-------|--------|--------|---------|
+| Unit | `tests/models`, `tests/api`, `tests/scripts`, and other tests outside the folders below | *(none)* | `make test-unit` / `make tests` / default `pytest` |
+| Integration | `tests/integration` | `integration` | `make test-integration` |
+| End-to-end | `tests/e2e` | `e2e` | `make test-e2e` |
+| Performance | `tests/performance` | `performance` | `make test-performance` |
 
-`load_model` rebuilds the architecture from the linked `training_run.resolved_config`, verifies `artifact_file_id` SHA-256, and attaches the versioned val transform used at train/eval time. Mutated weights fail to load.
+The performance layer holds the load-test tooling: `tests/performance/locustfile.py` (run by `make load-test`) and a smoke run of it against tiny ONNX bundles: one user sends a fixed classify, detect and batch sequence over every model twice (`LOAD_SEQUENTIAL=1`), so its coverage and cache-hit checks are exact. The report, with the exact commands for a full run, is [`benchmarks/api_load_test.md`](benchmarks/api_load_test.md).
 
-```python
-from models import load_model
+Shared fixtures in `tests/conftest.py` provide a SQLite catalog (`catalog_db`), a fakeredis client (`fake_redis`), and a Postgres fixture (`postgres_db`) that creates a throwaway database, runs Alembic migrations, and drops it afterwards. `postgres_db` skips when no Postgres server is configured (`DATABASE_ENABLED=false`, a non-Postgres URL, or an unreachable server), so the default CI job stays green without Postgres. If a server is reachable but rejects the session (bad credentials or a missing catalog database), the fixture fails instead of skipping. The `redis_url` fixture does the same for Redis: it reads `REDIS_URL` (default `redis://localhost:6379/0`, as in the API), skips when the server is unreachable, and fails on bad credentials. Redis is not throwaway, so integration tests never flush it; they use their own API key, images and Celery queue, and delete the keys they create.
 
-loaded = load_model(name="efficientnet_b0_tiny_imagenet", alias="production_ready")
-# or: load_model("<model_uuid>")
-tensor = loaded.preprocess(pil_image)  # classifiers
-logits = loaded.module(tensor.unsqueeze(0))
-```
-
-### Reproduce a training run
-
-`make reproduce RUN_ID=<uuid>` (or `python -m models.reproduce --run-id <uuid>`) rebuilds a train YAML from `training_run.resolved_config`, refuses a git SHA mismatch unless `--allow-mismatch` / `ALLOW_MISMATCH=1`, retrains, and writes `reproduce_report.json` with metric diffs under the stated CPU tolerance (default atol/rtol `1e-3`). The new catalog row sets `source_run_id` to the original run. Bit-exact GPU tensors are not required.
+The integration tests in `tests/integration` start the app against a migrated throwaway Postgres database, a real Redis and the tiny ONNX bundles from `tests/api/bundle_fixtures.py`. They check that each request writes a prediction row, that Alembic migrations run down to base and back up, that rate-limit windows and cache entries land in Redis, that bundles load from disk, and that a queued batch job runs in a real `celery -A api.worker worker` process. `make test-integration` loads `.env` (variables already set in the shell win), so with the Compose Postgres and a local Redis running:
 
 ```bash
-make run-list
-make reproduce RUN_ID=<training_run_uuid>
-# different checkout:
-make reproduce RUN_ID=<uuid> ALLOW_MISMATCH=1
+make db-up
+redis-server --daemonize yes   # or any Redis at REDIS_URL
+make test-integration
 ```
 
-### Model cards
-
-Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (data splits, transform pins, training settings, accuracy, FP32 versus INT8, release gates, drift sensitivity, intended and out-of-scope use, limitations and run ids). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. The published cards for the three production models and the F5 similarity model are in [`docs/model_cards/`](docs/model_cards/). Publish a new one from a clean tree with `OUT=docs/model_cards`, or `CARD_DIR=docs/model_cards` for `make similarity`:
+The end-to-end tests in `tests/e2e` build and start the whole Compose stack (`docker-compose.yml` with the `monitoring` profile) with the tiny bundles, then call it through the gateway as a client would: classify, detect, a queued batch job finished by the worker container, 401 without a key, 429 once the `free` tier's limit (set low for the run) is passed, `/api/v1/metrics` blocked with 403, and Prometheus showing the `ml-api` target as up (read through Grafana's datasource proxy). The run is isolated from a stack you already have, such as the Postgres that Part 1 training uses: it has its own Compose project name (`ml-e2e`, or `E2E_COMPOSE_PROJECT`), free host ports, and its own env file instead of `.env`, and it removes its containers and volumes (`down --volumes`) at the end, even when a test fails. It needs Docker with the Compose plugin and skips when Docker is not available:
 
 ```bash
-# after train/validate:
-make model-card ID=<model_uuid>
-# publish it:
-make model-card ID=<model_uuid> OUT=docs/model_cards
-# or:
-uv run python -m models.model_cli card --id <model_uuid> --out docs/model_cards/
+make test-e2e
 ```
 
-`make model-card SHIPPED=1` writes starter cards, without metrics, from the shipped configs. It overwrites the published cards in `docs/model_cards/` unless you pass `OUT`.
+GitHub Actions runs `make tests` as its own job ("Full test suite + coverage") on every PR, with the 90% gate enforced, and uploads `coverage.xml` and `htmlcov/` as the `coverage-report` artifact. To write those files locally after `make tests`, run `make coverage-files`. CI has no `datasets/`, so tests that need downloaded data are skipped there.
 
-Known limits always include CPU-dependent INT8 results and TensorRT skipped without a GPU; head-only fine-tune is noted when `freeze.backbone` was set.
-
-### Inference (`/api/v1/classify`, `/api/v1/detect`)
-
-> **The current API guide is [`docs/api/README.md`](docs/api/README.md)**: endpoints with `curl` examples through the gateway, API key tiers and rate limits, error codes, batch jobs, caching, fallbacks and model versions, plus the OpenAPI spec and a Postman collection. The notes below predate it.
-
-Thin image inference on the catalog API. Defaults to the unique active `production_ready` model of the matching type; pass form fields `model_id` or `name` (+ optional `alias`) to override. Uploads must be JPEG/PNG/WebP/BMP and ≤ 5 MiB. Each call uses `load_model` and writes a `predictions` row. Requires `X-API-Key` (same gate as other mutating routes). No auth tiers, rate-limit matrix, or Celery workers in this path.
+For a faster check of the [job rules](docs/lineage.md#rules-every-job-follows) (what GitHub Actions runs after `make lint`):
 
 ```bash
-# After validate has set production_ready for a classifier:
-curl -s -X POST http://127.0.0.1:8000/api/v1/classify \
-  -H "X-API-Key: ${API_KEY}" \
-  -F "file=@datasets/test_images/sample.jpg" \
-  -F "name=efficientnet_b0_tiny_imagenet" \
-  -F "idempotency_key=classify-1" | jq .
-
-curl -s -X POST http://127.0.0.1:8000/api/v1/detect \
-  -H "X-API-Key: ${API_KEY}" \
-  -F "file=@datasets/test_images/sample.jpg" \
-  -F "name=yolov8n_detection" | jq .
+make ci
 ```
 
-### Predictions (inference logs)
-
-After `make db-init` (creates the `predictions` table), log inference results keyed by catalog `model_id`. Retries with the same `idempotency_key` (or the same `(request_id, model_id)`) return the existing row instead of inserting a duplicate. Workers can call `models.db.predictions.log_prediction` without HTTP. `/api/v1/classify` and `/api/v1/detect` write through the same table.
-
-```bash
-curl -s -X POST http://127.0.0.1:8000/api/v1/catalog/predictions \
-  -H 'Content-Type: application/json' \
-  -H "X-API-Key: ${API_KEY}" \
-  -d '{"model_id":"<uuid>","idempotency_key":"req-1","prediction":{"label":3},"confidence":0.91,"latency_ms":12.5}' | jq .
-
-curl -s 'http://127.0.0.1:8000/api/v1/catalog/predictions?model_id=<uuid>' | jq .
-```
-
-### End-to-end checklist
-
-```bash
-make db-up && make db-init && make dataset-seed
-make api-up
-curl -s http://127.0.0.1:8000/health | jq .   # status, database, redis, models, warnings
-
-# Train inserts a model_records row (still logs MLflow as telemetry).
-make train CONFIG=configs/train/efficientnet_b0_tiny_imagenet.yml
-make optimize CONFIG=configs/optimize/efficientnet_b0_tiny_imagenet.yml
-make validate CONFIG=configs/validate/efficientnet_b0_tiny_imagenet.yml
-make model-list
-MODEL_ID=$(uv run python -m models.model_cli list --json | jq -r '.[0].id')
-
-curl -s -X POST http://127.0.0.1:8000/api/v1/classify \
-  -H "X-API-Key: ${API_KEY}" \
-  -F "file=@datasets/test_images/sample.jpg" \
-  -F "model_id=$MODEL_ID" \
-  -F "idempotency_key=e2e-classify-1" | jq .
-```
-
-## MLflow tracking (foundation)
-
-Experiment lineage uses [MLflow](https://mlflow.org/) Tracking + Model Registry for **observability**: run metadata, metrics, artifact blobs, and registered model **versions**. Postgres owns promotion aliases (`production_ready` / `challenger`) and evaluation rows. YAML under `configs/train/` and `configs/optimize/` remains the authoring interface for job knobs.
-
-Defaults live in [`configs/mlflow.yml`](configs/mlflow.yml):
-
-- Tracking DB: `sqlite:///models/mlflow/tracking.db`
-- Artifact root: `models/mlflow/artifacts`
-- Experiment name: `appliedcomputing-ml`
-
-Override with `MLFLOW_TRACKING_URI`, `MLFLOW_ARTIFACT_ROOT`, `MLFLOW_EXPERIMENT_NAME`, or `MLFLOW_CONFIG_PATH`. Helpers live in `models/mlflow_tracking/` (`configure_mlflow`, `start_run`, `register_checkpoint`, `resolve_model_uri`). Train/optimize must not set `production_ready`; only a passing validate (or A/B promote after a passing evaluation) will, and only in Postgres. Validate also logs `validation_passed` (`1`/`0`) on the run.
-
-`models/mlflow/` is gitignored. Train always logs/registers via `models.mlflow_tracking.stage_runs`; optimize always resolves a registry model and logs a `stage=optimize` run; validate re-scores on a locked eval set (`make validate CONFIG=...`).
+That suite loads every shipped job YAML under `configs/`, asserts unknown keys fail, checks transform golden hashes, and runs the CPU train smoke. A deliberately unknown YAML key or a silent transform-recipe edit fails CI.
 
 ## Development notes
 
