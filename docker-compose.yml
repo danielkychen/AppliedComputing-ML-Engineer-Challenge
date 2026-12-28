@@ -48,6 +48,7 @@ x-app-env: &app-env
   CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-}
   BATCH_INLINE_MAX_IMAGES: ${BATCH_INLINE_MAX_IMAGES:-}
   BATCH_RESULT_TTL_SECONDS: ${BATCH_RESULT_TTL_SECONDS:-}
+  BATCH_VISIBILITY_TIMEOUT_SECONDS: ${BATCH_VISIBILITY_TIMEOUT_SECONDS:-}
   # Serving (G3-G5). Bundles are mounted at the image's SERVING_MODELS_DIR.
   # One ONNX Runtime thread by default, to match the 1-CPU limit below.
   SERVING_INTRA_OP_NUM_THREADS: ${SERVING_INTRA_OP_NUM_THREADS:-1}
@@ -132,6 +133,9 @@ services:
       # freshly built image, so the worker never runs stale code.
       additional_contexts:
         ml-api: "service:ml-api"
+    # On SIGTERM Celery finishes the current job, then exits. Docker's default
+    # of 10 s would kill it halfway through a large batch.
+    stop_grace_period: 150s
     read_only: true
     tmpfs:
       - /tmp

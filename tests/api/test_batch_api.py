@@ -533,16 +533,23 @@ def test_batch_settings_defaults_and_overrides(
     monkeypatch.setenv("CELERY_RESULT_BACKEND", "redis://results:6379/1")
     monkeypatch.setenv("BATCH_INLINE_MAX_IMAGES", "4")
     monkeypatch.setenv("BATCH_RESULT_TTL_SECONDS", "60")
+    monkeypatch.setenv("BATCH_VISIBILITY_TIMEOUT_SECONDS", "90")
     custom = ApiSettings().batch
     assert (custom.broker_url, custom.result_backend) == (
         "redis://broker:6379/0",
         "redis://results:6379/1",
     )
     assert (custom.inline_max_images, custom.result_ttl_seconds) == (4, 60)
+    assert custom.visibility_timeout_seconds == 90
 
 
 @pytest.mark.parametrize(
-    "name", ["BATCH_INLINE_MAX_IMAGES", "BATCH_RESULT_TTL_SECONDS"]
+    "name",
+    [
+        "BATCH_INLINE_MAX_IMAGES",
+        "BATCH_RESULT_TTL_SECONDS",
+        "BATCH_VISIBILITY_TIMEOUT_SECONDS",
+    ],
 )
 def test_invalid_batch_settings_fail_at_load(
     monkeypatch: pytest.MonkeyPatch, name: str
@@ -560,7 +567,12 @@ def test_celery_app_reads_broker_from_settings() -> None:
     settings = ApiSettings(redis_url="redis://r:6379/0", batch_result_ttl_seconds=120)
     original = {
         key: celery_app.conf[key]
-        for key in ("broker_url", "result_backend", "result_expires")
+        for key in (
+            "broker_url",
+            "broker_transport_options",
+            "result_backend",
+            "result_expires",
+        )
     }
     try:
         configure_celery_app(celery_app, settings)
@@ -568,6 +580,7 @@ def test_celery_app_reads_broker_from_settings() -> None:
         assert celery_app.conf.result_backend == "redis://r:6379/0"
         assert celery_app.conf.result_expires == 120
         assert celery_app.conf.task_acks_late is True
+        assert celery_app.conf.broker_transport_options["visibility_timeout"] == 600
     finally:
         celery_app.conf.update(original)
 
