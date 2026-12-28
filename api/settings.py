@@ -369,6 +369,8 @@ class ApiSettings(BaseSettings):
         case_sensitive=False,
         env_file=None,
         populate_by_name=True,
+        # The input can hold API_KEY; keep it out of startup errors and logs.
+        hide_input_in_errors=True,
     )
 
     serving_models_dir: Path = Field(default=_DEFAULT_MODELS_DIR)
