@@ -74,7 +74,7 @@ make part1-report MODEL=yolov8n # copy the summaries into reports/part1/
 | [Lineage and catalog](docs/lineage.md) | Rules every job follows, the Postgres catalog, reproducing a run, MLflow |
 | [API guide](docs/api/README.md) | Endpoints, keys, rate limits, errors, batch jobs, versions, Postman |
 | [Serving bundles](serving/README.md) | Files the API loads |
-| [API load test](benchmarks/api_load_test.md) | How to load-test the API; its results are not filled in yet |
+| [API load test](benchmarks/api_load_test.md) | Throughput, latency and memory of the API under load, and how to reproduce them |
 
 ## Setup
 

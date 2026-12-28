@@ -115,6 +115,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Empty means any core. See ML_API_CPUSET in .env.example.
+    cpuset: "${ML_API_CPUSET:-}"
     deploy:
       resources:
         limits:
