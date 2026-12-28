@@ -25,7 +25,7 @@ curl -s http://localhost:8000/api/v1/classify -H "X-API-Key: <your API_KEY>" \
   -F file=@docs/api/sample.jpg
 ```
 
-`make demo` downloads the datasets and runs the whole training pipeline with small settings. The smoke models are barely trained, so expect poor predictions.
+`make demo` downloads about 1.5 GB of datasets and runs the whole training pipeline with small settings. The smoke models are barely trained, so expect poor predictions.
 
 > **If you already have fully trained models in the catalog,** `make demo` gives its smoke models the `production_ready` alias instead. `make benchmarks` then stops and says how to restore the full versions.
 
@@ -96,7 +96,7 @@ curl -s http://localhost:8000/api/v1/detect -H "X-API-Key: $API_KEY" \
 | `POST /api/v1/batch`, `GET /api/v1/batch/{job_id}` | Send many images, and poll a queued job |
 | `GET /api/v1/models`, `GET /api/v1/health` | Loaded models, and service health |
 
-Interactive docs are at `http://localhost:8000/docs`. The [API guide](docs/api/README.md) covers every endpoint, authentication, rate limits, errors and the Postman collection.
+Similarity search also needs an index, which `make similarity` builds ([how](docs/training_guide.md#similarity-search)). Interactive docs are at `http://localhost:8000/docs`. The [API guide](docs/api/README.md) covers every endpoint, authentication, rate limits, errors and the Postman collection.
 
 ## Benchmarks
 
@@ -265,6 +265,7 @@ The brief left some points open. This project assumes that:
 
 ## Known limitations
 
+- **The fully trained models are not in this repository.** The quickstart trains small smoke versions instead. The scores above come from full runs, which the [training guide](docs/training_guide.md) shows how to repeat.
 - **Accuracy is limited by short training.** The classifiers trained for two epochs, and YOLOv8n's score rests on 200 images.
 - **All measurements come from one laptop.** The best model format and the latency may differ on other CPUs.
 - **Scaling with replicas has not been measured.** The load test covers one API container.
