@@ -19,6 +19,7 @@ import yaml
 from prometheus_client.metrics import MetricWrapperBase
 
 from api.middleware import monitoring
+from api.routers import classification, detection, similarity
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MONITORING = _REPO_ROOT / "monitoring"
@@ -332,3 +333,18 @@ def test_grafana_provisioning_points_at_prometheus() -> None:
         if panel["type"] == "row":
             continue
         assert panel["datasource"]["uid"] == "${datasource}", panel["title"]
+
+
+def test_latency_queries_cover_every_inference_route() -> None:
+    routers = (classification.router, detection.router, similarity.router)
+    routes = {f"/api/v1{route.path}" for router in routers for route in router.routes}
+    exprs = [rule["expr"] for rule in _alert_rules()]
+    exprs += [expr for _, expr in _dashboard_queries(_dashboard())]
+    patterns = [
+        match.group(1)
+        for expr in exprs
+        if (match := re.search(r'route=~"([^"]+)"', expr))
+    ]
+    assert len(patterns) >= 2
+    for pattern in patterns:
+        assert {route for route in routes if re.fullmatch(pattern, route)} == routes

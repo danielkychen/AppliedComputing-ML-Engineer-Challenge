@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import psutil
 
 from models.optimization.formats import artifact_size_mb, file_size_mb
 
@@ -73,61 +74,26 @@ def _cpuinfo_text() -> str:
     info = cpuinfo.get_cpu_info()
     flags = " ".join(str(flag) for flag in info.get("flags") or [])
     model = str(info.get("brand_raw") or info.get("brand") or "")
-    cores = info.get("count")
-    lines = [f"model name\t: {model}", f"flags\t\t: {flags}"]
-    if cores is not None:
-        lines.append(f"cpu cores\t: {cores}")
-    return "\n".join(lines)
+    return f"model name\t: {model}\nflags\t\t: {flags}"
 
 
-def _parse_cpuinfo(text: str) -> tuple[str, int, set[str]]:
+def _parse_cpuinfo(text: str) -> tuple[str, set[str]]:
+    """Return the CPU model and its instruction-set flags."""
     model = ""
     flags: set[str] = set()
-    physical_ids: set[tuple[str, str]] = set()
-    cpu_cores: int | None = None
-    physical_id = "0"
-    core_id: str | None = None
-
-    def _flush_core() -> None:
-        nonlocal core_id
-        if core_id is not None:
-            physical_ids.add((physical_id, core_id))
-            core_id = None
-
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            _flush_core()
-            physical_id = "0"
-            continue
-        if ":" not in line:
-            continue
-        key, value = (part.strip() for part in line.split(":", 1))
-        key_l = key.lower()
-        if key_l in {"model name", "cpu model", "hardware"} and not model:
+    for line in text.splitlines():
+        key, _, value = (part.strip() for part in line.partition(":"))
+        key = key.lower()
+        if key in {"model name", "cpu model", "hardware"} and not model:
             model = value
-        elif key_l == "flags" or key_l == "features":
+        elif key in {"flags", "features"}:
             flags.update(value.lower().split())
-        elif key_l == "physical id":
-            physical_id = value
-        elif key_l == "core id":
-            core_id = value
-        elif key_l == "cpu cores" and cpu_cores is None:
-            try:
-                cpu_cores = int(value)
-            except ValueError:
-                pass
-    _flush_core()
+    return model or platform.processor() or platform.machine() or "unknown", flags
 
-    if physical_ids:
-        cores = len(physical_ids)
-    elif cpu_cores is not None:
-        cores = cpu_cores
-    else:
-        cores = os.cpu_count() or 1
-    if not model:
-        model = platform.processor() or platform.machine() or "unknown"
-    return model, cores, flags
+
+def _physical_core_count() -> int:
+    """Return the number of physical CPU cores (logical if undetectable)."""
+    return psutil.cpu_count(logical=False) or os.cpu_count() or 1
 
 
 def collect_benchmark_environment() -> dict[str, Any]:
@@ -137,7 +103,7 @@ def collect_benchmark_environment() -> dict[str, Any]:
         Mapping with CPU model, physical core count, AVX2 / AVX-512 / VNNI
         flags, ORT version and available execution providers.
     """
-    model, cores, flags = _parse_cpuinfo(_cpuinfo_text())
+    model, flags = _parse_cpuinfo(_cpuinfo_text())
     vnni = bool(
         flags
         & {
@@ -150,7 +116,7 @@ def collect_benchmark_environment() -> dict[str, Any]:
     avx512 = any(flag.startswith("avx512") for flag in flags)
     environment: dict[str, Any] = {
         "cpu_model": model,
-        "cpu_physical_cores": cores,
+        "cpu_physical_cores": _physical_core_count(),
         "avx2": "avx2" in flags,
         "avx512": avx512,
         "vnni": vnni,
@@ -228,12 +194,6 @@ def environment_from_mlflow_params(params: dict[str, Any]) -> dict[str, Any] | N
 def _median_ms(samples: list[float]) -> float:
     ordered = sorted(samples)
     return ordered[len(ordered) // 2]
-
-
-def _physical_core_count() -> int:
-    """Return the number of physical CPU cores."""
-    _model, cores, _flags = _parse_cpuinfo(_cpuinfo_text())
-    return cores
 
 
 def _session_options(*, intra_op_threads: int) -> Any:

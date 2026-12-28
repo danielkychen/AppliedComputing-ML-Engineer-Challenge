@@ -37,7 +37,6 @@ import argparse
 import gc
 import io
 import json
-import os
 import shutil
 import sys
 import tempfile
@@ -53,14 +52,22 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import psutil  # noqa: E402
 from PIL import Image  # noqa: E402
 
+from api.models.forms import DEFAULT_SIMILAR_K  # noqa: E402
 from api.services.inference_service import run_classify, run_detect  # noqa: E402
-from api.services.model_service import ModelService  # noqa: E402
+from api.services.model_service import (  # noqa: E402
+    ModelService,
+    SimilarityBundle,
+)
+from api.services.similarity_service import run_similar  # noqa: E402
 from api.settings import load_api_settings  # noqa: E402
 from models.optimization.formats import onnx_artifact_files  # noqa: E402
 from models.serving_metadata import METADATA_NAME  # noqa: E402
+from models.similarity.index import INDEX_MANIFEST_NAME  # noqa: E402
 from scripts import run_load_test  # noqa: E402
+from scripts.docker_peak_memory import PeriodicSampler  # noqa: E402
 from tests.performance.load_support import base_image_bytes  # noqa: E402
 
 _MIB = 1024**2
@@ -68,16 +75,8 @@ DEFAULT_RESULTS_DIR = REPO_ROOT / "benchmarks" / "load"
 
 
 def rss_bytes() -> int:
-    """Return this process's current resident set size in bytes.
-
-    Reads ``/proc/self/statm`` on Linux. Elsewhere it falls back to
-    :func:`peak_rss_bytes`, which is the best the standard library offers.
-    """
-    try:
-        resident_pages = int(Path("/proc/self/statm").read_text().split()[1])
-        return resident_pages * os.sysconf("SC_PAGE_SIZE")
-    except (OSError, ValueError, IndexError):
-        return peak_rss_bytes()
+    """Return this process's current resident set size in bytes."""
+    return psutil.Process().memory_info().rss
 
 
 def peak_rss_bytes() -> int:
@@ -124,7 +123,7 @@ def _delta(after: dict[str, float], before: dict[str, float], key: str) -> float
 
 
 def model_names(models_dir: Path) -> list[str]:
-    """Return serving model names that have at least one bundle version.
+    """Return serving model and similarity index names with a bundle version.
 
     Args:
         models_dir: ``SERVING_MODELS_DIR``.
@@ -135,7 +134,11 @@ def model_names(models_dir: Path) -> list[str]:
     if not models_dir.is_dir():
         return []
     return sorted(
-        {path.parent.parent.name for path in models_dir.glob(f"*/*/{METADATA_NAME}")}
+        {
+            path.parent.parent.name
+            for manifest in (METADATA_NAME, INDEX_MANIFEST_NAME)
+            for path in models_dir.glob(f"*/*/{manifest}")
+        }
     )
 
 
@@ -173,9 +176,13 @@ def onnx_disk_bytes(path: Path) -> int:
 def _warm_up(service: ModelService, image: Image.Image, runs: int) -> None:
     """Run ``runs`` inferences per loaded bundle with its default format."""
     for bundle in service.bundles:
-        run = run_classify if bundle.task == "classification" else run_detect
         for _ in range(runs):
-            run(bundle, image)
+            if isinstance(bundle, SimilarityBundle):
+                run_similar(bundle, image, k=DEFAULT_SIMILAR_K)
+            elif bundle.task == "classification":
+                run_classify(bundle, image)
+            else:
+                run_detect(bundle, image)
 
 
 def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
@@ -275,39 +282,6 @@ def profile_load(*, warmup: int = 3, image_side: int = 224) -> dict[str, Any]:
     }
 
 
-class MemorySampler:
-    """Record :func:`measure` on a background thread.
-
-    Args:
-        interval: Seconds between samples.
-    """
-
-    def __init__(self, interval: float) -> None:
-        self.interval = interval
-        self.timeline: list[dict[str, float]] = []
-        self._stop = threading.Event()
-        self._started = time.monotonic()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            sample = measure()
-            sample["t"] = round(time.monotonic() - self._started, 1)
-            self.timeline.append(sample)
-            self._stop.wait(self.interval)
-
-    def start(self) -> MemorySampler:
-        """Start sampling."""
-        self._thread.start()
-        return self
-
-    def stop(self) -> list[dict[str, float]]:
-        """Stop sampling and return the timeline."""
-        self._stop.set()
-        self._thread.join()
-        return self.timeline
-
-
 def _top_growth(
     before: tracemalloc.Snapshot, after: tracemalloc.Snapshot, limit: int
 ) -> list[dict[str, Any]]:
@@ -369,7 +343,12 @@ def profile_serve(args: argparse.Namespace) -> dict[str, Any]:
         time.sleep(0.2)
     startup = measure()
     startup_snapshot = tracemalloc.take_snapshot() if use_tracemalloc else None
-    sampler = MemorySampler(args.interval).start()
+    timeline: list[dict[str, float]] = []
+    sampler = PeriodicSampler(
+        lambda elapsed: timeline.append({**measure(), "t": round(elapsed, 1)}),
+        args.interval,
+    )
+    sampler.start()
     target_url = f"http://{args.host}:{args.port}"
     load_argv = [
         "--users",
@@ -386,7 +365,7 @@ def profile_serve(args: argparse.Namespace) -> dict[str, Any]:
     try:
         load_exit = run_load_test.main(load_argv)
     finally:
-        timeline = sampler.stop()
+        sampler.stop()
         after = measure()
         end_snapshot = tracemalloc.take_snapshot() if use_tracemalloc else None
         server.should_exit = True

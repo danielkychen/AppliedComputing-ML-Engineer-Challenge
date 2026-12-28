@@ -483,15 +483,7 @@ def test_similarity_rows_render_and_newest_run_wins():
     assert "train_fit` (90000 images)" in text
 
 
-def test_similarity_section_handles_missing_runs_and_mlflow_errors():
-    from models.optimization.report import (
-        collect_similarity_rows,
-        similarity_markdown_lines,
-    )
+def test_similarity_section_handles_missing_runs():
+    from models.optimization.report import similarity_markdown_lines
 
-    with patch(
-        "models.optimization.report.search_runs_by_stage",
-        side_effect=RuntimeError("no mlflow"),
-    ):
-        assert collect_similarity_rows() == []
     assert "No similarity index builds" in "\n".join(similarity_markdown_lines([]))

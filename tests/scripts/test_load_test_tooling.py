@@ -15,7 +15,11 @@ from scripts.docker_peak_memory import (
     parse_mem_usage,
     parse_size,
 )
-from tests.api.bundle_fixtures import write_bundle
+from tests.api.bundle_fixtures import (
+    TINY_SIMILARITY,
+    write_bundle,
+    write_similarity_bundle,
+)
 
 STATS_CSV = """\
 Type,Name,Request Count,Failure Count,Median Response Time,Average Response Time,\
@@ -363,6 +367,16 @@ def test_model_names_lists_models_with_bundles(tiny_models_dir: Path) -> None:
     assert profile_api_memory.model_names(tiny_models_dir / "missing") == []
 
 
+def test_profile_load_includes_similarity_indexes(tiny_models_dir: Path) -> None:
+    write_similarity_bundle(tiny_models_dir)
+
+    report = profile_api_memory.profile_load(warmup=1)
+
+    row = next(row for row in report["models"] if row["model"] == TINY_SIMILARITY)
+    assert row["formats"] == ["fp32", "int8"]
+    assert row["onnx_bytes"] > 0
+
+
 def test_profile_load_reports_each_model_and_total(
     tiny_models_dir: Path, tmp_path: Path
 ) -> None:
@@ -587,7 +601,6 @@ def test_profiler_imports_resource_lazily_and_survives_without_it(
     monkeypatch.setitem(sys.modules, "resource", None)
 
     assert profile_api_memory.peak_rss_bytes() == 0
-    assert profile_api_memory.rss_bytes() == 0
 
 
 def test_profile_load_copies_models_when_symlinks_fail(

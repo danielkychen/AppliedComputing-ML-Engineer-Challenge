@@ -157,6 +157,42 @@ class MemoryReport:
         return payload
 
 
+class PeriodicSampler:
+    """Run ``sample`` every ``interval`` seconds between start and stop.
+
+    Args:
+        sample: Takes one reading; gets the seconds since the start.
+        interval: Seconds to wait between readings.
+    """
+
+    def __init__(self, sample: Callable[[float], None], interval: float) -> None:
+        self._sample = sample
+        self._interval = interval
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._started = 0.0
+
+    @property
+    def elapsed(self) -> float:
+        """Seconds since :meth:`start`."""
+        return time.monotonic() - self._started
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._sample(self.elapsed)
+            self._stop.wait(self._interval)
+
+    def start(self) -> None:
+        """Start sampling on a daemon thread."""
+        self._started = time.monotonic()
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop sampling and wait for the last reading to finish."""
+        self._stop.set()
+        self._thread.join()
+
+
 class DockerMemorySampler:
     """Poll ``docker stats`` on a background thread and keep the peak.
 
@@ -178,13 +214,10 @@ class DockerMemorySampler:
         reader: Callable[[str], tuple[int, int]] | None = None,
     ) -> None:
         self.report = MemoryReport(container=container)
-        self._interval = interval
         self._reader = reader
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._started = 0.0
+        self._sampler = PeriodicSampler(self._sample, interval)
 
-    def _sample(self) -> None:
+    def _sample(self, elapsed: float) -> None:
         """Take one reading and fold it into the report."""
         reader = self._reader or read_container_memory
         try:
@@ -196,28 +229,17 @@ class DockerMemorySampler:
         report.samples += 1
         report.peak_bytes = max(report.peak_bytes or 0, used)
         report.limit_bytes = limit
-        elapsed = round(time.monotonic() - self._started, 1)
-        report.timeline_mib.append((elapsed, round(used / _MIB, 1)))
-
-    def _run(self) -> None:
-        """Sample until stopped."""
-        while not self._stop.is_set():
-            self._sample()
-            self._stop.wait(self._interval)
+        report.timeline_mib.append((round(elapsed, 1), round(used / _MIB, 1)))
 
     def start(self) -> DockerMemorySampler:
         """Start sampling on a daemon thread."""
-        self._started = time.monotonic()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+        self._sampler.start()
         return self
 
     def stop(self) -> MemoryReport:
         """Stop sampling, take a final reading and return the report."""
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join()
-        self._sample()
+        self._sampler.stop()
+        self._sample(self._sampler.elapsed)
         return self.report
 
     def __enter__(self) -> DockerMemorySampler:

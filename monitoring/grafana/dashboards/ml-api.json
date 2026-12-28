@@ -194,7 +194,7 @@
     {
       "type": "stat",
       "id": 4,
-      "title": "p95 latency (classify, detect)",
+      "title": "p95 latency (classify, detect, similar)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -248,7 +248,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route=~\"/api/v1/(classify|detect)\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route=~\"/api/v1/(classify|detect|similar)\"}[$__rate_interval])))",
           "instant": false
         }
       ],
