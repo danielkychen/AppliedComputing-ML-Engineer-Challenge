@@ -164,8 +164,15 @@ def _parse_positive_int(
     return parsed
 
 
-def _hash_api_key(raw_key: str) -> str:
-    """Return the SHA-256 hex digest of a plaintext API key."""
+def hash_api_key(raw_key: str) -> str:
+    """Return the SHA-256 hex digest of a plaintext API key.
+
+    Args:
+        raw_key: Plaintext key from the client or the ``API_KEY`` variable.
+
+    Returns:
+        Lowercase hex SHA-256 digest.
+    """
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
@@ -298,7 +305,7 @@ def build_api_key_store(
         mapping.update(parse_key_entries(path.read_text(), source=str(path)))
     legacy = (api_key or "").strip()
     if legacy:
-        mapping.setdefault(_hash_api_key(legacy), default_tier)
+        mapping.setdefault(hash_api_key(legacy), default_tier)
     return mapping
 
 
@@ -362,6 +369,8 @@ class ApiSettings(BaseSettings):
         case_sensitive=False,
         env_file=None,
         populate_by_name=True,
+        # The input can hold API_KEY; keep it out of startup errors and logs.
+        hide_input_in_errors=True,
     )
 
     serving_models_dir: Path = Field(default=_DEFAULT_MODELS_DIR)
