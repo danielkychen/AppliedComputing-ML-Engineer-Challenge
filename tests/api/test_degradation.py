@@ -13,7 +13,7 @@ from prometheus_client import REGISTRY
 
 from api.services.circuit_breaker import BreakerSettings, CircuitBreaker
 from api.services.health_service import build_health_report
-from api.settings import ApiSettings
+from api.settings import load_api_settings
 from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
@@ -303,14 +303,14 @@ def test_breaker_settings_load_from_env(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("SERVING_BREAKER_FAILURES", "3")
     monkeypatch.setenv("SERVING_BREAKER_WINDOW_SECONDS", "20")
     monkeypatch.setenv("SERVING_BREAKER_COOLDOWN_SECONDS", "7")
-    breaker = ApiSettings().serving.breaker
+    breaker = load_api_settings().serving.breaker
     assert breaker == BreakerSettings(
         failure_threshold=3, window_seconds=20.0, cooldown_seconds=7.0
     )
 
     monkeypatch.setenv("SERVING_BREAKER_FAILURES", "0")
     with pytest.raises(ValueError, match="SERVING_BREAKER_FAILURES"):
-        ApiSettings()
+        load_api_settings()
 
 
 # --- Format fallback ---------------------------------------------------------
