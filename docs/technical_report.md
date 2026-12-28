@@ -1,10 +1,14 @@
-# Part 1 technical report
+# Technical report
 
-Part 1 trains, optimises and validates three vision models on one laptop CPU: an Intel i7-7500U with two physical cores, AVX2, and neither AVX-512 nor VNNI. This report explains the choices and what the measurements showed.
+This project trains three vision models and serves them behind an API. Everything was built and measured on one laptop CPU: an Intel i7-7500U with two physical cores, AVX2, and neither AVX-512 nor VNNI. This report explains the choices and what the measurements showed.
+
+The first half covers the models: [why these three](#why-these-three-models), [training](#training), [optimisation](#optimisation) and [validation](#validation-drift-and-regression). The second half covers the service: [architecture](#serving-architecture), [failure handling](#handling-failures), [testing](#testing-strategy) and [scalability](#scalability).
 
 - **Serve the classifiers as FP32 ONNX.** INT8 costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1 points on this CPU.
 - **Serve YOLOv8n as INT8 ONNX.** It is 72% smaller than FP32, about as fast, and no less accurate.
 - **Unfreezing the last two backbone blocks beat training only the head** on both classifiers.
+- **One API container on one CPU core handles about 10 new images per second**, and every model answers in under one second at p95 with four users.
+- **The API keeps answering without Redis or Postgres.** Throughput with several replicas has not been measured.
 
 | Model | Data | Score | Format to serve | p50 latency, batch 1 |
 | --- | --- | ---: | --- | ---: |
@@ -114,6 +118,104 @@ These fixes don't close the gap. The most accurate ResNet-50 setting in the swee
 
 The corruptions tested were brightness, blur, noise and JPEG compression. The published drift runs report no drift, as they should: they compare images from the same evaluation split. They check the pipeline and say nothing about live traffic.
 
+## Serving architecture
+
+The [README](../README.md#architecture) has a diagram of the stack. Nginx receives all traffic and passes it to FastAPI, which runs the models in its own process. A Celery worker handles large batches, Redis holds shared short-lived state, and Postgres holds the model catalog and the prediction history.
+
+| Decision | Main reason | Cost |
+| --- | --- | --- |
+| Run ONNX Runtime inside the API process | No network hop, and no second service to run | Each API process keeps its own copy of every model |
+| Deliver models as [bundles](../serving/README.md), separate from the image | A new model needs no image build | Bundles load at startup, so a new one needs a restart |
+| Queue large batches with Celery on Redis | Long jobs don't hold a request open, and Redis is needed anyway | A dead worker's job waits for a timeout before it continues |
+| Put Nginx in front | One published port, limits per client address, and load balancing between replicas | One more container, and a single copy of it |
+| Keep the catalog in Postgres | Every prediction traces back to a model version, training run and dataset | A new model needs a catalog row as well as its bundle |
+
+**ONNX Runtime instead of PyTorch.** It is 1.5 to 2.6 times faster at batch 1 (see [Optimisation](#optimisation)). It also keeps PyTorch, MLflow and the training code out of the API image. A dedicated model server would add features such as request batching on a GPU, but this project has three models and no GPU.
+
+**Bundles.** A bundle holds the FP32 and INT8 graphs and a `metadata.json` with the input size, normalisation, class labels and default format. The API takes its preprocessing from that file, so serving can't drift from the settings the model was evaluated with. As a check on the whole path, 400 CIFAR-100 test images gave the same labels through the API as through the evaluation code ([load test](../benchmarks/api_load_test.md#setup)).
+
+**Batches.** Up to 8 images run inside the request. Larger batches, up to 100 images, are queued, and the client polls for results ([API guide](api/README.md#batch-jobs)). Small batches therefore need no polling and still work without Redis.
+
+**Redis for three jobs.** It holds the result cache, the rate-limit counters and the batch queue. One small service covers all three, and none of its data has to survive for good. The cost is that losing Redis affects all three at once, which the next section covers.
+
+**Security.** API keys can be configured as SHA-256 hashes only, and each key has a tier with its own rate limit. The API and worker containers run as a non-root user, and the production stack reads its secrets from files. The API has no TLS of its own, so production needs a proxy that adds it ([deployment guide](deployment.md#tls-and-client-addresses)).
+
+## Handling failures
+
+The rule is to give a correct answer in a reduced way when possible, and otherwise to fail fast with a clear error.
+
+| Failure | What happens |
+| --- | --- |
+| An INT8 graph fails | The request runs again on FP32 and is marked `degraded` |
+| A format fails 5 times in 60 seconds | A circuit breaker skips that format for 30 seconds, then tries one request |
+| No format of a model works | 503 with `Retry-After`, without waiting on the model |
+| Redis is down | Single images and small batches still work, without the cache. Each process counts rate limits on its own. Large batches get 503 |
+| Postgres is down | Models already looked up keep serving. Predictions are not recorded, and a metric counts the gaps |
+| A worker dies during a job | Another worker continues it 10 to 12 minutes later, and skips images that already have results |
+
+Sources: [API guide](api/README.md#fallbacks-and-degraded-health) and [deployment guide](deployment.md#scaling-the-batch-workers).
+
+- **FP32 is the safe format, so it never falls back to INT8.** That would swap a visible failure for a less accurate answer.
+- **The breaker counts failures in a time window.** A format that fails most of the time still trips it, even if some requests succeed. The `pybreaker` library counts consecutive failures, which would miss that case, so this one is hand-written ([code](../api/services/circuit_breaker.py)).
+- **Health checks stay green while the API can still answer.** `/health` returns 503 only when no model can serve. Otherwise, losing Redis would take every replica out of rotation at once.
+- **Rate limits have two layers.** Nginx limits each address to 20 requests per second before a request reaches Python. The API then applies the key's tier: 60, 600 or 6,000 requests a minute.
+- **The weak point is recovery time for batch jobs.** Redis can't tell a dead worker from a slow one, so the job waits for a 10-minute timeout. A shorter timeout would risk running a long job twice.
+
+## Testing strategy
+
+Each layer tests what the one below it can't. The [testing guide](testing.md) has the details.
+
+| Layer | Runs against | What it catches |
+| --- | --- | --- |
+| Unit | SQLite, a fake Redis and tiny ONNX models | Logic, input validation, fallbacks and the breaker |
+| Integration | Real Postgres, Redis and Celery | Migrations, stored predictions, shared limits, and a worker killed during a job |
+| End-to-end | The whole Compose stack, through Nginx | Images, networking, authentication and monitoring |
+| Performance | The API with tiny models | A broken load-test script, not slow code |
+
+GitHub Actions runs the first three on every pull request and requires 90% line coverage of `models` and `api`. The tests use tiny generated models, because the trained ones are not in the repository. That keeps them fast, but **CI can't see a drop in accuracy or speed**. Validation and regression checks cover accuracy when a model is trained, and the load test covers speed. Both are run by hand.
+
+## Scalability
+
+### What one container can do
+
+Four users sent requests without pausing to one API container pinned to one CPU core. The mix was classify, detect, similarity and small batches.
+
+| Traffic | Requests per second | p50 | p95 | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| Every image new | 9.65 | 410 ms | 850 ms | 0 |
+| Same images repeated | 34.45 | 35 ms | 450 ms | 0 |
+
+| Single new image | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| EfficientNet-B0 | 120 ms | 220 ms | 360 ms |
+| Similarity search | 200 ms | 280 ms | 320 ms |
+| ResNet-50 | 420 ms | 640 ms | 850 ms |
+| YOLOv8n | 570 ms | 840 ms | 1,000 ms |
+
+Source: [API load test](../benchmarks/api_load_test.md).
+
+- **Model time is the limit.** A cached answer skips the model and takes 19 to 36 ms, whichever model is asked.
+- **These times include waiting.** Four users share one core, so their requests compete for it. ResNet-50 takes 420 ms here, about 100 ms when requests come one at a time, and 52.8 ms in the earlier benchmark, which used both cores.
+- **The cache helps only when the same image comes back.** The repeated test is its best case, not a forecast.
+- **How the CPU is limited matters.** Docker's CPU limit alone gave 1.56 requests per second on this laptop, because the clock dropped from 3.5 to about 0.9 GHz. Pinning the container to one core fixed it. Other machines may not behave this way ([details](../benchmarks/api_load_test.md#cpu-limit-and-clock-speed)).
+
+### Growing beyond it
+
+**API replicas** hold no user data, so any of them can answer any request, and Nginx picks up new ones within 10 seconds. Restarting two replicas one at a time under steady traffic lost none of 760 requests ([deployment guide](deployment.md#update-a-model-or-the-code)).
+
+As a planning estimate, 50 new images per second would need 8 replicas with one core each. That uses 70% of the measured rate and assumes that throughput grows in step with cores, **which has not been tested**. These limits come next:
+
+| Limit | Why | What to do |
+| --- | --- | --- |
+| Memory | Each replica loads every model, and one container peaked at 1,200 MiB. The similarity index is the largest part | Raise the limit, or leave the index out where it isn't needed |
+| Postgres connections | Each process can open 15, and Postgres accepts 100 by default, so 6 processes are safe | Use smaller pools, or add PgBouncer |
+| Similarity search | It compares the query with all 90,000 stored images, so its cost grows with the index | Use an approximate index for much larger collections |
+| Single copies | Nginx, Redis and Postgres each run once, on one host | Use managed services and more than one host |
+
+**Batch workers** scale separately. Each takes one job at a time, and the API reports the number of waiting jobs, which is the signal for adding workers. Their throughput has not been measured.
+
+**Beyond one host**, the design maps to Kubernetes: a Deployment for the API that scales on CPU, and one for the workers that scales on queue length. The [deployment guide](deployment.md#mapping-to-kubernetes) lists each part. None of that mapping has been built.
+
 ## Limitations
 
 - **TensorRT was not built or measured.** The export code is there, but it needs an NVIDIA GPU and is skipped without one.
@@ -123,6 +225,8 @@ The corruptions tested were brightness, blur, noise and JPEG compression. The pu
 - **YOLOv8n's score rests on 200 images.** The whole sample is 1,000 images, and the best epoch was chosen on the same 200 that give the score. There is no score for the original pretrained weights, so the gain from fine-tuning is unknown.
 - **Training was short.** Two epochs fit the time available, and each recipe was run once, so the classifier results don't show variation between seeds. The winning recipe was picked on the split that gives the score, but the gaps are too large for that to change the outcome.
 - **Latency comes from one laptop.** Expect different numbers, and possibly a different best format, on other CPUs.
+- **Only one API container was load-tested.** Several replicas, the production stack and the batch workers were not.
+- **Nobody is notified of problems yet.** Prometheus evaluates alert rules for downtime, errors, latency, fallbacks and queue length, but nothing sends the alerts.
 
 ## Next steps
 
@@ -132,3 +236,5 @@ The corruptions tested were brightness, blur, noise and JPEG compression. The pu
 4. Train YOLOv8n on more of COCO, with separate images for choosing the epoch and for scoring.
 5. Calibrate YOLOv8n's drift monitor, and test drift detection on smaller windows closer to real traffic.
 6. Time both models in the same regression run, so that the latency check is a fair comparison.
+7. Load-test several replicas and the batch workers on a machine with more cores.
+8. Connect an Alertmanager, and add a command that copies one model into the production catalog.

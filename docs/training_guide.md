@@ -1,6 +1,6 @@
 # Training and validation guide
 
-How to run each Part 1 job: training, export and quantization, benchmarks, similarity search, and the validation checks. The [technical report](part1_technical_report.md) has the results and the reasons behind them, and [Lineage and catalog](lineage.md) has the rules every job follows.
+How to run each Part 1 job: training, export and quantization, benchmarks, similarity search, and the validation checks. The [technical report](technical_report.md) has the results and the reasons behind them, and [Lineage and catalog](lineage.md) has the rules every job follows.
 
 For a full run, use `make part1` with one model at a time. On the i7-7500U it took 2.5 hours for YOLOv8n, 7.6 for EfficientNet-B0 and 11 for ResNet-50:
 
