@@ -22,8 +22,8 @@ class ServingSettings:
 
     Attributes:
         models_dir: Root directory holding ``<name>/<version>/`` bundles.
-        intra_op_num_threads: ONNX Runtime ``intra_op_num_threads`` (0 keeps
-            the runtime default).
+        intra_op_num_threads: ONNX Runtime ``intra_op_num_threads`` (0 means one
+            per physical core).
         format_overrides: Per-model default format, overriding metadata.
         version_pins: Per-model default version. Models without a pin serve
             their newest loaded version by default.
@@ -114,8 +114,8 @@ def load_serving_settings() -> ServingSettings:
     Returns:
         Resolved models directory, ORT thread count, per-model format
         overrides and version pins. Missing variables use defaults:
-        ``serving/models``, ``0`` threads (ORT default), no format overrides
-        and no pins.
+        ``serving/models``, ``0`` threads (one per physical core), no format
+        overrides and no pins.
 
     Raises:
         ValueError: ``SERVING_INTRA_OP_NUM_THREADS`` is not a non-negative int,

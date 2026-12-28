@@ -156,6 +156,17 @@ def test_invalid_settings_raise_clear_error(
         load_api_settings()
 
 
+def test_settings_errors_do_not_show_the_api_key(
+    clear_api_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_API_KEY, "plaintext-secret")
+    monkeypatch.setenv(ENV_FORMAT_OVERRIDES, "yolov8n")
+    with pytest.raises(ValueError, match="SERVING_FORMAT_OVERRIDES") as error:
+        load_api_settings()
+    assert "plaintext-secret" not in str(error.value)
+    assert "plaintext-secret" not in str(error.value.__cause__)
+
+
 def test_blank_and_comment_only_values_use_defaults(
     clear_api_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

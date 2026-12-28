@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import shutil
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -461,3 +463,19 @@ def test_prediction_reads_require_api_key(
     # Dataset and model catalog listings stay open.
     assert datasets.status_code == 200
     assert catalog_models.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("setting", "cores", "expected"), [(0, 6, 6), (3, 6, 3), (0, None, 0)]
+)
+def test_session_thread_count_is_set_explicitly(
+    tmp_path: Path, setting: int, cores: int | None, expected: int
+) -> None:
+    # ORT pins its workers to cores only when the count is left at 0.
+    _write_classifier(tmp_path)
+    settings = replace(_settings(tmp_path), intra_op_num_threads=setting)
+    with patch("api.services.model_service.psutil.cpu_count", return_value=cores):
+        service = ModelService()
+        service.load_all(settings)
+    session = service.bundles[0].sessions["fp32"].session
+    assert session.get_session_options().intra_op_num_threads == expected

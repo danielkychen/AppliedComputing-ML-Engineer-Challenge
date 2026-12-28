@@ -359,12 +359,34 @@ def _artifact_accuracy(
     return pytorch_accuracy - drop
 
 
+class BenchmarkReportError(RuntimeError):
+    """The report was not written, to protect the results already there."""
+
+
+def _search_runs(
+    stage: str, *, settings: MlflowSettings | None = None
+) -> list[RunSummary]:
+    """Return ``stage`` runs from MLflow, newest first.
+
+    Raises:
+        BenchmarkReportError: MLflow can't be read. Treating that as "no runs"
+            would replace the published results with an empty report.
+    """
+    try:
+        return search_runs_by_stage(stage, settings=settings)
+    except Exception as exc:
+        raise BenchmarkReportError(
+            f"Could not read the {stage} runs from MLflow "
+            f"({type(exc).__name__}: {exc}). The report was not written."
+        ) from exc
+
+
 def _validate_runs_by_uri(
     *,
     settings: MlflowSettings | None = None,
 ) -> dict[str, list[RunSummary]]:
     grouped: dict[str, list[RunSummary]] = {}
-    for run in search_runs_by_stage(STAGE_VALIDATE, settings=settings):
+    for run in _search_runs(STAGE_VALIDATE, settings=settings):
         uri = _validate_model_uri(run)
         if uri is None:
             continue
@@ -504,10 +526,10 @@ def collect_mlflow_optimize_rows(
     replaced with another ``production_ready`` one are left out.
     """
     origins = provenance if provenance is not None else Provenance()
-    # search_runs_by_stage returns newest-first; first group write keeps latest.
+    # Runs come newest-first; first group write keeps latest.
     seen_groups: set[str] = set()
     rows: list[BenchmarkRow] = []
-    for run in search_runs_by_stage(STAGE_OPTIMIZE, settings=settings):
+    for run in _search_runs(STAGE_OPTIMIZE, settings=settings):
         run_rows = rows_from_optimize_run(run)
         if not run_rows:
             continue
@@ -536,10 +558,7 @@ def collect_rows(
     provenance: Provenance | None = None,
 ) -> list[BenchmarkRow]:
     """Collect optimize rows and join matching validate accuracy."""
-    try:
-        rows = collect_mlflow_optimize_rows(settings=settings, provenance=provenance)
-    except Exception:  # noqa: BLE001 — empty report is better than a crash
-        return []
+    rows = collect_mlflow_optimize_rows(settings=settings, provenance=provenance)
     return join_validate_accuracy(rows, settings=settings)
 
 
@@ -573,12 +592,8 @@ def collect_similarity_rows(
     settings: MlflowSettings | None = None,
 ) -> list[SimilarityRow]:
     """Load similarity runs from MLflow; the newest run wins per experiment."""
-    try:
-        runs = search_runs_by_stage(STAGE_SIMILARITY, settings=settings)
-    except Exception:  # noqa: BLE001 — the section is optional
-        return []
     rows: dict[str, SimilarityRow] = {}
-    for run in runs:
+    for run in _search_runs(STAGE_SIMILARITY, settings=settings):
         row = similarity_row_from_run(run)
         rows.setdefault(row.experiment, row)
     return [rows[name] for name in sorted(rows)]
@@ -1046,10 +1061,6 @@ def build_summary(
     }
 
 
-class BenchmarkReportError(RuntimeError):
-    """The report was not written, to protect the results already there."""
-
-
 def _is_smoke_run(run: RunSummary) -> bool:
     """True for ``*_smoke.yml`` jobs and the challenger configs made from them.
 
@@ -1076,13 +1087,7 @@ def _require_full_production_models(
     """
     if not provenance.models:
         return
-    try:
-        train_runs = search_runs_by_stage(STAGE_TRAIN, settings=settings)
-    except Exception as exc:
-        raise BenchmarkReportError(
-            "Could not read the training runs from MLflow to check for smoke "
-            f"models ({type(exc).__name__}: {exc}). The report was not written."
-        ) from exc
+    train_runs = _search_runs(STAGE_TRAIN, settings=settings)
     models_by_id = {model.model_id: model for model in provenance.models.values()}
     smoke_production: set[str] = set()
     full_names: set[str] = set()
@@ -1119,18 +1124,12 @@ def write_benchmark_report(
         - ``comparison.csv``
 
     Raises:
-        BenchmarkReportError: A smoke model replaced a full production model,
-            or that can't be checked; nothing is written.
+        BenchmarkReportError: MLflow can't be read, or a smoke model replaced a
+            full production model; nothing is written.
     """
-    try:
-        optimize_runs = search_runs_by_stage(STAGE_OPTIMIZE, settings=settings)
-    except Exception:  # noqa: BLE001 — report still writes empty outputs
-        optimize_runs = []
-
+    optimize_runs = _search_runs(STAGE_OPTIMIZE, settings=settings)
     provenance = load_provenance()
     _require_full_production_models(provenance, settings=settings)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
     rows = collect_rows(settings=settings, provenance=provenance)
     environment = collect_report_environment(settings=settings)
     similarity = collect_similarity_rows(settings=settings)
@@ -1143,6 +1142,8 @@ def write_benchmark_report(
         sources=sources,
     )
 
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
     summary_path = output_dir / "summary.json"
     markdown_path = output_dir / "comparison.md"
     csv_path = output_dir / "comparison.csv"

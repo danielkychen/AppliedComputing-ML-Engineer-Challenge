@@ -37,6 +37,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import psutil
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -132,14 +134,6 @@ def parse_stats_csv(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _total_ram_bytes() -> int | None:
-    """Return total physical RAM via ``sysconf``, else ``None`` (Windows)."""
-    try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    except (AttributeError, ValueError, OSError):
-        return None
-
-
 def machine_info() -> dict[str, Any]:
     """Describe the machine running the load test (no host name or user).
 
@@ -152,7 +146,6 @@ def machine_info() -> dict[str, Any]:
         support, ONNX Runtime version, total RAM and Python version.
     """
     environment = collect_benchmark_environment()
-    total = _total_ram_bytes()
     return {
         "os": f"{platform.system()} {platform.release()}",
         "cpu": environment["cpu_model"],
@@ -161,7 +154,7 @@ def machine_info() -> dict[str, Any]:
         "avx2": environment["avx2"],
         "vnni": environment["vnni"],
         "ort_version": environment["ort_version"],
-        "ram_gib": round(total / 1024**3, 1) if total else None,
+        "ram_gib": round(psutil.virtual_memory().total / 1024**3, 1),
         "python": platform.python_version(),
     }
 

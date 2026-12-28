@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import io
 import logging
+import sys
 from collections.abc import Iterator
 
 import pytest
+from PIL import Image
 
 from api.utils.logging import ACCESS_LOGGER_NAME, JsonFormatter, RequestIdFilter
 from tests.models.conftest import (  # noqa: F401
@@ -24,6 +26,18 @@ def _disable_result_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     between tests and runs. Cache tests (G10) opt back in.
     """
     monkeypatch.setenv("CACHE_ENABLED", "false")
+
+
+@pytest.fixture(autouse=True)
+def _use_pillows_own_image_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode uploads as the API image does, which has no Ultralytics.
+
+    Importing Ultralytics replaces ``Image.open`` for the whole process. Its
+    version tries to pip-install a HEIF plugin when a file is not an image.
+    """
+    patches = sys.modules.get("ultralytics.utils.patches")
+    if patches is not None:
+        monkeypatch.setattr(Image, "open", patches._image_open)
 
 
 @pytest.fixture

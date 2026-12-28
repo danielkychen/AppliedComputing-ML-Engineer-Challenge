@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import onnxruntime as ort
+import psutil
 
 from api.services.circuit_breaker import BreakerSettings, CircuitBreaker
 from api.services.serving_settings import ServingSettings, load_serving_settings
@@ -871,11 +872,18 @@ def _create_session(
     fmt: ModelFormat,
     intra_op_num_threads: int,
 ) -> BundleSession:
-    """Create one CPU ORT session for an ONNX graph."""
+    """Create one CPU ORT session for an ONNX graph.
+
+    ``0`` threads means one per physical core, set explicitly. ORT's own
+    default uses as many, but pins its workers to cores, and the calling
+    thread can then share a core with one: some processes ran 1.7x slower.
+    """
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    if intra_op_num_threads > 0:
-        so.intra_op_num_threads = int(intra_op_num_threads)
+    # psutil returns None where it can't tell; 0 keeps ORT's own default.
+    so.intra_op_num_threads = (
+        intra_op_num_threads or psutil.cpu_count(logical=False) or 0
+    )
     try:
         session = ort.InferenceSession(
             str(onnx_path),

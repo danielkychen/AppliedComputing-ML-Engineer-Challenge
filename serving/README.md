@@ -27,7 +27,7 @@ The API loads bundles from `SERVING_MODELS_DIR` (default `serving/models`) at
 startup. G2 always writes `default_format: fp32`. Override per model with
 `SERVING_FORMAT_OVERRIDES` (for example `yolov8n=int8`) so YOLO can serve INT8
 without rebuilding the bundle. `SERVING_INTRA_OP_NUM_THREADS` sets ONNX Runtime
-`intra_op_num_threads` (`0` keeps the runtime default).
+`intra_op_num_threads` (`0` means one per physical core).
 
 Several versions of one model can sit side by side under
 `serving/models/<name>/`. `GET /api/v1/models` lists each loaded model with its
