@@ -125,7 +125,7 @@ curl -s "$BASE/api/v1/classify" -H "X-API-Key: $API_KEY" \
 
 ```bash
 curl -s "$BASE/api/v1/detect" -H "X-API-Key: $API_KEY" \
-  -F file=@docs/api/sample.jpg -F model=yolov8n -F conf=0.3
+  -F file=@docs/api/sample.jpg -F model=yolov8n_detection -F conf=0.3
 ```
 
 Both return the model, `version` and `variant` (format) that answered, the
@@ -254,7 +254,7 @@ for one `task` (`classify` or `detect`) and one model
 
 ```bash
 curl -si "$BASE/api/v1/batch" -H "X-API-Key: $API_KEY" \
-  -F task=detect -F model=yolov8n -F files=@images.zip | grep -i '^location'
+  -F task=detect -F model=yolov8n_detection -F files=@images.zip | grep -i '^location'
 ```
 
 ```bash
@@ -280,7 +280,7 @@ size, load state and the validate metrics from its bundle
 - An unknown model or version returns 404 `model_not_found` listing what is
   loaded. Leaving out `model` when several models of the task are loaded
   returns 422 `validation_error`.
-- `SERVING_FORMAT_OVERRIDES` (for example `yolov8n=int8`) changes a model's
+- `SERVING_FORMAT_OVERRIDES` (for example `yolov8n_detection=int8`) changes a model's
   default format.
 
 ### Similarity indexes

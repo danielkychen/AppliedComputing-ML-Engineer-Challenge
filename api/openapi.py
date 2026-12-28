@@ -221,8 +221,8 @@ MODEL_UNAVAILABLE = ErrorExample.of(
     ModelUnavailable,
     summary="Every format of the version failed; wait Retry-After seconds",
     message=(
-        "yolov8n/1 cannot serve right now (int8 circuit breaker open for 30s; "
-        "fp32 circuit breaker open for 30s)"
+        "yolov8n_detection/1 cannot serve right now "
+        "(int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)"
     ),
 )
 INVALID_IMAGE = ErrorExample.of(
