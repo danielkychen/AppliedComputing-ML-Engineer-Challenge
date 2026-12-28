@@ -17,7 +17,13 @@ from models.db.tables.job_runs import JobRun
 from models.db.tables.models import ModelRecordCreate
 from models.db.tables.training_runs import TrainingRun
 from models.mlflow_tracking.client import configure_mlflow, start_run
-from models.mlflow_tracking.lineage import STAGE_TRAIN, lineage_tags
+from models.mlflow_tracking.lineage import (
+    STAGE_OPTIMIZE,
+    STAGE_SIMILARITY,
+    STAGE_TRAIN,
+    STAGE_VALIDATE,
+    lineage_tags,
+)
 from models.provenance import format_duration, load_provenance, short_sha
 
 _START = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
@@ -269,24 +275,35 @@ def test_benchmark_report_is_not_replaced_by_smoke_models(
     assert {row["model_uri"] for row in rows} == {"models:/demo/2"}
 
 
-def test_benchmark_report_needs_readable_training_runs(
+@pytest.mark.parametrize(
+    "unreadable", [STAGE_OPTIMIZE, STAGE_VALIDATE, STAGE_TRAIN, STAGE_SIMILARITY]
+)
+def test_benchmark_report_needs_readable_runs(
     catalog_db: Path,
     mlflow_env: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    unreadable: str,
 ) -> None:
-    """If smoke models can't be ruled out, the published report is kept."""
+    """An MLflow read error must not replace the published report."""
     from models.optimization import report
+    from tests.models.test_benchmarks_mlflow import _log_optimize
 
     _add_model("demo", 1, production=True)
+    _log_optimize(
+        experiment_name="demo_optimize",
+        export_dir=tmp_path / "export",
+        files={"model.onnx": {"size_mb": 1.0, "latency_ms_cpu": 1.0}},
+        model_uri="models:/demo/1",
+    )
     search = report.search_runs_by_stage
 
-    def fail_on_train(stage: str, **kwargs):
-        if stage == STAGE_TRAIN:
+    def fail_on_stage(stage: str, **kwargs):
+        if stage == unreadable:
             raise OSError("database is locked")
         return search(stage, **kwargs)
 
-    monkeypatch.setattr(report, "search_runs_by_stage", fail_on_train)
+    monkeypatch.setattr(report, "search_runs_by_stage", fail_on_stage)
     out = tmp_path / "out"
     with pytest.raises(report.BenchmarkReportError, match="database is locked"):
         report.write_benchmark_report(output_dir=out)

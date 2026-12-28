@@ -60,7 +60,7 @@ groups:
           histogram_quantile(
             0.95,
             sum by (le, route) (
-              rate(http_request_duration_seconds_bucket{route=~"/api/v1/(classify|detect)"}[5m])
+              rate(http_request_duration_seconds_bucket{route=~"/api/v1/(classify|detect|similar)"}[5m])
             )
           ) > 1
         for: 10m
