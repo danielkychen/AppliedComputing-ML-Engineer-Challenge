@@ -61,14 +61,14 @@ A request passes the gateway's per-address limit, then the API checks the key an
 | Decision | Why |
 | --- | --- |
 | Serve ONNX Runtime, not PyTorch | 1.5 to 2.6 times faster on this CPU with the same accuracy, and the API image needs no PyTorch |
-| FP32 for the classifiers, INT8 for YOLOv8n | INT8 costs the classifiers too much accuracy on this CPU ([why](docs/part1_technical_report.md#why-int8-hurts-the-classifiers)) |
+| FP32 for the classifiers, INT8 for YOLOv8n | INT8 costs the classifiers too much accuracy on this CPU ([why](docs/technical_report.md#why-int8-hurts-the-classifiers)) |
 | Models ship as [serving bundles](serving/README.md), mounted read-only | A new model needs no image rebuild, and every replica serves the same files |
 | Postgres is the source of truth for model versions | Every prediction traces back to a training run, dataset and commit ([lineage](docs/lineage.md)) |
 | Shared state lives in Redis and Postgres | API replicas hold no user data, so they can be added or restarted freely |
 | Keep answering when something fails | INT8 falls back to FP32, and single images are still served without Redis or Postgres ([fallbacks](docs/api/README.md#fallbacks-and-degraded-health)) |
 | API keys with tiers, not user accounts | Enough for service-to-service calls; only hashes are stored when `API_KEYS` is used |
 
-The [technical report](docs/part1_technical_report.md) covers model choice and optimisation, and the [deployment guide](docs/deployment.md) covers scaling.
+The [technical report](docs/technical_report.md) covers model choice, optimisation, architecture and scalability, and the [deployment guide](docs/deployment.md) covers scaling.
 
 ## Using the API
 
@@ -111,7 +111,7 @@ Similarity search also needs an index, which `make similarity` builds ([how](doc
 
 Latency is for one image on an Intel i7-7500U. For similarity search it covers the embedding only, not the index lookup.
 
-- **INT8 suits only YOLOv8n here.** On this CPU it costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1. The [report](docs/part1_technical_report.md#why-int8-hurts-the-classifiers) shows what was tried and what is known about the cause.
+- **INT8 suits only YOLOv8n here.** On this CPU it costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1. The [report](docs/technical_report.md#why-int8-hurts-the-classifiers) shows what was tried and what is known about the cause.
 - **All results are committed:** [benchmarks](benchmarks/comparison.md), and the validation, A/B, drift and regression reports for [ResNet-50](reports/part1/resnet50_cifar100/index.md), [EfficientNet-B0](reports/part1/efficientnet_b0_tiny_imagenet/index.md) and [YOLOv8n](reports/part1/yolov8n/index.md). Each names the MLflow run, model and commit behind it.
 
 ### API under load
@@ -193,7 +193,7 @@ GitHub Actions runs the first three on every pull request, with lint, image buil
 
 | Read more | |
 | --- | --- |
-| [Technical report](docs/part1_technical_report.md) | Model choice, training, INT8 findings, validation |
+| [Technical report](docs/technical_report.md) | Model choice, training, INT8 findings, validation, architecture, scalability |
 | [Model cards](docs/model_cards/) | Data, metrics, intended use and limits of each model |
 | [Training guide](docs/training_guide.md) | Datasets, configs and every training, export and validation job |
 | [Lineage and catalog](docs/lineage.md) | Rules every job follows, the Postgres catalog, reproducing a run, MLflow |
@@ -280,4 +280,4 @@ The brief left some points open. This project assumes that:
 4. Add an Alertmanager, rolling updates and a command that copies one model into the production catalog.
 5. Move to Kubernetes when one host is no longer enough.
 
-The technical report lists more [limitations](docs/part1_technical_report.md#limitations) and [next steps](docs/part1_technical_report.md#next-steps) for the models.
+The technical report lists more [limitations](docs/technical_report.md#limitations) and [next steps](docs/technical_report.md#next-steps).
