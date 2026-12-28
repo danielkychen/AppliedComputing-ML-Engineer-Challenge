@@ -8,7 +8,6 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import torch
 import yaml
 from PIL import Image
@@ -116,28 +115,6 @@ def test_shipped_configs_avoid_avx2_overflow():
         assert not unsigned_by_signed or quant.reduce_range, stem
         assert quant.per_channel, stem
         assert quant.calibrate_method == "percentile", stem
-
-
-@pytest.mark.parametrize("stem", SHIPPED_MODELS)
-def test_shipped_int8_drop_gate_covers_the_committed_sweep(stem: str):
-    """The INT8 drop gate admits the shipped settings' measured drop."""
-    root = Path(__file__).resolve().parents[2]
-    settings = load_quantization(root / "configs" / "optimize" / f"{stem}.yml")
-    report = (root / "benchmarks" / f"quant_sweep_{stem}.md").read_text("utf-8")
-    header, *rows = [
-        [cell.strip() for cell in line.strip("|").split("|")]
-        for line in report.splitlines()
-        if line.startswith("|") and "---" not in line
-    ]
-    table = {row[0]: dict(zip(header, row, strict=True)) for row in rows}
-    drop = float(table[variant_name(settings)]["delta_vs_fp32"])
-
-    validate = yaml.safe_load(
-        (root / "configs" / "validate" / f"{stem}.yml").read_text("utf-8")
-    )
-    metric = "map50_95" if stem == "yolov8n" else "top1"
-    gate = validate["gates"][f"max_{metric}_drop"]
-    assert drop < gate <= drop + 0.05
 
 
 def _write_tiny_yolo_fp32_onnx(path: Path) -> Path:

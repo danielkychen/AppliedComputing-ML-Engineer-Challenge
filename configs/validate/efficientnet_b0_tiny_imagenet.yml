@@ -32,18 +32,19 @@ eval:
   batch_size: 64
   num_workers: 4
 
+# Set from MLflow validate run 07da4087139c4108ad058ef2d362532d, the
+# production model (reports/part1/efficientnet_b0_tiny_imagenet/validate.md).
+# Margins: 2 points on top-1, top-5 and macro-F1, 0.03 on ECE, 0.1 on log loss
+# and 3 points on the INT8 drop. The comments give the measured values.
 gates:
-  min_top1: 0.20
-  min_top5: 0.40
-  min_macro_f1: 0.10
-  max_log_loss: 5.0
-  max_ece: 0.35
-  min_min_per_class_recall: 0.0
-  # Interim INT8 gate for E3; D3 replaces it with the drop E3 measures. The
-  # shipped INT8 settings (qdq_u8s8rr_pc1_percentile) lost 0.213 top-1 on 1,000
-  # images in benchmarks/quant_sweep_efficientnet_b0_tiny_imagenet.md. This adds
-  # about 3 points of margin. Dec 21 decision: accept the gap on AVX2 CPUs.
-  max_top1_drop: 0.25
+  min_top1: 0.506  # 0.5262
+  min_top5: 0.758  # 0.7787
+  min_macro_f1: 0.489  # 0.5095
+  max_log_loss: 2.30  # 2.1964
+  max_ece: 0.235  # 0.2048
+  # No per-class gate: the worst class got 1 of its 50 images right.
+  # INT8 loses this much on AVX2 CPUs without VNNI (accepted on Dec 21).
+  max_top1_drop: 0.25  # 0.2211
   # Optional efficiency gates (from linked optimize metrics):
   # max_latency_ms_cpu: 50.0
   # max_size_mb: 30.0
