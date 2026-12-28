@@ -115,21 +115,6 @@ def _parse_metrics(raw: Any) -> SimilarityMetricsConfig:
     return SimilarityMetricsConfig(recall_at=recall_at, map_at=map_at)
 
 
-def repo_relative(path: Path) -> str:
-    """Return ``path`` relative to the repo root, or unchanged if outside it.
-
-    Args:
-        path: Config path to show in the metrics JSON and model card.
-
-    Returns:
-        A POSIX path that doesn't reveal where the repo is checked out.
-    """
-    resolved = path.resolve()
-    if resolved.is_relative_to(_REPO_ROOT):
-        return resolved.relative_to(_REPO_ROOT).as_posix()
-    return str(path)
-
-
 def _resolve_optimize_path(value: Any) -> Path:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("optimize_config must be a path to an optimize YAML")

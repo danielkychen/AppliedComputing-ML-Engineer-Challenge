@@ -9,7 +9,8 @@ Job summaries stay under gitignored ``models/artifacts/`` so a rerun does
 not dirty the tree.
 
 ``make part1-report MODEL=…`` copies the small validate / A/B / drift /
-regression summaries into ``reports/part1/<model>/``.
+regression summaries into ``reports/part1/<model>/``. Smoke summaries go to
+``reports/part1/smoke/<model>/``, so they never replace the committed ones.
 
 ``--smoke`` (``make part1 SMOKE=1``) swaps every job YAML for its
 ``*_smoke.yml`` sibling so ``make demo`` can finish on a laptop CPU.
@@ -29,6 +30,18 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from models.mlflow_tracking.lineage import STAGE_TRAIN
+from models.optimization.report import (
+    collect_report_environment,
+    environment_header_lines,
+)
+from models.provenance import (
+    Provenance,
+    format_duration,
+    load_provenance,
+    short_sha,
+)
 
 SUPPORTED_MODELS = (
     "efficientnet_b0_tiny_imagenet",
@@ -61,6 +74,15 @@ _CHECK_REPORT_NAMES = {
     "ab-test": "ab_test_report.json",
     "regression": "regression_report.json",
 }
+
+# Report file → payload key that holds its outcome.
+_REPORT_OUTCOME_KEYS = {
+    "validate": "validation_passed",
+    "ab_test": "challenger_wins",
+    "drift": "drift_detected",
+    "regression": "regression_passed",
+}
+_MODEL_URI_KEYS = ("model_uri", "baseline_model_uri", "candidate_model_uri")
 
 Runner = Callable[[Sequence[str], Path], "CommandResult"]
 
@@ -563,8 +585,6 @@ def _load_json(path: Path) -> dict[str, Any]:
 def _markdown_for_summary(title: str, payload: dict[str, Any]) -> str:
     """Render a short Markdown summary from a job JSON payload."""
     keys = (
-        "mlflow_run_id",
-        "model_id",
         "model_uri",
         "validation_passed",
         "production_ready_uri",
@@ -576,6 +596,8 @@ def _markdown_for_summary(title: str, payload: dict[str, Any]) -> str:
         "candidate_model_uri",
     )
     lines = [f"# {title}", ""]
+    for key, value in payload.get("provenance", {}).items():
+        lines.append(f"- `{key}`: {value}")
     for key in keys:
         if key in payload and payload[key] is not None:
             lines.append(f"- `{key}`: {payload[key]}")
@@ -591,6 +613,86 @@ def _markdown_for_summary(title: str, payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _report_provenance(
+    stage: str,
+    payload: dict[str, Any],
+    provenance: Provenance,
+    machine: str | None,
+) -> dict[str, str]:
+    """Describe the job behind one summary: machine, run, commit, time, models.
+
+    ``validation_metrics.json`` is written before its MLflow run exists, so
+    the validate run is looked up by model instead.
+    """
+    run_id = payload.get("mlflow_run_id")
+    if run_id:
+        origin = provenance.runs.get(run_id)
+    else:
+        origin = provenance.latest_run(stage, payload.get("model_uri"))
+        run_id = origin.mlflow_run_id if origin else None
+    details = {
+        "machine": machine,
+        "run_id": run_id,
+        "git_sha": origin.git_sha if origin else None,
+        "wall_time": format_duration(origin.seconds) if origin else None,
+    }
+    for key in _MODEL_URI_KEYS:
+        details[key.replace("_uri", "_id")] = provenance.model_id(payload.get(key))
+    return {key: value for key, value in details.items() if value}
+
+
+def _index_markdown(
+    model: str,
+    payloads: dict[str, dict[str, Any]],
+    provenance: Provenance,
+    environment: dict[str, Any] | None,
+) -> str:
+    """Render ``index.md``: the machine, the four reports and their models."""
+    lines = [f"# Part 1 report: {model}", "", *environment_header_lines(environment)]
+    lines += [
+        "| report | outcome | MLflow run | git commit | wall time |",
+        "|---|---|---|---|---:|",
+    ]
+    uris: dict[str, None] = {}
+    for stage, payload in payloads.items():
+        details = payload["provenance"]
+        outcome_key = _REPORT_OUTCOME_KEYS[stage]
+        outcome = "yes" if payload.get(outcome_key) else "no"
+        lines.append(
+            f"| [{stage}]({stage}.md) | `{outcome_key}`: {outcome} "
+            f"| `{details.get('run_id', 'n/a')}` "
+            f"| {short_sha(details.get('git_sha'))} "
+            f"| {details.get('wall_time', 'n/a')} |"
+        )
+        uris.update(
+            dict.fromkeys(payload[k] for k in _MODEL_URI_KEYS if payload.get(k))
+        )
+    comparison = payloads["ab_test"]
+    roles = {
+        comparison.get("baseline_model_uri"): "baseline",
+        comparison.get("candidate_model_uri"): "challenger",
+    }
+    lines += [
+        "",
+        "| model | A/B role | catalog alias now | model_id | training run "
+        "| git commit | training time |",
+        "|---|---|---|---|---|---|---:|",
+    ]
+    for uri in sorted(uris):
+        origin = provenance.models.get(uri)
+        training = provenance.latest_run(STAGE_TRAIN, uri)
+        lines.append(
+            f"| `{uri}` | {roles.get(uri, 'n/a')} "
+            f"| {(origin.alias if origin else None) or 'none'} "
+            f"| {origin.model_id if origin else 'n/a'} "
+            f"| `{training.mlflow_run_id if training else 'n/a'}` "
+            f"| {short_sha(training.git_sha if training else None)} "
+            f"| {format_duration(training.seconds if training else None)} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def write_part1_report(
     model: str,
     *,
@@ -600,14 +702,18 @@ def write_part1_report(
 ) -> Path:
     """Copy validate / A/B / drift / regression summaries into ``reports/part1``.
 
+    Each copy gains a ``provenance`` block: the machine, MLflow run, git
+    commit, wall time and catalog model ids behind its numbers.
+
     Args:
         model: One of ``SUPPORTED_MODELS``.
         root: Repo root that holds job artifacts and configs.
-        dest_root: Optional override for the ``reports/part1`` parent.
+        dest_root: Optional override for the parent of ``<model>``.
         smoke: Read summaries from the ``*_smoke.yml`` output directories.
 
     Returns:
-        Destination directory ``reports/part1/<model>``.
+        Destination directory ``reports/part1/<model>``, or
+        ``reports/part1/smoke/<model>`` for a smoke run.
 
     Raises:
         FileNotFoundError: A required job config or summary JSON is missing.
@@ -642,19 +748,28 @@ def write_part1_report(
             "Missing Part 1 summaries (run `make part1` first): " + ", ".join(absent)
         )
 
-    dest = (dest_root if dest_root is not None else base / "reports" / "part1") / model
+    if dest_root is None:
+        dest_root = base / "reports" / "part1"
+        if smoke:
+            dest_root /= "smoke"
+    dest = dest_root / model
     dest.mkdir(parents=True, exist_ok=True)
-    index_lines = [f"# Part 1 report: {model}", ""]
+    provenance = load_provenance()
+    environment = collect_report_environment()
+    machine = environment.get("cpu_model") if environment else None
+    payloads: dict[str, dict[str, Any]] = {}
     for stage, source in sources.items():
         payload = _load_json(source)
-        json_name = f"{stage}.json"
-        md_name = f"{stage}.md"
-        (dest / json_name).write_text(json.dumps(payload, indent=2) + "\n")
-        (dest / md_name).write_text(_markdown_for_summary(f"{model} {stage}", payload))
-        run_id = payload.get("mlflow_run_id", "—")
-        index_lines.append(f"- [{stage}]({md_name}) · MLflow `{run_id}`")
-    index_lines.append("")
-    (dest / "index.md").write_text("\n".join(index_lines))
+        details = _report_provenance(stage, payload, provenance, machine)
+        payload = {"provenance": details, **payload}
+        payloads[stage] = payload
+        (dest / f"{stage}.json").write_text(json.dumps(payload, indent=2) + "\n")
+        (dest / f"{stage}.md").write_text(
+            _markdown_for_summary(f"{model} {stage}", payload)
+        )
+    (dest / "index.md").write_text(
+        _index_markdown(model, payloads, provenance, environment)
+    )
     return dest
 
 
@@ -849,7 +964,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--report",
         action="store_true",
-        help="Copy job summaries into reports/part1/<model>/ and exit.",
+        help="Copy job summaries into reports/part1/[smoke/]<model>/ and exit.",
     )
     parser.add_argument(
         "--smoke",

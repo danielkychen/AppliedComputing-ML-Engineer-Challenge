@@ -1,0 +1,94 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "57465d80d66d4313afe22ab2bb3fa936",
+    "git_sha": "2c9e6082577f7301a9be3fffdfe74d43c2cf992e",
+    "wall_time": "34 min 47 s",
+    "model_id": "96e6aa0e-dc20-4c5e-9d11-e0771b5a65a0"
+  },
+  "experiment": "resnet50_cifar100_validate",
+  "model_uri": "models:/resnet50_cifar100_head_only/3",
+  "registered_name": "resnet50_cifar100_head_only",
+  "version": "3",
+  "source_run_id": "ae847f5c73e543f18cafb6d98f749587",
+  "artifacts_scored": [
+    "pytorch",
+    "onnx",
+    "onnx_int8"
+  ],
+  "metrics": {
+    "pytorch": {
+      "min_per_class_recall": 0.48,
+      "macro_f1": 0.7843776386464415,
+      "log_loss": 0.7037486122495322,
+      "top5": 0.9614,
+      "top1": 0.784,
+      "macro_precision": 0.7874289951364258,
+      "weighted_f1": 0.7843776386464416,
+      "macro_recall": 0.784,
+      "ece": 0.013598491011691425
+    },
+    "onnx": {
+      "min_per_class_recall": 0.48,
+      "macro_f1": 0.7843776386464415,
+      "log_loss": 0.7037485794576209,
+      "top5": 0.9614,
+      "top1": 0.784,
+      "macro_precision": 0.7874289951364258,
+      "weighted_f1": 0.7843776386464416,
+      "macro_recall": 0.784,
+      "ece": 0.013598499889921472
+    },
+    "onnx_int8": {
+      "min_per_class_recall": 0.31,
+      "macro_f1": 0.740366149527324,
+      "log_loss": 0.8748764706039005,
+      "top5": 0.9429,
+      "top1": 0.7409,
+      "macro_precision": 0.7485973392224442,
+      "weighted_f1": 0.7403661495273239,
+      "macro_recall": 0.7409000000000002,
+      "ece": 0.014385310335416046
+    }
+  },
+  "drops": {
+    "onnx_top1_drop": 0.0,
+    "top1_drop": 0.04310000000000003,
+    "onnx_int8_top1_drop": 0.04310000000000003
+  },
+  "runtime": {
+    "model_onnx__size_mb": 90.60626792907715,
+    "size_mb": 90.60626792907715,
+    "model_onnx__latency_ms_cpu": 52.522767495247535,
+    "latency_ms_cpu": 52.522767495247535,
+    "model_int8_onnx__size_mb": 23.221449851989746,
+    "model_int8_onnx__latency_ms_cpu": 30.738321504031774
+  },
+  "gates": {
+    "passed": true,
+    "failures": [],
+    "checked": [
+      "top1",
+      "top5",
+      "macro_f1",
+      "log_loss",
+      "ece",
+      "min_per_class_recall",
+      "top1_drop"
+    ],
+    "thresholds": {
+      "min_top1": 0.2,
+      "min_top5": 0.4,
+      "min_macro_f1": 0.1,
+      "max_log_loss": 5.0,
+      "max_ece": 0.35,
+      "min_min_per_class_recall": 0.0,
+      "max_top1_drop": 0.13,
+      "max_latency_ms_cpu": null,
+      "max_size_mb": null,
+      "min_map50_95": null,
+      "max_map50_95_drop": null
+    }
+  },
+  "validation_passed": 1
+}

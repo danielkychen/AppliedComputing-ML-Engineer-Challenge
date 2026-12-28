@@ -34,9 +34,10 @@ from models.optimization.formats import (
     write_json,
 )
 from models.optimization.pipeline import run_optimize
+from models.provenance import repo_relative
 from models.serving_bundle import copy_onnx_bundle_file, preprocess_from_recipe
 from models.serving_metadata import BUNDLE_FP32_NAME, BUNDLE_INT8_NAME
-from models.similarity.config import SimilarityConfig, repo_relative
+from models.similarity.config import SimilarityConfig
 from models.similarity.embedder import EMBEDDING_OUTPUT_NAME, PENULTIMATE_NODE
 from models.similarity.index import SimilarityIndex
 from models.similarity.metrics import evaluate_retrieval

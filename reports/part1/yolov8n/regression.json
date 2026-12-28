@@ -1,0 +1,72 @@
+{
+  "provenance": {
+    "machine": "Intel(R) Core(TM) i7-7500U CPU @ 2.70GHz",
+    "run_id": "a2af04e9cb3f4cdbb98fbbccea66f659",
+    "git_sha": "2c9e6082577f7301a9be3fffdfe74d43c2cf992e",
+    "wall_time": "22 s",
+    "baseline_model_id": "4aa5b795-250b-428b-a3fa-791025f882be",
+    "candidate_model_id": "e1208336-5414-4229-bd29-f5cc6d4818ca"
+  },
+  "experiment": "yolov8n_regression",
+  "baseline_model_uri": "models:/yolov8n_detection/2",
+  "candidate_model_uri": "models:/yolov8n_detection/3",
+  "baseline_validate_run_id": "3827c74e3b944707872cd00f5f0903b9",
+  "baseline_metrics": {
+    "map50_95": 0.4109367011706932,
+    "size_mb": 12.090422630310059,
+    "latency_ms_cpu": 82.2324179998759
+  },
+  "candidate_metrics": {
+    "precision": 0.6901140529371812,
+    "recall": 0.5065800416111788,
+    "min_per_class_ap50": 0.0,
+    "map50": 0.578277312088209,
+    "map50_95": 0.41657685100127323,
+    "size_mb": 12.090422630310059,
+    "latency_ms_cpu": 80.30359349959326
+  },
+  "deltas": {
+    "delta_latency_ms_cpu": -1.9288245002826443,
+    "delta_map50_95": 0.005640149830580032,
+    "delta_size_mb": 0.0
+  },
+  "budgets": {
+    "max_top1_drop": null,
+    "max_macro_f1_drop": null,
+    "max_map50_95_drop": 0.02,
+    "max_ece_increase": null,
+    "max_latency_ratio": 1.25,
+    "max_size_mb_increase": 5.0
+  },
+  "regression_passed": 1,
+  "checks": [
+    {
+      "name": "map50_95_drop",
+      "baseline": 0.4109367011706932,
+      "candidate": 0.41657685100127323,
+      "value": -0.005640149830580032,
+      "budget": 0.02,
+      "failed": false,
+      "detail": "drop=-0.00564015 budget=0.02"
+    },
+    {
+      "name": "size_mb_increase",
+      "baseline": 12.090422630310059,
+      "candidate": 12.090422630310059,
+      "value": 0.0,
+      "budget": 5.0,
+      "failed": false,
+      "detail": "increase=0 budget=5.0"
+    },
+    {
+      "name": "latency_ratio",
+      "baseline": 82.2324179998759,
+      "candidate": 80.30359349959326,
+      "value": 0.976544232223774,
+      "budget": 1.25,
+      "failed": false,
+      "detail": "ratio=0.976544 budget=1.25"
+    }
+  ],
+  "mlflow_run_id": "a2af04e9cb3f4cdbb98fbbccea66f659"
+}
