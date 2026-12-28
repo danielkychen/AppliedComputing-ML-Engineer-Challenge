@@ -1,0 +1,263 @@
+# Deployment and scaling
+
+How to run the API in production with `docker-compose.prod.yml`, how to scale it, and how the same design maps to Kubernetes.
+
+## What gets deployed
+
+```mermaid
+flowchart LR
+    client[Client] -->|HTTPS| tls[Your TLS proxy]
+    tls -->|HTTP| gateway[gateway: Nginx]
+    gateway --> api[ml-api: 2 replicas]
+    api --> redis[(Redis)]
+    api --> pg[(Postgres)]
+    worker[worker: 2 replicas] --> redis
+    worker --> pg
+    bundles[(Bundles volume)] -.-> api
+    bundles -.-> worker
+    prom[Prometheus] -.-> api
+    grafana[Grafana] -.-> prom
+```
+
+Only the gateway publishes a port. Prometheus and Grafana are optional. The stack runs on **one Docker host** as its own Compose project, `ml-prod`, with its own volumes, so it never touches the local stack or the training database.
+
+With the default limits, the containers can use up to 3.5 CPUs and 4.4 GiB (5.4 GiB with the memory setting in step 2). Monitoring adds 1 CPU and 0.9 GiB.
+
+## Deploy
+
+You need Docker with Compose and Buildx, and a checkout of this repository that contains the bundles to serve in `serving/models/` ([how to build them](../serving/README.md)). Run every command from the repository root.
+
+The steps use this shortcut:
+
+```bash
+alias prod='docker compose -p ml-prod -f docker-compose.yml -f docker-compose.prod.yml'
+```
+
+**1. Create the secrets.** `secrets/` is gitignored. The containers run as other users, so the files must be readable by everyone; the folder itself is not.
+
+```bash
+mkdir -m 700 secrets
+openssl rand -hex 32 | tr -d '\n' > secrets/postgres_password
+openssl rand -hex 32 | tr -d '\n' > secrets/grafana_admin_password
+```
+
+Choose an API key, keep it somewhere safe, and store only its hash:
+
+```bash
+read -rs KEY
+printf '%s:internal\n' "$(printf %s "$KEY" | sha256sum | cut -d' ' -f1)" > secrets/api_keys
+chmod 644 secrets/*
+```
+
+**2. Set the options** in `.env`. For the three trained models and the similarity index, start with:
+
+```
+SERVING_FORMAT_OVERRIDES=yolov8n_detection=int8
+ML_API_MEMORY=1536M
+```
+
+The default of 1,024 MiB per API replica is too tight with the similarity index: the [load test](../benchmarks/api_load_test.md#container) reached it. Without the index, the default leaves more room.
+
+**3. Copy the bundles** into the production volume:
+
+```bash
+make prod-bundles
+```
+
+**4. Copy the catalog.** The production database starts empty, and classify and detect return 404 for a model that isn't in the catalog. Copy it from the training database before the API first starts. Keep dumps outside the repository, so they can't be committed:
+
+```bash
+mkdir -p -m 700 ~/ml-backups
+docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/ml-backups/catalog.dump
+prod up -d --wait postgres
+prod exec -T postgres sh -c 'pg_restore --no-owner --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ~/ml-backups/catalog.dump
+```
+
+**5. Start the stack.** Add `COMPOSE_PROFILES=monitoring` in front for Prometheus and Grafana.
+
+```bash
+make prod-up
+```
+
+**6. Check it.** `status` should be `ok`, and the second command should list every model.
+
+```bash
+curl -s http://localhost:8000/health
+curl -s http://localhost:8000/api/v1/models
+```
+
+`make prod-down` stops the stack and keeps its data.
+
+### TLS and client addresses
+
+The gateway serves plain HTTP. Put a load balancer or reverse proxy that terminates TLS in front of it, and don't expose the gateway's port directly.
+
+The gateway also limits each client address to 20 requests per second, with bursts of 40. Behind a proxy, every request appears to come from the proxy, so **all clients would share that one limit**. Tell Nginx to trust the proxy, in the `http` block of `docker/gateway/nginx.conf`:
+
+```nginx
+set_real_ip_from 10.0.0.0/8;   # your proxy's address range
+real_ip_header   X-Forwarded-For;
+```
+
+## Configuration and secrets
+
+[`.env.example`](../.env.example) describes every setting. These matter most in production:
+
+| Setting | Production default | Purpose |
+| --- | --- | --- |
+| `ML_API_REPLICAS`, `WORKER_REPLICAS` | 2, 2 | Number of containers |
+| `ML_API_CPUS`, `ML_API_MEMORY` | 0.75, 1,024 MiB | Limits per API replica |
+| `WORKER_CPUS`, `WORKER_MEMORY` | 0.5, 768 MiB | Limits per worker |
+| `ML_API_CPUSET` | Any core | Cores that all API replicas share ([why](../benchmarks/api_load_test.md#cpu-limit-and-clock-speed)) |
+| `RATE_LIMIT_TIERS` | 60, 600 and 6,000 a minute | Limits for free, pro and internal keys |
+| `SERVING_VERSION_PINS` | Newest version | Model version to serve by default |
+| `SECRETS_DIR` | `./secrets` | Folder with the secret files |
+| `GATEWAY_PORT` | 8000 | Published port |
+
+Secrets reach the containers as files, never as environment variables:
+
+- **API keys:** the file holds hashes only. Restart `ml-api` after changing it.
+- **Postgres password:** used only when the database volume is first created. To change it later, run `ALTER ROLE` in Postgres as well as editing the file.
+- **Back up `secrets/` separately.** It isn't in git or in the database dump.
+
+## Update a model or the code
+
+**New bundles:** bundles load at startup, so copy them and restart one replica at a time. Wait until `prod ps` shows the first as healthy before restarting the next.
+
+```bash
+make prod-bundles
+docker restart ml-prod-ml-api-1
+docker restart ml-prod-ml-api-2
+prod restart -t 150 worker
+```
+
+In a test under steady traffic, restarting the API replicas this way lost none of 760 requests.
+
+`-t 150` gives a worker time to finish its current job. **Without it, Docker stops the worker after 10 seconds, and an unfinished job stays at `running` for an hour** ([why](#scaling-the-batch-workers)).
+
+A new model version also needs its row in the production catalog. There is no command yet that copies one model across. Restoring a full dump again would replace the prediction history that production has recorded since.
+
+**New code:** let the workers finish with `prod stop -t 150 worker`, then run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run when the API starts, and a lock stops replicas from running them at the same time.
+
+**Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`.
+
+## Scaling the API
+
+API replicas hold no user data, so any replica can answer any request. Shared state lives elsewhere:
+
+| State | Where | If it is down |
+| --- | --- | --- |
+| Rate limits | Redis | Each process counts on its own |
+| Result cache | Redis | Every request runs the model |
+| Batch jobs, progress and results | Redis | Small batches still run inside the request; larger ones can't be queued |
+| Model catalog, prediction history | Postgres | Models already looked up keep serving, but predictions aren't recorded |
+| Models | Bundles volume, read-only | Already in memory |
+
+To add replicas, set `ML_API_REPLICAS` in `.env` and run `make prod-up`. The gateway looks up the replicas again every 10 seconds, and Prometheus every 30.
+
+### How many replicas
+
+The [load test](../benchmarks/api_load_test.md) measured **one replica on one CPU core** of an i7-7500U laptop, with four users and a mix of classify, detect, similar and batch requests:
+
+| Traffic | Requests per second | p95 |
+| --- | ---: | ---: |
+| Every image new | 9.65 | 850 ms |
+| Repeated images, answered from the cache | 34.45 | 450 ms |
+
+As a starting point, plan for 70% of the measured rate, so there is room for peaks:
+
+> replicas = peak requests per second ÷ (9.65 × 0.7), rounded up
+
+For 50 new images per second, that gives 8 replicas with one core each. This assumes that throughput grows in step with cores, which hasn't been tested. A replica at the production default of 0.75 CPU will do less than the measured rate, so run `make load-test` on the real hardware before relying on these numbers.
+
+### Limits to raise as you grow
+
+- **CPU cores:** give each replica its own core. More replicas than cores only adds waiting. If the measured rate is far below one core's worth, check for [CPU throttling](../benchmarks/api_load_test.md#cpu-limit-and-clock-speed).
+- **Memory:** every replica loads its own copy of the models. The load test peaked at 1,200 MiB per container, and the similarity index is the largest part. The same is true of each extra Uvicorn worker (`UVICORN_WORKERS`), so replicas are simpler: they also fail independently.
+- **Postgres connections:** each API or worker process can open up to 15 connections (`configs/database.yml`: pool of 5 plus 10 overflow), and Postgres accepts 100 by default. That is safe for **6 processes in total**. Beyond that, lower the pool, raise `max_connections`, or add PgBouncer.
+- **Gateway limit:** 20 requests per second per client address. Raise it in `nginx.conf` if one client needs more.
+- **Key limits:** a pro key's 600 requests a minute is about what one replica can handle for new images.
+
+## Scaling the batch workers
+
+Batches of up to 8 images run inside the request. Larger ones, up to 100 images, go to a queue in Redis, and each worker container processes one job at a time.
+
+The API exports the number of waiting jobs as `batch_queue_depth`. The `BatchQueueBacklog` alert fires when more than 50 jobs wait for 10 minutes. To add workers, set `WORKER_REPLICAS` and run `make prod-up`.
+
+- Add workers when the queue keeps growing, not after one spike.
+- If a worker dies during a job, the job isn't lost, but it waits. Redis hands it to another worker only after Celery's default timeout of one hour, and that worker skips the images that already have results. Until then, the job shows as `running`, and `batch_queue_depth` doesn't count it.
+- Workers don't load the similarity index, so they need less memory than API replicas.
+- Worker throughput hasn't been measured, so watch the queue instead of planning from a number.
+
+## Beyond one host
+
+`docker-compose.prod.yml` is for a single host. It has one gateway, one Redis and one Postgres, so losing the host stops the service. Its internal network has no route out, so it can't use a managed Redis or Postgres without changes. When you need more than one host, move to Kubernetes or a similar platform.
+
+### Mapping to Kubernetes
+
+Nothing here has been built or tested; it shows how the pieces carry over.
+
+| Compose | Kubernetes |
+| --- | --- |
+| `gateway`, TLS proxy | Ingress with TLS and rate limits |
+| `ml-api` replicas | Deployment and Service, with readiness on `/health` |
+| `ML_API_REPLICAS` | HorizontalPodAutoscaler on CPU |
+| `worker` replicas | Deployment, scaled on `batch_queue_depth` with KEDA |
+| `redis`, `postgres` | Managed services, or StatefulSets with persistent volumes |
+| Bundles volume | Read-only volume, or an init container that downloads the bundles from object storage |
+| `secrets/` files | Secrets mounted as files at the same paths |
+| CPU and memory limits | Resource requests and limits |
+| Migrations at startup | A Job that runs before the rollout |
+| Prometheus and Grafana | Prometheus Operator with a ServiceMonitor |
+
+- **Readiness and liveness:** `/health` returns 503 only when no model can serve, so a replica that has lost Redis or Postgres stays in rotation. Use a plain TCP check for liveness, so that a model fault doesn't cause a restart loop.
+- **CPU limits:** Kubernetes enforces them the same way as Docker, by pausing the container. For whole, dedicated cores, use the static CPU manager policy with equal whole-number CPU requests and limits.
+- **Metrics:** keep `/api/v1/metrics` off the Ingress. The gateway blocks it today.
+
+## Backups
+
+| Data | Where | What to do |
+| --- | --- | --- |
+| Catalog and prediction history | `ml-prod_pgdata` volume | Dump it daily, and keep copies off the host |
+| Queued jobs, cache, rate limits | `ml-prod_redisdata` volume | No backup needed; losing it loses unfinished jobs and recent batch results |
+| Bundles | `ml-serving-bundles` volume | Rebuild them, or copy `serving/models/` |
+| Secrets | `secrets/` | Keep a copy in a password manager |
+
+Dump the production database:
+
+```bash
+prod exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/ml-backups/"ml-prod-$(date +%F).dump"
+```
+
+To restore, start with an empty database volume and use the `pg_restore` command from step 4 of [Deploy](#deploy). Test a restore before you need one.
+
+## Monitoring
+
+Start the stack with `COMPOSE_PROFILES=monitoring`. Prometheus scrapes every API replica and evaluates the rules in [`alerts.yml`](../monitoring/prometheus/alerts.yml): instances down, error rate, latency, model fallbacks and queue backlog.
+
+- **Alerts don't notify anyone yet.** Connect an Alertmanager to send them.
+- **Grafana isn't published.** To reach it, save this as `grafana-local.yml` on the host:
+
+  ```yaml
+  services:
+    grafana:
+      ports: !override
+        - "127.0.0.1:3000:3000"
+  ```
+
+  Then add it to the command, and open an SSH tunnel from your machine:
+
+  ```bash
+  prod -f grafana-local.yml --profile monitoring up -d grafana
+  ```
+
+  ```bash
+  ssh -L 3000:127.0.0.1:3000 <host>
+  ```
+
+## Known limits
+
+- The full production stack has been run with the real models, but not load-tested. The measured numbers come from one API replica.
+- A batch job interrupted by a worker crash or a forced stop waits an hour before it continues.
+- There is no rolling update, and no command to copy a single model into the production catalog.
+- Redis, Postgres and the gateway each run as a single copy.
