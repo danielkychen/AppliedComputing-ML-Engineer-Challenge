@@ -269,6 +269,30 @@ def test_benchmark_report_is_not_replaced_by_smoke_models(
     assert {row["model_uri"] for row in rows} == {"models:/demo/2"}
 
 
+def test_benchmark_report_needs_readable_training_runs(
+    catalog_db: Path,
+    mlflow_env: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If smoke models can't be ruled out, the published report is kept."""
+    from models.optimization import report
+
+    _add_model("demo", 1, production=True)
+    search = report.search_runs_by_stage
+
+    def fail_on_train(stage: str, **kwargs):
+        if stage == STAGE_TRAIN:
+            raise OSError("database is locked")
+        return search(stage, **kwargs)
+
+    monkeypatch.setattr(report, "search_runs_by_stage", fail_on_train)
+    out = tmp_path / "out"
+    with pytest.raises(report.BenchmarkReportError, match="database is locked"):
+        report.write_benchmark_report(output_dir=out)
+    assert not out.exists()
+
+
 def test_part1_report_lists_runs_models_and_commits(
     catalog_db: Path, mlflow_env: Path, tmp_path: Path
 ) -> None:

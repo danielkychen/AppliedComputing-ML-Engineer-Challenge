@@ -1046,8 +1046,8 @@ def build_summary(
     }
 
 
-class SmokeProductionError(RuntimeError):
-    """A smoke-run model holds ``production_ready`` in place of a full one."""
+class BenchmarkReportError(RuntimeError):
+    """The report was not written, to protect the results already there."""
 
 
 def _is_smoke_run(run: RunSummary) -> bool:
@@ -1060,7 +1060,7 @@ def _is_smoke_run(run: RunSummary) -> bool:
 
 
 def _require_full_production_models(
-    train_runs: list[RunSummary], provenance: Provenance
+    provenance: Provenance, *, settings: MlflowSettings | None = None
 ) -> None:
     """Refuse to report a smoke model as production when a full one exists.
 
@@ -1071,8 +1071,18 @@ def _require_full_production_models(
     smoke models passes.
 
     Raises:
-        SmokeProductionError: A smoke version replaced a full one.
+        BenchmarkReportError: A smoke version replaced a full one, or the
+            training runs that would show it can't be read.
     """
+    if not provenance.models:
+        return
+    try:
+        train_runs = search_runs_by_stage(STAGE_TRAIN, settings=settings)
+    except Exception as exc:
+        raise BenchmarkReportError(
+            "Could not read the training runs from MLflow to check for smoke "
+            f"models ({type(exc).__name__}: {exc}). The report was not written."
+        ) from exc
     models_by_id = {model.model_id: model for model in provenance.models.values()}
     smoke_production: set[str] = set()
     full_names: set[str] = set()
@@ -1087,7 +1097,7 @@ def _require_full_production_models(
             smoke_production.add(model.name)
     replaced = sorted(smoke_production & full_names)
     if replaced:
-        raise SmokeProductionError(
+        raise BenchmarkReportError(
             f"A smoke run holds production_ready for: {', '.join(replaced)}. "
             "The report was not written, so the full-run results are kept. Find "
             "the full version with `python -m models.model_cli list --name "
@@ -1109,18 +1119,16 @@ def write_benchmark_report(
         - ``comparison.csv``
 
     Raises:
-        SmokeProductionError: A smoke model replaced a full production model;
-            nothing is written.
+        BenchmarkReportError: A smoke model replaced a full production model,
+            or that can't be checked; nothing is written.
     """
     try:
         optimize_runs = search_runs_by_stage(STAGE_OPTIMIZE, settings=settings)
-        train_runs = search_runs_by_stage(STAGE_TRAIN, settings=settings)
     except Exception:  # noqa: BLE001 — report still writes empty outputs
         optimize_runs = []
-        train_runs = []
 
     provenance = load_provenance()
-    _require_full_production_models(train_runs, provenance)
+    _require_full_production_models(provenance, settings=settings)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     rows = collect_rows(settings=settings, provenance=provenance)

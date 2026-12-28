@@ -11,7 +11,7 @@ import argparse
 import json
 import sys
 
-from models.optimization.report import SmokeProductionError, write_benchmark_report
+from models.optimization.report import BenchmarkReportError, write_benchmark_report
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         result = write_benchmark_report(output_dir=args.output_dir)
-    except SmokeProductionError as exc:
+    except BenchmarkReportError as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print("Benchmarks report written.")
