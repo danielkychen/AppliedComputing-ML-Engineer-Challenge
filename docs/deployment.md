@@ -128,12 +128,16 @@ Secrets reach the containers as files, never as environment variables:
 make prod-bundles
 docker restart ml-prod-ml-api-1
 docker restart ml-prod-ml-api-2
-prod restart worker
+prod restart -t 150 worker
 ```
+
+In a test under steady traffic, restarting the API replicas this way lost none of 760 requests.
+
+`-t 150` gives a worker time to finish its current job. **Without it, Docker stops the worker after 10 seconds, and an unfinished job stays at `running` for an hour** ([why](#scaling-the-batch-workers)).
 
 A new model version also needs its row in the production catalog. There is no command yet that copies one model across. Restoring a full dump again would replace the prediction history that production has recorded since.
 
-**New code:** run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run when the API starts, and a lock stops replicas from running them at the same time.
+**New code:** let the workers finish with `prod stop -t 150 worker`, then run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run when the API starts, and a lock stops replicas from running them at the same time.
 
 **Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`.
 
@@ -146,7 +150,7 @@ API replicas hold no user data, so any replica can answer any request. Shared st
 | Rate limits | Redis | Each process counts on its own |
 | Result cache | Redis | Every request runs the model |
 | Batch jobs, progress and results | Redis | Small batches still run inside the request; larger ones can't be queued |
-| Model catalog, prediction history | Postgres | Models already looked up keep serving |
+| Model catalog, prediction history | Postgres | Models already looked up keep serving, but predictions aren't recorded |
 | Models | Bundles volume, read-only | Already in memory |
 
 To add replicas, set `ML_API_REPLICAS` in `.env` and run `make prod-up`. The gateway looks up the replicas again every 10 seconds, and Prometheus every 30.
@@ -181,7 +185,7 @@ Batches of up to 8 images run inside the request. Larger ones, up to 100 images,
 The API exports the number of waiting jobs as `batch_queue_depth`. The `BatchQueueBacklog` alert fires when more than 50 jobs wait for 10 minutes. To add workers, set `WORKER_REPLICAS` and run `make prod-up`.
 
 - Add workers when the queue keeps growing, not after one spike.
-- A job is marked done only after it finishes. If a worker dies, another one picks the job up and skips the images that already have results.
+- If a worker dies during a job, the job isn't lost, but it waits. Redis hands it to another worker only after Celery's default timeout of one hour, and that worker skips the images that already have results. Until then, the job shows as `running`, and `batch_queue_depth` doesn't count it.
 - Workers don't load the similarity index, so they need less memory than API replicas.
 - Worker throughput hasn't been measured, so watch the queue instead of planning from a number.
 
@@ -253,6 +257,7 @@ Start the stack with `COMPOSE_PROFILES=monitoring`. Prometheus scrapes every API
 
 ## Known limits
 
-- The full production stack hasn't been load-tested. The measured numbers come from one API replica.
+- The full production stack has been run with the real models, but not load-tested. The measured numbers come from one API replica.
+- A batch job interrupted by a worker crash or a forced stop waits an hour before it continues.
 - There is no rolling update, and no command to copy a single model into the production catalog.
 - Redis, Postgres and the gateway each run as a single copy.
