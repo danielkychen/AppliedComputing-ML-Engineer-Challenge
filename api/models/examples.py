@@ -23,7 +23,7 @@ PREDICTION_ID: Final = "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b"
 TIMESTAMP: Final = "2026-12-22T10:15:30.123456Z"
 
 CLASSIFIER_NAME: Final = "efficientnet_b0_tiny_imagenet"
-DETECTOR_NAME: Final = "yolov8n"
+DETECTOR_NAME: Final = "yolov8n_detection"
 SIMILARITY_NAME: Final = "efficientnet_b0_tiny_imagenet_similarity"
 DATASET_SLUG: Final = "tiny-imagenet"
 
@@ -253,7 +253,8 @@ HEALTH_DEGRADED: Final[dict[str, Any]] = {
         "predictions or replaying idempotent requests",
         "redis unreachable: rate limits count per worker in memory and "
         "Redis-backed features are off",
-        "yolov8n/1 serving fallback format fp32: int8 circuit breaker open for 25s",
+        f"{DETECTOR_NAME}/1 serving fallback format fp32: "
+        "int8 circuit breaker open for 25s",
     ],
 }
 
@@ -273,7 +274,7 @@ HEALTH_UNAVAILABLE: Final[dict[str, Any]] = {
         )
     ],
     "warnings": [
-        "yolov8n/1 unavailable: int8 circuit breaker open for 30s; "
+        f"{DETECTOR_NAME}/1 unavailable: int8 circuit breaker open for 30s; "
         "fp32 circuit breaker open for 30s"
     ],
 }
@@ -419,5 +420,6 @@ METRICS_TEXT: Final = """\
 http_requests_total{method="POST",route="/api/v1/classify",status="200"} 42.0
 # HELP inference_duration_seconds Model inference latency in seconds.
 # TYPE inference_duration_seconds histogram
-inference_duration_seconds_count{format="int8",model="yolov8n",version="1"} 42.0
+inference_duration_seconds_count\
+{format="int8",model="yolov8n_detection",version="1"} 42.0
 """

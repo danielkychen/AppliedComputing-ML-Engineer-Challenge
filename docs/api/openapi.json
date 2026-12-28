@@ -39,7 +39,7 @@
                           "reasons": []
                         },
                         {
-                          "model": "yolov8n",
+                          "model": "yolov8n_detection",
                           "version": "1",
                           "status": "ok",
                           "format": "int8",
@@ -66,7 +66,7 @@
                           "reasons": []
                         },
                         {
-                          "model": "yolov8n",
+                          "model": "yolov8n_detection",
                           "version": "1",
                           "status": "degraded",
                           "format": "fp32",
@@ -79,7 +79,7 @@
                       "warnings": [
                         "catalog database unreachable: inference serves without logging predictions or replaying idempotent requests",
                         "redis unreachable: rate limits count per worker in memory and Redis-backed features are off",
-                        "yolov8n/1 serving fallback format fp32: int8 circuit breaker open for 25s"
+                        "yolov8n_detection/1 serving fallback format fp32: int8 circuit breaker open for 25s"
                       ]
                     }
                   }
@@ -122,7 +122,7 @@
                   "redis": "ok",
                   "models": [
                     {
-                      "model": "yolov8n",
+                      "model": "yolov8n_detection",
                       "version": "1",
                       "status": "unavailable",
                       "default_format": "int8",
@@ -134,7 +134,7 @@
                     }
                   ],
                   "warnings": [
-                    "yolov8n/1 unavailable: int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s"
+                    "yolov8n_detection/1 unavailable: int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s"
                   ]
                 }
               }
@@ -176,7 +176,7 @@
                           "reasons": []
                         },
                         {
-                          "model": "yolov8n",
+                          "model": "yolov8n_detection",
                           "version": "1",
                           "status": "ok",
                           "format": "int8",
@@ -203,7 +203,7 @@
                           "reasons": []
                         },
                         {
-                          "model": "yolov8n",
+                          "model": "yolov8n_detection",
                           "version": "1",
                           "status": "degraded",
                           "format": "fp32",
@@ -216,7 +216,7 @@
                       "warnings": [
                         "catalog database unreachable: inference serves without logging predictions or replaying idempotent requests",
                         "redis unreachable: rate limits count per worker in memory and Redis-backed features are off",
-                        "yolov8n/1 serving fallback format fp32: int8 circuit breaker open for 25s"
+                        "yolov8n_detection/1 serving fallback format fp32: int8 circuit breaker open for 25s"
                       ]
                     }
                   }
@@ -259,7 +259,7 @@
                   "redis": "ok",
                   "models": [
                     {
-                      "model": "yolov8n",
+                      "model": "yolov8n_detection",
                       "version": "1",
                       "status": "unavailable",
                       "default_format": "int8",
@@ -271,7 +271,7 @@
                     }
                   ],
                   "warnings": [
-                    "yolov8n/1 unavailable: int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s"
+                    "yolov8n_detection/1 unavailable: int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s"
                   ]
                 }
               }
@@ -559,7 +559,7 @@
                     "value": {
                       "error": {
                         "code": "model_unavailable",
-                        "message": "yolov8n/1 cannot serve right now (int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)",
+                        "message": "yolov8n_detection/1 cannot serve right now (int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)",
                         "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
                       }
                     }
@@ -617,7 +617,7 @@
                     "summary": "The default format answered",
                     "value": {
                       "model_id": "0a9b8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d",
-                      "model_name": "yolov8n",
+                      "model_name": "yolov8n_detection",
                       "version": "1",
                       "alias": "production_ready",
                       "architecture": "onnx",
@@ -665,7 +665,7 @@
                     "summary": "INT8 failed, so FP32 answered (G5)",
                     "value": {
                       "model_id": "0a9b8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d",
-                      "model_name": "yolov8n",
+                      "model_name": "yolov8n_detection",
                       "version": "1",
                       "alias": "production_ready",
                       "architecture": "onnx",
@@ -922,7 +922,7 @@
                     "value": {
                       "error": {
                         "code": "model_unavailable",
-                        "message": "yolov8n/1 cannot serve right now (int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)",
+                        "message": "yolov8n_detection/1 cannot serve right now (int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)",
                         "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
                       }
                     }
@@ -1220,7 +1220,7 @@
                     "value": {
                       "error": {
                         "code": "model_unavailable",
-                        "message": "yolov8n/1 cannot serve right now (int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)",
+                        "message": "yolov8n_detection/1 cannot serve right now (int8 circuit breaker open for 30s; fp32 circuit breaker open for 30s)",
                         "request_id": "3f2b6c1e-8a4d-4e5f-9b7a-2c1d0e9f8a7b"
                       }
                     }
@@ -4440,7 +4440,7 @@
                 "schema": {
                   "type": "string"
                 },
-                "example": "# HELP http_requests_total Total HTTP requests handled by the API.\n# TYPE http_requests_total counter\nhttp_requests_total{method=\"POST\",route=\"/api/v1/classify\",status=\"200\"} 42.0\n# HELP inference_duration_seconds Model inference latency in seconds.\n# TYPE inference_duration_seconds histogram\ninference_duration_seconds_count{format=\"int8\",model=\"yolov8n\",version=\"1\"} 42.0\n"
+                "example": "# HELP http_requests_total Total HTTP requests handled by the API.\n# TYPE http_requests_total counter\nhttp_requests_total{method=\"POST\",route=\"/api/v1/classify\",status=\"200\"} 42.0\n# HELP inference_duration_seconds Model inference latency in seconds.\n# TYPE inference_duration_seconds histogram\ninference_duration_seconds_count{format=\"int8\",model=\"yolov8n_detection\",version=\"1\"} 42.0\n"
               }
             }
           },
@@ -4857,7 +4857,7 @@
             "title": "Model",
             "description": "Serving model name, as listed by GET /api/v1/models",
             "examples": [
-              "yolov8n"
+              "yolov8n_detection"
             ]
           },
           "name": {
@@ -5418,7 +5418,7 @@
               {
                 "default_format": "int8",
                 "format": "int8",
-                "model": "yolov8n",
+                "model": "yolov8n_detection",
                 "reasons": [],
                 "status": "ok",
                 "version": "1"
@@ -5799,7 +5799,7 @@
               },
               {
                 "default_version": "1",
-                "name": "yolov8n",
+                "name": "yolov8n_detection",
                 "pinned_version": "1",
                 "task": "object_detection",
                 "versions": [

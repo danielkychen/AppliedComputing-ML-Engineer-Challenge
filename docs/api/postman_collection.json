@@ -251,7 +251,7 @@
                   "key": "model",
                   "description": "Serving model name, as listed by GET /api/v1/models",
                   "type": "text",
-                  "value": "yolov8n",
+                  "value": "yolov8n_detection",
                   "disabled": false
                 },
                 {
