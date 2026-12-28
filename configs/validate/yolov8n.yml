@@ -21,8 +21,11 @@ eval:
   batch_size: 8
   num_workers: 2
 
+# Set from MLflow validate run 3827c74e3b944707872cd00f5f0903b9, the
+# production model (reports/part1/yolov8n/validate.md). Margins: 2 points on
+# mAP50-95 and 1 point on the export drop. The comments give the measured values.
 gates:
-  min_map50_95: 0.05
-  max_map50_95_drop: 0.05
+  min_map50_95: 0.391  # 0.4109
+  max_map50_95_drop: 0.01  # 0.0000
 
 promote_production_ready: true
