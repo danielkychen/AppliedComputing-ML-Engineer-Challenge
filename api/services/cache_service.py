@@ -32,7 +32,6 @@ import functools
 import hashlib
 import json
 import logging
-import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, TypeVar
@@ -45,7 +44,7 @@ from redis.exceptions import RedisError
 from api.middleware.monitoring import record_cache_hit, record_cache_miss
 from api.models.responses import ModelListResponse, model_list_response
 from api.services.model_service import LoadedBundle, ModelService
-from api.services.redis_pool import REDIS_RETRY_SECONDS
+from api.services.redis_pool import RedisOutage
 from api.settings import DEFAULT_CACHE_TTL_SECONDS, CacheSettings
 
 KEY_PREFIX: Final[str] = "ml-api:cache"
@@ -193,8 +192,14 @@ class ResultCache:
         self._client = client
         self.ttl_seconds = ttl_seconds
         self.enabled = enabled and client is not None
-        self.redis_available = True
-        self._retry_at = 0.0
+        self._outage = RedisOutage(
+            _logger, user="cache", fallback="serving without the cache"
+        )
+
+    @property
+    def redis_available(self) -> bool:
+        """``False`` while Redis is failing."""
+        return self._outage.available
 
     @classmethod
     def from_settings(
@@ -332,23 +337,14 @@ class ResultCache:
         """Run one Redis command, or return ``_UNAVAILABLE`` and back off."""
         if self._client is None or not self.enabled:
             return _UNAVAILABLE
-        if time.monotonic() < self._retry_at:
+        if not self._outage.should_try():
             return _UNAVAILABLE
         try:
             result = await command(self._client)
         except (RedisError, OSError) as exc:
-            self._retry_at = time.monotonic() + REDIS_RETRY_SECONDS
-            if self.redis_available:
-                self.redis_available = False
-                _logger.warning(
-                    "cache Redis unreachable (%s); serving without the cache "
-                    "until it recovers",
-                    type(exc).__name__,
-                )
+            self._outage.failed(exc)
             return _UNAVAILABLE
-        if not self.redis_available:
-            self.redis_available = True
-            _logger.info("cache Redis reachable again")
+        self._outage.succeeded()
         return result
 
 

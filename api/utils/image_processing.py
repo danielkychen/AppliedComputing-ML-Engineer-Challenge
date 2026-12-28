@@ -21,14 +21,29 @@ from api.utils.validators import (
     validate_image_byte_size,
 )
 
-# Keep the historical name for callers; request handlers pass startup limits.
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+__all__ = ["ALLOWED_CONTENT_TYPES", "decode_rgb_image", "read_image_upload"]
 
-__all__ = [
-    "ALLOWED_CONTENT_TYPES",
-    "MAX_IMAGE_BYTES",
-    "read_image_upload",
-]
+
+def decode_rgb_image(
+    raw: bytes, *, content_type: str | None, limits: UploadLimits
+) -> Image.Image:
+    """Validate and decode one image, for single uploads and batch items.
+
+    Args:
+        raw: Complete image payload.
+        content_type: Declared media type, normalised here.
+        limits: Upload ceilings from startup settings.
+
+    Returns:
+        The decoded image in RGB.
+
+    Raises:
+        InvalidImage: 400/413/415 for empty, oversized, mislabelled, or
+            invalid images.
+    """
+    media_type = validate_content_type(normalize_content_type(content_type))
+    image = decode_and_validate_image(raw, content_type=media_type, limits=limits)
+    return image if image.mode == "RGB" else image.convert("RGB")
 
 
 def read_image_upload(
@@ -74,7 +89,5 @@ def read_image_upload(
         chunks.append(chunk)
     raw = b"".join(chunks)
 
-    image = decode_and_validate_image(raw, content_type=content_type, limits=limits)
-    if image.mode != "RGB":
-        image = image.convert("RGB")
+    image = decode_rgb_image(raw, content_type=content_type, limits=limits)
     return image, raw, content_type

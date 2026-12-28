@@ -21,7 +21,7 @@ from models.job_config import (
     require_job_dataset,
     resolve_yolo_dataset,
 )
-from models.training.config import _reject_disabled_mlflow
+from models.training.config import reject_disabled_mlflow
 from models.validation.ab_config import ABModelSide, _parse_side, _side_with_shared_name
 from models.validation.config import (
     ValidateEvalConfig,
@@ -168,7 +168,7 @@ def load_regression_config(path: str | Path) -> RegressionConfig:
     path = Path(path)
     raw = yaml.safe_load(path.read_text())
     data = _require_mapping(raw, "regression config")
-    _reject_disabled_mlflow(data)
+    reject_disabled_mlflow(data)
 
     exp_raw = _require_mapping(data.get("experiment"), "experiment")
     experiment = RegressionExperimentConfig(

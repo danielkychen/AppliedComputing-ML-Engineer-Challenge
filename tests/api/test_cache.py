@@ -450,15 +450,15 @@ def test_cache_recovers_after_redis_returns(
     result_cache: ResultCache,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import api.services.cache_service as cache_service
+    import api.services.redis_pool as redis_pool
 
     clock = {"now": 1000.0}
-    monkeypatch.setattr(cache_service.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(redis_pool.time, "monotonic", lambda: clock["now"])
     redis_server.connected = False
     assert _classify(client).json()["cached"] is False
 
     redis_server.connected = True
-    clock["now"] += cache_service.REDIS_RETRY_SECONDS + 1
+    clock["now"] += redis_pool.REDIS_RETRY_SECONDS + 1
     assert _classify(client).json()["cached"] is False
     assert result_cache.redis_available is True
     assert _classify(client).json()["cached"] is True

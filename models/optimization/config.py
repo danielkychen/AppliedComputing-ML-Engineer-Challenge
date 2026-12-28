@@ -34,7 +34,7 @@ from models.optimization.formats import (
     INT8_FORMATS,
     SUPPORTED_FORMATS,
 )
-from models.training.config import _reject_disabled_mlflow
+from models.training.config import reject_disabled_mlflow
 
 _CLASSIFY_ARCHITECTURES = frozenset({"resnet", "efficientnet"})
 _DETECT_ARCHITECTURES = frozenset({"yolo"})
@@ -662,7 +662,7 @@ def load_optimize_config(
     if not isinstance(raw, dict):
         raise ValueError("Optimize config root must be a mapping")
 
-    _reject_disabled_mlflow(raw)
+    reject_disabled_mlflow(raw)
 
     exp_raw = _require_mapping(raw, "experiment")
     model_raw = _require_mapping(raw, "model")

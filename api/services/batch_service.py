@@ -26,7 +26,6 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import redis
-from PIL import Image
 from sqlmodel import Session
 
 from api.exceptions import APIError
@@ -47,12 +46,8 @@ from api.services.inference_service import (
 )
 from api.services.model_service import ModelService
 from api.settings import ApiSettings
-from api.utils.validators import (
-    UploadLimits,
-    decode_and_validate_image,
-    normalize_content_type,
-    validate_content_type,
-)
+from api.utils.image_processing import decode_rgb_image
+from api.utils.validators import UploadLimits
 
 logger = logging.getLogger(__name__)
 
@@ -120,17 +115,6 @@ def _error_for(exc: Exception) -> BatchItemError:
     return BatchItemError(code="internal_error", message="An unexpected error occurred")
 
 
-def _decode(item: BatchInput, limits: UploadLimits) -> Image.Image:
-    """Validate and decode one batch image with the single-upload checks."""
-    content_type = validate_content_type(normalize_content_type(item.content_type))
-    image = decode_and_validate_image(
-        item.data, content_type=content_type, limits=limits
-    )
-    if image.mode != "RGB":
-        image = image.convert("RGB")
-    return image
-
-
 def batch_item_idempotency_key(job_id: str, index: int) -> str:
     """Return the idempotency key stored on one batch image's prediction row.
 
@@ -174,7 +158,9 @@ def process_batch_item(
         The item's result or error.
     """
     try:
-        image = _decode(item, limits)
+        image = decode_rgb_image(
+            item.data, content_type=item.content_type, limits=limits
+        )
         response = run_inference(
             request=request,
             session=session,

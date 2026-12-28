@@ -7,7 +7,6 @@ Celery enqueue code on the same task.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 import uuid
@@ -15,6 +14,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.exceptions import error_body
@@ -97,32 +97,15 @@ class RequestLoggingMiddleware:
             logging.getLogger("api").exception("unhandled request error")
             if response_started:
                 raise
-            body = json.dumps(
+            response = JSONResponse(
                 error_body(
                     code="internal_error",
                     message="An unexpected error occurred",
                     request_id=request_id,
-                )
-            ).encode("utf-8")
-            await send_with_request_id(
-                {
-                    "type": "http.response.start",
-                    "status": 500,
-                    "headers": [
-                        (b"content-type", b"application/json"),
-                        (
-                            b"content-length",
-                            str(len(body)).encode("ascii"),
-                        ),
-                    ],
-                }
+                ),
+                status_code=500,
             )
-            await send_with_request_id(
-                {
-                    "type": "http.response.body",
-                    "body": body,
-                }
-            )
+            await response(scope, receive, send_with_request_id)
         finally:
             latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
             _emit_access_log(

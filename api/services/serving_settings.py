@@ -12,13 +12,8 @@ from pathlib import Path
 from api.services.circuit_breaker import BreakerSettings
 from models.serving_metadata import METADATA_FORMATS
 
-ENV_MODELS_DIR = "SERVING_MODELS_DIR"
-ENV_INTRA_OP_THREADS = "SERVING_INTRA_OP_NUM_THREADS"
 ENV_FORMAT_OVERRIDES = "SERVING_FORMAT_OVERRIDES"
 ENV_VERSION_PINS = "SERVING_VERSION_PINS"
-
-_DEFAULT_MODELS_DIR = Path("serving/models")
-_DEFAULT_INTRA_OP_THREADS = 0
 
 
 @dataclass(frozen=True)

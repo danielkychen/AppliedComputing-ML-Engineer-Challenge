@@ -281,27 +281,7 @@ def model_list_response(summaries: list[ModelSummary]) -> ModelListResponse:
     """
     return ModelListResponse(
         models=[
-            ModelInfo(
-                name=summary.name,
-                task=summary.task,
-                default_version=summary.default_version,
-                pinned_version=summary.pinned_version,
-                versions=[
-                    ModelVersionInfo(
-                        version=item.version,
-                        model_id=item.model_id,
-                        formats=list(item.formats),
-                        loaded_formats=list(item.loaded_formats),
-                        default_format=item.default_format,
-                        input_size=item.input_size,
-                        num_classes=item.num_classes,
-                        load_state=item.load_state,
-                        validate_metrics=dict(item.validate_metrics),
-                        is_default=item.is_default,
-                    )
-                    for item in summary.versions
-                ],
-            )
+            ModelInfo.model_validate(summary, from_attributes=True)
             for summary in summaries
         ]
     )

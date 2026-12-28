@@ -9,7 +9,6 @@ instance stays behind the load balancer.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response, status
@@ -17,7 +16,7 @@ from redis.asyncio import ConnectionPool
 
 from api.deps import get_database_settings, get_redis_pool
 from api.models import examples
-from api.models.schemas import HealthResponse, ModelHealthInfo
+from api.models.schemas import HealthResponse
 from api.openapi import json_example, json_examples
 from api.services import health_service
 from models.db.settings import DatabaseSettings
@@ -77,10 +76,4 @@ async def health(
     )
     if report.status == "unavailable":
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return HealthResponse(
-        status=report.status,
-        database=report.database,
-        redis=report.redis,
-        models=[ModelHealthInfo(**asdict(entry)) for entry in report.models],
-        warnings=report.warnings,
-    )
+    return HealthResponse.model_validate(report, from_attributes=True)

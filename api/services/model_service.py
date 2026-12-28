@@ -81,8 +81,9 @@ def fallback_chain(default_format: ModelFormat) -> list[ModelFormat]:
     """Return the formats to try in order: the default, then FP32 after INT8.
 
     Only INT8 falls back, to FP32. FP32 never falls back to INT8, because
-    INT8 loses 9 to 21 points of top-1 on the classifiers on the target CPU
-    (Part 1 B4), which is a silent accuracy drop rather than a degradation.
+    on the target CPU INT8 loses 4.3 points of top-1 on ResNet-50 and 22.1
+    on EfficientNet-B0 (Part 1 B4), a silent accuracy drop rather than a
+    degradation.
 
     Args:
         default_format: The bundle's active default format.

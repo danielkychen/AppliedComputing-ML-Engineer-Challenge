@@ -11,13 +11,13 @@ from fastapi.testclient import TestClient
 
 from api.deps import get_settings
 from api.middleware.auth import hash_api_key
+from api.services.serving_settings import ENV_FORMAT_OVERRIDES
 from api.settings import (
     ENV_API_KEY,
     ENV_API_KEYS,
     ENV_API_KEYS_FILE,
     ENV_CACHE_ENABLED,
     ENV_CACHE_TTL_SECONDS,
-    ENV_FORMAT_OVERRIDES,
     ENV_INTRA_OP_THREADS,
     ENV_MAX_IMAGE_BYTES,
     ENV_MODELS_DIR,
@@ -134,7 +134,7 @@ def test_settings_read_unchanged_env_names(
         ("API_KEY_DEFAULT_TIER", "gold", "API_KEY_DEFAULT_TIER"),
         (ENV_API_KEYS, "not-a-hash:free", "API_KEYS"),
         (ENV_CACHE_TTL_SECONDS, "0", "CACHE_TTL_SECONDS"),
-        (ENV_CACHE_ENABLED, "maybe", "cache_enabled"),
+        (ENV_CACHE_ENABLED, "maybe", "CACHE_ENABLED"),
         (ENV_MAX_IMAGE_BYTES, "lots  # per environment", "API_MAX_IMAGE_BYTES"),
         (ENV_FORMAT_OVERRIDES, "tiny=fp16", "SERVING_FORMAT_OVERRIDES"),
         (ENV_RATE_LIMIT_TIERS, "free", "tier:limit"),
