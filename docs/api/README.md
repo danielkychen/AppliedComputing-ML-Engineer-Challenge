@@ -247,6 +247,10 @@ for one `task` (`classify` or `detect`) and one model
    `failed` out of `total`) and the results so far.
 4. **Results expire** after `BATCH_RESULT_TTL_SECONDS` (default 24 hours); the
    job then returns 404 `job_not_found`.
+5. **Interrupted jobs continue.** If a worker dies during a job, the job stays
+   `running` until another worker takes it over. That happens within two
+   minutes after `BATCH_VISIBILITY_TIMEOUT_SECONDS` (default 10 minutes) has
+   passed. Images that already have a result are not processed again.
 
 ```bash
 curl -si "$BASE/api/v1/batch" -H "X-API-Key: $API_KEY" \

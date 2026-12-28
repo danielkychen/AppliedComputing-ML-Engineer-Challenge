@@ -230,12 +230,16 @@ class BatchSettings:
             the request; larger ones go to the Celery worker.
         result_ttl_seconds: Expiry for stored batch inputs, progress and
             results in Redis (and for Celery task results).
+        visibility_timeout_seconds: Seconds after which Redis gives a job
+            that a worker started but never finished to another worker. Keep
+            it above the longest job, or that job runs twice at once.
         broker_url: Celery broker URL.
         result_backend: Celery result backend URL.
     """
 
     inline_max_images: int
     result_ttl_seconds: int
+    visibility_timeout_seconds: int
     broker_url: str
     result_backend: str
 
@@ -300,6 +304,7 @@ class ApiSettings(BaseSettings):
     celery_result_backend: str = ""
     batch_inline_max_images: PositiveInt = 8
     batch_result_ttl_seconds: PositiveInt = 24 * 60 * 60
+    batch_visibility_timeout_seconds: PositiveInt = 10 * 60
     cache_enabled: bool = True
     cache_ttl_seconds: PositiveInt = DEFAULT_CACHE_TTL_SECONDS
 
@@ -398,6 +403,7 @@ class ApiSettings(BaseSettings):
         return BatchSettings(
             inline_max_images=self.batch_inline_max_images,
             result_ttl_seconds=self.batch_result_ttl_seconds,
+            visibility_timeout_seconds=self.batch_visibility_timeout_seconds,
             broker_url=self.celery_broker_url or self.redis_url,
             result_backend=self.celery_result_backend or self.redis_url,
         )

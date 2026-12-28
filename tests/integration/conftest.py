@@ -285,6 +285,15 @@ class CeleryWorker:
         """Return the worker log so far."""
         return self.log_path.read_text(errors="replace")
 
+    def stop(self) -> None:
+        """Ask the worker to exit, and kill it if it does not in time."""
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=WORKER_STOP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
 
 def _reset_celery_publisher(app: Celery) -> None:
     """Drop Celery's cached broker pool and routing after a config change.
@@ -299,43 +308,19 @@ def _reset_celery_publisher(app: Celery) -> None:
     app.__dict__.pop("amqp", None)
 
 
-@pytest.fixture
-def celery_worker(
-    api_key: str,
-    serving_bundles: dict[str, str],
-    redis_keys: RedisKeys,
-    tmp_path: Path,
-) -> Iterator[CeleryWorker]:
-    """Start ``celery -A api.worker worker`` on a queue only this test uses.
+def start_celery_worker(queue: str, log_path: Path) -> CeleryWorker:
+    """Start ``celery -A api.worker worker`` on ``queue``.
 
     The worker inherits the test's environment: the throwaway catalog, the
     bundle directory and ``REDIS_URL`` as broker, result backend and store.
 
     Args:
-        api_key: Configures the API settings the worker loads too.
-        serving_bundles: Bundles on disk, registered in Postgres.
-        redis_keys: Tracker; the queue's broker keys are deleted after.
-        tmp_path: Directory for the worker log.
+        queue: Queue to consume.
+        log_path: File for the worker's stdout and stderr.
 
-    Yields:
-        The running worker.
+    Returns:
+        The running worker; stop it with :meth:`CeleryWorker.stop`.
     """
-    del api_key, serving_bundles
-    from api.settings import load_api_settings
-    from api.worker import celery_app, configure_celery_app
-
-    queue = f"h2-batch-{uuid.uuid4().hex}"
-    # The queue list and kombu's binding sets for it; kombu's global
-    # ``_kombu.binding_deadlines`` set is shared, so it stays.
-    redis_keys.track(
-        queue, f"_kombu.binding.{queue}", f"_kombu.binding_permanent.{queue}"
-    )
-    configure_celery_app(celery_app, load_api_settings())
-    saved_queue = celery_app.conf.task_default_queue
-    celery_app.conf.task_default_queue = queue
-    _reset_celery_publisher(celery_app)
-
-    log_path = tmp_path / "celery-worker.log"
     env = {**os.environ, "DATABASE_LOAD_DOTENV": "false", "PYTHONUNBUFFERED": "1"}
     with log_path.open("wb") as log_file:
         process = subprocess.Popen(
@@ -363,15 +348,59 @@ def celery_worker(
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
-    worker = CeleryWorker(process=process, queue=queue, log_path=log_path)
+    return CeleryWorker(process=process, queue=queue, log_path=log_path)
+
+
+@pytest.fixture
+def worker_queue(
+    api_key: str,
+    serving_bundles: dict[str, str],
+    redis_keys: RedisKeys,
+) -> Iterator[str]:
+    """Point the API's Celery app at a queue only this test uses.
+
+    Args:
+        api_key: Configures the API settings the worker loads too.
+        serving_bundles: Bundles on disk, registered in Postgres.
+        redis_keys: Tracker; the queue's broker keys are deleted after.
+
+    Yields:
+        The queue name.
+    """
+    del api_key, serving_bundles
+    from api.settings import load_api_settings
+    from api.worker import celery_app, configure_celery_app
+
+    queue = f"h2-batch-{uuid.uuid4().hex}"
+    # The queue list and kombu's binding sets for it; kombu's global
+    # ``_kombu.binding_deadlines`` set is shared, so it stays.
+    redis_keys.track(
+        queue, f"_kombu.binding.{queue}", f"_kombu.binding_permanent.{queue}"
+    )
+    configure_celery_app(celery_app, load_api_settings())
+    saved_queue = celery_app.conf.task_default_queue
+    celery_app.conf.task_default_queue = queue
+    _reset_celery_publisher(celery_app)
     try:
-        yield worker
+        yield queue
     finally:
         celery_app.conf.task_default_queue = saved_queue
         _reset_celery_publisher(celery_app)
-        process.terminate()
-        try:
-            process.wait(timeout=WORKER_STOP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+
+
+@pytest.fixture
+def celery_worker(worker_queue: str, tmp_path: Path) -> Iterator[CeleryWorker]:
+    """Run one worker on this test's queue.
+
+    Args:
+        worker_queue: Queue the API publishes to.
+        tmp_path: Directory for the worker log.
+
+    Yields:
+        The running worker.
+    """
+    worker = start_celery_worker(worker_queue, tmp_path / "celery-worker.log")
+    try:
+        yield worker
+    finally:
+        worker.stop()

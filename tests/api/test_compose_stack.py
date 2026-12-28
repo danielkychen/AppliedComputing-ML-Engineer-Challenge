@@ -114,6 +114,13 @@ def test_gateway_body_buffer_fits_its_memory_limit(
     assert int(size.group(1)) < int(memory.group(1))
 
 
+def test_worker_has_time_to_finish_its_job(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """Docker's default 10 s would kill a worker halfway through a large batch."""
+    assert services["worker"]["stop_grace_period"] == "150s"
+
+
 def test_api_cores_are_not_pinned_by_default(
     services: dict[str, dict[str, Any]],
 ) -> None:

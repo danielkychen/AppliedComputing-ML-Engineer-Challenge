@@ -7,7 +7,9 @@ the throwaway Postgres catalog, and the API reads progress back from Redis.
 
 from __future__ import annotations
 
+import time
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,11 +24,15 @@ from tests.integration.conftest import (
     CeleryWorker,
     RedisKeys,
     random_jpeg,
+    start_celery_worker,
 )
 
 # The worker imports the app and loads ONNX Runtime before its first task.
 _JOB_TIMEOUT_S = 120
 _IMAGES = BATCH_INLINE_MAX_IMAGES + 1
+# Enough images that the first worker is still busy when the test kills it.
+_INTERRUPTED_IMAGES = 100
+_VISIBILITY_TIMEOUT_S = 5
 
 
 def test_queued_batch_runs_in_a_worker_process(
@@ -93,3 +99,66 @@ def test_queued_batch_runs_in_a_worker_process(
     assert {row.idempotency_key for row in rows} == {
         batch_item_idempotency_key(job_id, index) for index in range(_IMAGES)
     }
+
+
+def test_job_of_a_killed_worker_is_finished_by_another(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    redis_keys: RedisKeys,
+    tmp_path: Path,
+) -> None:
+    # Set before the fixtures that load the API and Celery settings.
+    monkeypatch.setenv("BATCH_VISIBILITY_TIMEOUT_SECONDS", str(_VISIBILITY_TIMEOUT_S))
+    client: TestClient = request.getfixturevalue("client")
+    queue: str = request.getfixturevalue("worker_queue")
+    request_id = f"h2-batch-{uuid.uuid4().hex}"
+    first = start_celery_worker(queue, tmp_path / "first-worker.log")
+    try:
+        queued = client.post(
+            "/api/v1/batch",
+            files=[
+                ("files", (f"img-{index}.jpg", random_jpeg(), "image/jpeg"))
+                for index in range(_INTERRUPTED_IMAGES)
+            ],
+            data={"task": "classify", "model": CLASSIFIER, "top_k": "1"},
+            headers={"X-Request-ID": request_id},
+        )
+        assert queued.status_code == 202, queued.text
+        job_id = queued.json()["job_id"]
+        redis_keys.track(f"batch:job:{job_id}*", f"celery-task-meta-{job_id}")
+
+        def job() -> dict:
+            return client.get(f"/api/v1/batch/{job_id}").json()
+
+        assert wait_for(
+            lambda: job()["processed"] > 0,
+            timeout_s=_JOB_TIMEOUT_S,
+            interval_s=0.02,
+        ), first.log()
+    finally:
+        first.process.kill()
+        first.process.wait()
+    interrupted = job()
+    assert interrupted["status"] == "running"
+    assert 0 < interrupted["processed"] < _INTERRUPTED_IMAGES
+
+    # Workers look for abandoned jobs when they start, then every 100 s, so let
+    # the timeout pass first.
+    time.sleep(_VISIBILITY_TIMEOUT_S + 1)
+    second = start_celery_worker(queue, tmp_path / "second-worker.log")
+    try:
+        assert wait_for(
+            lambda: job()["status"] == "completed",
+            timeout_s=_JOB_TIMEOUT_S,
+            interval_s=0.5,
+        ), second.log()
+    finally:
+        second.stop()
+
+    assert job()["succeeded"] == _INTERRUPTED_IMAGES
+    # One row per image: the second worker skipped what the first had done.
+    with get_session() as session:
+        rows = list_predictions(
+            session, correlation_id=request_id, limit=2 * _INTERRUPTED_IMAGES
+        )
+    assert len(rows) == _INTERRUPTED_IMAGES

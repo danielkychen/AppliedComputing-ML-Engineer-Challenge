@@ -63,8 +63,12 @@ def configure_celery_app(app: Celery, settings: ApiSettings) -> None:
         task_serializer="json",
         result_serializer="json",
         accept_content=["json"],
-        # A job is acknowledged after it finishes, so a worker crash requeues
-        # it; the store skips images that already have a result.
+        # A job is acknowledged after it finishes. If its worker dies first,
+        # Redis redelivers it once the visibility timeout has passed (one hour
+        # by default); the store skips images that already have a result.
+        broker_transport_options={
+            "visibility_timeout": batch.visibility_timeout_seconds
+        },
         task_acks_late=True,
         task_reject_on_worker_lost=True,
         worker_prefetch_multiplier=1,
