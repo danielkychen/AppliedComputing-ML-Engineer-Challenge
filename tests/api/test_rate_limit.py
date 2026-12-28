@@ -16,7 +16,7 @@ from limits.errors import StorageError
 from prometheus_client import REGISTRY
 
 import api.middleware.rate_limit as rate_limit
-from api.middleware.auth import hash_api_key, load_api_key_store, require_api_key
+from api.middleware.auth import hash_api_key, require_api_key
 from api.middleware.rate_limit import RateLimitMiddleware, TieredRateLimiter
 from api.settings import (
     ENV_API_KEY,
@@ -26,6 +26,7 @@ from api.settings import (
     ENV_RATE_LIMIT_TIERS,
     ENV_RATE_LIMIT_WINDOW_SECONDS,
     RateLimitSettings,
+    load_api_settings,
 )
 
 
@@ -374,7 +375,20 @@ def test_hashed_tier_wins_over_legacy_api_key(
     monkeypatch.setenv(ENV_API_KEY, plaintext)
     monkeypatch.setenv(ENV_API_KEYS_FILE, str(keys_file))
     monkeypatch.setenv(ENV_API_KEY_DEFAULT_TIER, "free")
-    assert load_api_key_store()[digest] == "pro"
+    assert load_api_settings().api_key_store[digest] == "pro"
+
+
+@pytest.mark.parametrize("raw_key", [b"wrong", "caf\u00e9".encode("latin-1")])
+def test_unknown_key_returns_401_with_legacy_key_set(
+    monkeypatch: pytest.MonkeyPatch, raw_key: bytes
+) -> None:
+    monkeypatch.setenv(ENV_API_KEY, "legacy-secret")
+    monkeypatch.delenv(ENV_API_KEYS, raising=False)
+    monkeypatch.delenv(ENV_API_KEYS_FILE, raising=False)
+    app = _build_app(storage=MemoryStorage())
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post("/secure", headers={b"X-API-Key": raw_key})
+    assert response.status_code == 401
 
 
 def test_denied_request_is_not_recorded(redis_server: fakeredis.FakeServer) -> None:

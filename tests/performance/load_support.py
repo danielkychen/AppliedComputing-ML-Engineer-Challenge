@@ -46,7 +46,8 @@ import numpy as np
 from PIL import Image
 from prometheus_client.parser import text_string_to_metric_families
 
-from api.middleware.auth import API_KEY_HEADER, configured_api_key
+from api.middleware.auth import API_KEY_HEADER
+from api.settings import load_api_settings
 
 ImageMode = Literal["repeat", "unique"]
 IMAGE_MODES: tuple[ImageMode, ...] = ("repeat", "unique")
@@ -160,7 +161,7 @@ def _flag(env: Mapping[str, str], name: str) -> bool:
 def resolve_api_key(env: Mapping[str, str]) -> str | None:
     """Return the load-test key: ``LOAD_API_KEY``, else the API's ``API_KEY``.
 
-    The fallback goes through :func:`api.middleware.auth.configured_api_key`,
+    The fallback goes through :func:`api.settings.load_api_settings`,
     so the client reads the key the same way the API does (process env,
     then the repo ``.env``).
 
@@ -174,7 +175,7 @@ def resolve_api_key(env: Mapping[str, str]) -> str | None:
     if explicit is not None:
         return explicit
     try:
-        return configured_api_key()
+        return load_api_settings().legacy_api_key
     except (ValueError, FileNotFoundError):
         # A server-side setting the client does not need (for example an
         # API_KEYS_FILE path that only exists in the container) is invalid

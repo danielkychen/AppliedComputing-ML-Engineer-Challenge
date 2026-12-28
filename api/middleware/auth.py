@@ -21,8 +21,6 @@ file requires a process restart.
 
 from __future__ import annotations
 
-import hashlib
-import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated
@@ -32,16 +30,7 @@ from fastapi.security import APIKeyHeader
 
 from api.deps import get_settings
 from api.openapi import API_KEY_DESCRIPTION, API_KEY_SCHEME_NAME
-from api.settings import (
-    DEFAULT_TIER,
-    ENV_API_KEY,
-    ENV_API_KEY_DEFAULT_TIER,
-    ENV_API_KEYS,
-    ENV_API_KEYS_FILE,
-    KNOWN_TIERS,
-    ApiSettings,
-    load_api_settings,
-)
+from api.settings import ApiSettings, hash_api_key
 
 API_KEY_HEADER = "X-API-Key"
 
@@ -58,17 +47,9 @@ api_key_header = APIKeyHeader(
 
 __all__ = [
     "API_KEY_HEADER",
-    "DEFAULT_TIER",
-    "ENV_API_KEY",
-    "ENV_API_KEY_DEFAULT_TIER",
-    "ENV_API_KEYS",
-    "ENV_API_KEYS_FILE",
-    "KNOWN_TIERS",
     "ApiKeyIdentity",
     "api_key_header",
-    "configured_api_key",
     "hash_api_key",
-    "load_api_key_store",
     "require_api_key",
     "resolve_api_key",
 ]
@@ -87,53 +68,15 @@ class ApiKeyIdentity:
     tier: str
 
 
-def hash_api_key(raw_key: str) -> str:
-    """Return the SHA-256 hex digest of a plaintext API key.
-
-    Args:
-        raw_key: Plaintext key from the client or ``API_KEY`` env var.
-
-    Returns:
-        Lowercase hex SHA-256 digest.
-    """
-    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
-
-
-def _settings_or_load(settings: ApiSettings | None) -> ApiSettings:
-    """Return ``settings`` or load a fresh copy from the environment."""
-    return settings if settings is not None else load_api_settings()
-
-
-def configured_api_key(settings: ApiSettings | None = None) -> str | None:
-    """Return the legacy plaintext ``API_KEY``, or ``None`` when unset/blank.
-
-    Args:
-        settings: Optional preloaded API settings.
-    """
-    return _settings_or_load(settings).legacy_api_key
-
-
-def load_api_key_store(settings: ApiSettings | None = None) -> dict[str, str]:
-    """Return ``sha256_hex -> tier`` mappings from loaded API settings.
-
-    Args:
-        settings: Optional preloaded API settings.
-
-    Returns:
-        Mapping of key hashes to tier names. Empty when nothing is configured.
-    """
-    return dict(_settings_or_load(settings).api_key_store)
-
-
 def resolve_api_key(
     raw_key: str | None,
-    store: Mapping[str, str] | None = None,
+    store: Mapping[str, str],
 ) -> ApiKeyIdentity | None:
     """Resolve a plaintext header value to a hashed identity.
 
     Args:
         raw_key: Value from the ``X-API-Key`` header.
-        store: Optional preloaded key map. Defaults to the current settings.
+        store: ``sha256_hex -> tier`` map from ``ApiSettings.api_key_store``.
 
     Returns:
         ``ApiKeyIdentity`` when the key matches a configured hash, else
@@ -143,8 +86,7 @@ def resolve_api_key(
     if not provided:
         return None
     digest = hash_api_key(provided)
-    mapping = store if store is not None else load_api_key_store()
-    tier = mapping.get(digest)
+    tier = store.get(digest)
     if tier is None:
         return None
     return ApiKeyIdentity(key_hash=digest, tier=tier)
@@ -175,13 +117,6 @@ def require_api_key(
         )
     identity = resolve_api_key(x_api_key, store)
     if identity is None:
-        # Keep constant-time failure when a legacy plaintext key is set, so a
-        # timing oracle cannot distinguish "missing store entry" from a bad
-        # plaintext compare against API_KEY.
-        legacy = settings.legacy_api_key
-        provided = (x_api_key or "").strip()
-        if legacy is not None and provided:
-            secrets.compare_digest(provided, legacy)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing X-API-Key",
