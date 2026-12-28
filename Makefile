@@ -164,14 +164,14 @@ dataset-list: ## List registered datasets
 model-list: ## List registered model records
 	uv run python -m models.model_cli list
 
-model-card: ## Write model card(s): ID=<uuid> or SHIPPED=1 for the three starter cards
+model-card: ## Write model card(s): ID=<uuid> or SHIPPED=1 for the starter cards (OUT=docs/model_cards optional)
 	@if [ "$(SHIPPED)" = "1" ] || [ "$(SHIPPED)" = "true" ]; then \
-		uv run python -m models.model_cli card --shipped; \
+		uv run python -m models.model_cli card --shipped $(if $(OUT),--out $(OUT),); \
 	elif [ -z "$(ID)" ]; then \
-		echo "Usage: make model-card ID=<model_uuid>   OR   make model-card SHIPPED=1"; \
+		echo "Usage: make model-card ID=<model_uuid>   OR   make model-card SHIPPED=1   (optional: OUT=<dir>)"; \
 		exit 1; \
 	else \
-		uv run python -m models.model_cli card --id $(ID); \
+		uv run python -m models.model_cli card --id $(ID) $(if $(OUT),--out $(OUT),); \
 	fi
 
 run-list: ## List catalog training runs

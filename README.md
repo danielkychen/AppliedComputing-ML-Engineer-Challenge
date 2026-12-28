@@ -98,7 +98,7 @@ make dataset-seed
 ├── configs/database.yml # Operational catalog (Postgres) defaults
 ├── alembic/             # Alembic env + catalog schema revisions
 ├── alembic.ini          # Alembic config (URL from DATABASE_URL / database.yml)
-├── docs/model_cards/    # Shipped starter model cards (ResNet / EfficientNet / YOLO)
+├── docs/model_cards/    # Published cards for the production models and similarity search
 ├── docs/images/         # Augmentation preview grids
 ├── outputs/model_cards/ # Catalog-backed cards from train/validate (gitignored)
 ├── benchmarks/          # Aggregated comparison reports (make benchmarks)
@@ -125,7 +125,7 @@ make dataset-seed
 | `make dataset-seed` | Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults |
 | `make dataset-list` | List registered datasets |
 | `make model-list` | List registered model records |
-| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`SHIPPED=1` for the ResNet/EfficientNet/YOLO/similarity starters in `docs/`) |
+| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`OUT=docs/model_cards` publishes it; `SHIPPED=1` writes starters without metrics) |
 | `make run-list` | List catalog training runs |
 | `make job-list` | List catalog optimize/validate/A-B/drift/regression/similarity runs |
 | `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
@@ -229,7 +229,7 @@ Wave 1 hardens train and later-job lineage without rewriting the stack:
 | 9 | Alembic migrations — `make db-init` runs `upgrade head`; SQLModel stays the schema source |
 | 10 | `load_model` — verify `artifact_file_id`, rebuild from `training_run.resolved_config`, attach eval transform |
 | 11 | `reproduce` — retrain from a `training_run`, compare CPU metrics, link `source_run_id` |
-| 12 | Model cards — catalog cards under `outputs/model_cards/`; starters in `docs/`; CLI `model_cli card` |
+| 12 | Model cards — catalog cards under `outputs/model_cards/`; published cards in `docs/model_cards/`; CLI `model_cli card` |
 | 13 | Thin inference API — `POST /api/v1/classify` and `POST /api/v1/detect` via `load_model` + prediction logging |
 | 14 | Detection A/B — paired bootstrap of per-image AP@0.5; promote needs significance + evaluation |
 
@@ -597,17 +597,20 @@ make reproduce RUN_ID=<uuid> ALLOW_MISMATCH=1
 
 ### Model cards
 
-Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (dataset id/version, transform pin, train + evaluation metrics, intended use, limitations). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. Starter cards for the three shipped experiments (ResNet CIFAR-100, EfficientNet Tiny-ImageNet, YOLOv8n COCO sample) and the F5 similarity model live in `docs/model_cards/`. `make similarity ... CARD_DIR=docs/model_cards` replaces the similarity starter with the built metrics:
+Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (data splits, transform pins, training settings, accuracy, FP32 versus INT8, release gates, drift sensitivity, intended and out-of-scope use, limitations and run ids). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. The published cards for the three production models and the F5 similarity model are in [`docs/model_cards/`](docs/model_cards/). Publish a new one from a clean tree with `OUT=docs/model_cards`, or `CARD_DIR=docs/model_cards` for `make similarity`:
 
 ```bash
-make model-card SHIPPED=1
 # after train/validate:
 make model-card ID=<model_uuid>
+# publish it:
+make model-card ID=<model_uuid> OUT=docs/model_cards
 # or:
-uv run python -m models.model_cli card --id <model_uuid>
+uv run python -m models.model_cli card --id <model_uuid> --out docs/model_cards/
 ```
 
-Known limits always include slower CPU INT8 and TensorRT skipped without GPU; head-only fine-tune is noted when `freeze.backbone` was set.
+`make model-card SHIPPED=1` writes starter cards, without metrics, from the shipped configs. It overwrites the published cards in `docs/model_cards/` unless you pass `OUT`.
+
+Known limits always include CPU-dependent INT8 results and TensorRT skipped without a GPU; head-only fine-tune is noted when `freeze.backbone` was set.
 
 ### Inference (`/api/v1/classify`, `/api/v1/detect`)
 
