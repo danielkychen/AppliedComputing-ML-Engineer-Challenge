@@ -125,6 +125,12 @@ Four users sent requests without pausing to one API container on one CPU core, w
 
 At that load, single images stayed under one second at p95 for every model. The container's memory peaked at 1,200 MiB. The [load test](benchmarks/api_load_test.md) has the full tables, and explains why this laptop needs the API pinned to one core.
 
+### Monitoring
+
+[![Grafana dashboard with request rate, latency and cache hit rate during five minutes of traffic](docs/images/grafana_dashboard.png)](docs/images/grafana_dashboard.png)
+
+This is the Grafana dashboard during a separate five-minute run of the local stack with the trained models. Four users sent new images until about 17:44, then repeated ones. The cache then took over, so latency fell while the request rate rose. "No data" under 5xx error ratio means there were no server errors.
+
 ## Setup
 
 You need:

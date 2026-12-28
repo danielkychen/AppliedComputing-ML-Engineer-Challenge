@@ -377,6 +377,8 @@ npx newman run docs/api/postman_collection.json --env-var apiKey="$API_KEY" --wo
   to the example ids, which do not exist in a fresh catalog, so those requests
   answer 404. Set them to real ids to fetch real rows. The alias and retire
   requests change the catalog record they point at.
+- **Register Dataset** answers 422 against the Compose stack, because no
+  dataset folder is mounted in the API container.
 
 ## Keeping the docs current
 
