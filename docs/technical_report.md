@@ -20,7 +20,7 @@ Source: [benchmark comparison](../benchmarks/comparison.md). It lists the MLflow
 
 ## Part 1 pipeline
 
-Every model goes through the same jobs. `make part1` runs them in order, up to the comparison with the challenger. The similarity index and the serving bundles are separate commands.
+Every model goes through the same jobs. `make part1` runs them in order, up to the comparison with a challenger, which is a second version trained with one setting changed. The similarity index and the serving bundles are separate commands.
 
 ```mermaid
 flowchart TB
@@ -42,7 +42,7 @@ flowchart TB
     data --> train
     train --> optimise
     optimise -->|first version| validate
-    optimise -->|second version, the challenger| compare
+    optimise -->|challenger| compare
     validate -->|passes| production
     production --> compare
     production --> drift
@@ -163,38 +163,37 @@ This is the production stack. The local stack is the same, but with one API cont
 
 ```mermaid
 flowchart TB
-    client["Client"]
-    tls["TLS proxy<br/>not included"]
+    client["Client"] -->|HTTPS| tls["TLS proxy<br/>not included"]
 
-    subgraph host ["One Docker host, Compose project ml-prod"]
-        gateway["gateway: Nginx<br/>limits and balances requests,<br/>the only published port"]
+    subgraph host ["One Docker host"]
+        gateway["gateway<br/>Nginx, the only<br/>published port"]
+        bundles[("Serving bundles<br/>read-only")]
 
         subgraph backend ["Internal network"]
-            api["ml-api, 2 replicas<br/>FastAPI and ONNX Runtime"]
-            worker["worker, 2 replicas<br/>Celery and ONNX Runtime"]
-            redis[("redis<br/>result cache, rate limits,<br/>batch queue")]
-            postgres[("postgres<br/>model catalog,<br/>prediction history")]
-            prometheus["prometheus, optional<br/>metrics and alert rules"]
-            grafana["grafana, optional<br/>dashboards"]
+            api["ml-api, 2 replicas<br/>FastAPI,<br/>ONNX Runtime"]
+            worker["worker, 2 replicas<br/>Celery,<br/>ONNX Runtime"]
+            prometheus["prometheus<br/>metrics, alert rules<br/>(optional)"]
+            redis[("redis<br/>cache, rate limits,<br/>batch queue")]
+            postgres[("postgres<br/>model catalog,<br/>predictions")]
+            grafana["grafana<br/>dashboards<br/>(optional)"]
         end
-
-        bundles[("Serving bundles<br/>read-only volume,<br/>loaded at startup")]
     end
 
-    client -->|HTTPS| tls
     tls -->|HTTP| gateway
     gateway --> api
-    api <--> redis
-    redis <-->|batch jobs| worker
-    api <--> postgres
-    worker <--> postgres
     bundles -.-> api
     bundles -.-> worker
-    prometheus -.->|scrapes| api
-    grafana -.->|queries| prometheus
+    api --> redis
+    api --> postgres
+    worker --> redis
+    worker --> postgres
+    api -.->|metrics| prometheus
+    prometheus -.-> grafana
 ```
 
-Solid lines carry requests and data. Dotted lines show models being loaded and metrics being read. Nginx receives all traffic and passes it to FastAPI, which runs the models in its own process. A Celery worker handles large batches, Redis holds shared short-lived state, and Postgres holds the model catalog and the prediction history.
+Solid arrows point from a caller to the service it uses. Dotted arrows show models loaded at startup and metrics being collected.
+
+Nginx receives all traffic and passes it to FastAPI, which runs the models in its own process. A Celery worker handles large batches, Redis holds shared short-lived state, and Postgres holds the model catalog and the prediction history.
 
 | Decision | Main reason | Cost |
 | --- | --- | --- |
