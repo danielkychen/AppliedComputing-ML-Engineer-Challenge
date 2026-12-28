@@ -12,10 +12,13 @@ dead worker files are dropped from the merge.
 
 from __future__ import annotations
 
+import asyncio
+import math
 import os
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import redis
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     CollectorRegistry,
@@ -30,6 +33,13 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.models.examples import METRICS_TEXT
+
+if TYPE_CHECKING:
+    # Services import this module, so a runtime import would be circular.
+    from api.services.batch_service import BatchJobStore
+
+# Longest a scrape waits for the queue depth; Prometheus gives up after 10 s.
+QUEUE_DEPTH_TIMEOUT_SECONDS = 1.0
 
 # Paths that must stay open for probes/scrapers and should not inflate traffic.
 _SKIP_PATHS = frozenset({"/api/v1/metrics", "/metrics"})
@@ -113,8 +123,9 @@ RATE_LIMIT_REJECTIONS_TOTAL = Counter(
     labelnames=("tier",),
 )
 
-# Batch job queue depth (G11). Every API process reads the same count from
-# Redis, so the multiprocess merge keeps the latest value instead of a sum.
+# Batch job queue depth (G11), read from Redis on every scrape. Every API
+# process reads the same count, so the multiprocess merge keeps the latest
+# value instead of a sum. NaN means the depth is unknown (Redis is down).
 BATCH_QUEUE_DEPTH = Gauge(
     "batch_queue_depth",
     "Depth of the batch job queue.",
@@ -239,7 +250,7 @@ def set_batch_queue_depth(*, depth: int | float, queue: str = "default") -> None
     """Set the observed batch queue depth (G11).
 
     Args:
-        depth: Current queue length.
+        depth: Current queue length, or NaN when it is unknown.
         queue: Queue name when more than one queue is used.
     """
     BATCH_QUEUE_DEPTH.labels(queue=queue).set(depth)
@@ -268,12 +279,32 @@ def render_metrics() -> tuple[bytes, str]:
     return generate_latest(), CONTENT_TYPE_LATEST
 
 
-async def metrics_endpoint(_request: Request) -> Response:
+async def _refresh_batch_queue_depth(store: BatchJobStore) -> None:
+    """Set ``batch_queue_depth`` from Redis, or to NaN if Redis fails.
+
+    A stale count would mislead the backlog alert, and prometheus_client
+    cannot remove a sample in multiprocess mode. NaN shows as a gap and never
+    satisfies an alert threshold. The Redis client is synchronous, so it runs
+    in a worker thread, outside the pool that serves inference requests.
+    """
+    try:
+        depth: float = await asyncio.wait_for(
+            asyncio.to_thread(store.queue_depth), timeout=QUEUE_DEPTH_TIMEOUT_SECONDS
+        )
+    except (redis.RedisError, TimeoutError):
+        depth = math.nan
+    set_batch_queue_depth(depth=depth)
+
+
+async def metrics_endpoint(request: Request) -> Response:
     """Serve Prometheus scrape output at ``GET /api/v1/metrics``.
 
     Needs no API key. The gateway answers 403 on this path, so only services
     inside the Compose network (Prometheus) can scrape it.
     """
+    store = getattr(request.app.state, "batch_store", None)
+    if store is not None:
+        await _refresh_batch_queue_depth(store)
     body, content_type = render_metrics()
     return Response(content=body, media_type=content_type)
 

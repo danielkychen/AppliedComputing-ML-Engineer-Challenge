@@ -9,6 +9,8 @@ from __future__ import annotations
 import dataclasses
 import io
 import logging
+import math
+import time
 import uuid
 import zipfile
 from collections.abc import Callable, Iterator
@@ -23,6 +25,7 @@ from fastapi.testclient import TestClient
 from kombu.exceptions import OperationalError
 from prometheus_client import REGISTRY
 
+from api.middleware import monitoring
 from api.services import batch_service
 from api.settings import ApiSettings
 from models.db.repositories.predictions import list_predictions
@@ -46,7 +49,10 @@ def _files(count: int) -> list[tuple[str, tuple[str, bytes, str]]]:
     ]
 
 
-def _queue_depth() -> float | None:
+def _scraped_queue_depth(client: TestClient) -> float | None:
+    """Scrape the API as Prometheus does and return the queue depth sample."""
+    response = client.get("/api/v1/metrics")
+    assert response.status_code == 200, response.text
     return REGISTRY.get_sample_value("batch_queue_depth", {"queue": "default"})
 
 
@@ -262,7 +268,7 @@ def test_queued_job_reports_progress_and_queue_depth(
         "kwargs": {"correlation_id": "req-progress-1"},
         "task_id": job_id,
     }
-    assert _queue_depth() == 1
+    assert _scraped_queue_depth(client) == 1
 
     queued = client.get(f"/api/v1/batch/{job_id}").json()
     assert (queued["status"], queued["processed"], queued["items"]) == (
@@ -283,7 +289,7 @@ def test_queued_job_reports_progress_and_queue_depth(
     done = client.get(f"/api/v1/batch/{job_id}").json()
     assert done["status"] == "completed"
     assert done["processed"] == 3
-    assert _queue_depth() == 0
+    assert _scraped_queue_depth(client) == 0
     assert {row.correlation_id for row in _batch_rows(job_id)} == {"req-progress-1"}
 
     # A redelivered task skips images that already have a result.
@@ -673,6 +679,53 @@ def _queue_without_worker(
     )
     assert response.status_code == 202, response.text
     return response.json()["job_id"]
+
+
+def test_scrape_reports_an_emptied_queue_without_a_batch_request(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker alone empties the queue; no client polls the job."""
+    from api.worker import run_batch_job
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    assert _scraped_queue_depth(client) == 1
+
+    run_batch_job.apply(args=[job_id]).get()
+    assert _scraped_queue_depth(client) == 0
+
+
+def test_scrape_reports_unknown_queue_depth_while_redis_is_down(
+    client: TestClient,
+    redis_server: fakeredis.FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scrape succeeds with NaN, not the last count, then recovers."""
+    _queue_without_worker(client, monkeypatch)
+    assert _scraped_queue_depth(client) == 1
+
+    redis_server.connected = False
+    assert math.isnan(_scraped_queue_depth(client))
+
+    redis_server.connected = True
+    assert _scraped_queue_depth(client) == 1
+
+
+def test_scrape_does_not_wait_for_a_hung_redis(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hang_seconds = 1.0
+    monkeypatch.setattr(monitoring, "QUEUE_DEPTH_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        client.app.state.batch_store,
+        "queue_depth",
+        lambda: time.sleep(hang_seconds),
+    )
+    started = time.perf_counter()
+    depth = _scraped_queue_depth(client)
+    assert time.perf_counter() - started < hang_seconds
+    assert math.isnan(depth)
 
 
 def test_redelivered_failed_job_stays_failed(
