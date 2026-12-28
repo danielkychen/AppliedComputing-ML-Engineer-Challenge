@@ -17,21 +17,6 @@ from PIL import Image, UnidentifiedImageError
 
 from api.exceptions import APIError, InvalidImage, InvalidRequest, status_to_code
 
-# Defaults match the thin CPU inference path and Pillow's stock bomb ceiling.
-_DEFAULT_MAX_IMAGE_BYTES: Final[int] = 5 * 1024 * 1024
-_DEFAULT_MIN_IMAGE_SIDE: Final[int] = 16
-_DEFAULT_MAX_IMAGE_SIDE: Final[int] = 4096
-_DEFAULT_MAX_IMAGE_PIXELS: Final[int] = 89_478_485
-_DEFAULT_MAX_BATCH_IMAGES: Final[int] = 100
-_DEFAULT_MAX_BATCH_BYTES: Final[int] = 50 * 1024 * 1024
-
-ENV_MAX_IMAGE_BYTES: Final[str] = "API_MAX_IMAGE_BYTES"
-ENV_MIN_IMAGE_SIDE: Final[str] = "API_MIN_IMAGE_SIDE"
-ENV_MAX_IMAGE_SIDE: Final[str] = "API_MAX_IMAGE_SIDE"
-ENV_MAX_IMAGE_PIXELS: Final[str] = "API_MAX_IMAGE_PIXELS"
-ENV_MAX_BATCH_IMAGES: Final[str] = "API_MAX_BATCH_IMAGES"
-ENV_MAX_BATCH_BYTES: Final[str] = "API_MAX_BATCH_BYTES"
-
 ALLOWED_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
     {
         "image/jpeg",
@@ -61,14 +46,17 @@ ALLOWED_IMAGE_FORMATS: Final[frozenset[str]] = frozenset(
 
 @dataclass(frozen=True)
 class UploadLimits:
-    """Resolved upload and batch size ceilings from settings."""
+    """Upload and batch size ceilings; the defaults suit thin CPU inference.
 
-    max_image_bytes: int = _DEFAULT_MAX_IMAGE_BYTES
-    min_image_side: int = _DEFAULT_MIN_IMAGE_SIDE
-    max_image_side: int = _DEFAULT_MAX_IMAGE_SIDE
-    max_image_pixels: int = _DEFAULT_MAX_IMAGE_PIXELS
-    max_batch_images: int = _DEFAULT_MAX_BATCH_IMAGES
-    max_batch_bytes: int = _DEFAULT_MAX_BATCH_BYTES
+    ``max_image_pixels`` defaults to Pillow's own decompression-bomb limit.
+    """
+
+    max_image_bytes: int = 5 * 1024 * 1024
+    min_image_side: int = 16
+    max_image_side: int = 4096
+    max_image_pixels: int = 89_478_485
+    max_batch_images: int = 100
+    max_batch_bytes: int = 50 * 1024 * 1024
 
 
 def _image_error(status_code: int, message: str) -> InvalidImage:

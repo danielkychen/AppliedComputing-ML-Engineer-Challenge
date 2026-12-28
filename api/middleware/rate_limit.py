@@ -38,7 +38,7 @@ from api.deps import resolve_api_settings
 from api.exceptions import error_body, resolve_request_id
 from api.middleware.auth import API_KEY_HEADER, resolve_api_key
 from api.middleware.monitoring import inc_rate_limit_rejection
-from api.services.redis_pool import REDIS_RETRY_SECONDS, REDIS_TIMEOUT_SECONDS
+from api.services.redis_pool import REDIS_TIMEOUT_SECONDS, RedisOutage
 from api.settings import RateLimitSettings
 
 EXEMPT_PATHS = frozenset({"/health", "/api/v1/health", "/metrics", "/api/v1/metrics"})
@@ -121,14 +121,20 @@ class TieredRateLimiter:
             )
         self.settings = settings
         self.connection_pool = connection_pool
-        self.redis_available = True
-        self._retry_at = 0.0
+        self._outage = RedisOutage(
+            _logger, user="rate limit", fallback="counting per worker in memory"
+        )
         self._redis = MovingWindowRateLimiter(storage)
         self._memory = MovingWindowRateLimiter(MemoryStorage())
         self._items: dict[str, RateLimitItem] = {
             tier: RateLimitItemPerSecond(limit, settings.window_seconds)
             for tier, limit in settings.tier_limits.items()
         }
+
+    @property
+    def redis_available(self) -> bool:
+        """``False`` while Redis is failing."""
+        return self._outage.available
 
     async def check(self, key_hash: str, tier: str) -> RateLimitDecision:
         """Count one request for ``key_hash`` against its tier's limit.
@@ -141,22 +147,13 @@ class TieredRateLimiter:
             The decision, from Redis when it answers, else from memory.
         """
         item = self._items.get(tier, self._items["free"])
-        if time.monotonic() >= self._retry_at:
+        if self._outage.should_try():
             try:
                 decision = await self._decide(self._redis, item, key_hash, "redis")
             except StorageError as exc:
-                self._retry_at = time.monotonic() + REDIS_RETRY_SECONDS
-                if self.redis_available:
-                    self.redis_available = False
-                    _logger.warning(
-                        "rate limit Redis unreachable (%s); counting per worker "
-                        "in memory until it recovers",
-                        type(exc.storage_error).__name__,
-                    )
+                self._outage.failed(exc.storage_error)
             else:
-                if not self.redis_available:
-                    self.redis_available = True
-                    _logger.info("rate limit Redis reachable again")
+                self._outage.succeeded()
                 return decision
         return await self._decide(self._memory, item, key_hash, "memory")
 

@@ -13,7 +13,6 @@ from PIL import Image
 from starlette.datastructures import Headers
 
 from api.exceptions import InvalidImage, InvalidRequest
-from api.utils import validators
 from api.utils.image_processing import read_image_upload
 from api.utils.validators import (
     UploadLimits,
@@ -62,12 +61,12 @@ def _tight_limits(**overrides: Any) -> UploadLimits:
 
 def test_load_upload_limits_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
-        validators.ENV_MAX_IMAGE_BYTES,
-        validators.ENV_MIN_IMAGE_SIDE,
-        validators.ENV_MAX_IMAGE_SIDE,
-        validators.ENV_MAX_IMAGE_PIXELS,
-        validators.ENV_MAX_BATCH_IMAGES,
-        validators.ENV_MAX_BATCH_BYTES,
+        "API_MAX_IMAGE_BYTES",
+        "API_MIN_IMAGE_SIDE",
+        "API_MAX_IMAGE_SIDE",
+        "API_MAX_IMAGE_PIXELS",
+        "API_MAX_BATCH_IMAGES",
+        "API_MAX_BATCH_BYTES",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -81,12 +80,12 @@ def test_load_upload_limits_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_load_upload_limits_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_BYTES, "1024")
-    monkeypatch.setenv(validators.ENV_MIN_IMAGE_SIDE, "8")
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_SIDE, "128")
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_PIXELS, "1000")
-    monkeypatch.setenv(validators.ENV_MAX_BATCH_IMAGES, "5")
-    monkeypatch.setenv(validators.ENV_MAX_BATCH_BYTES, "4096")
+    monkeypatch.setenv("API_MAX_IMAGE_BYTES", "1024")
+    monkeypatch.setenv("API_MIN_IMAGE_SIDE", "8")
+    monkeypatch.setenv("API_MAX_IMAGE_SIDE", "128")
+    monkeypatch.setenv("API_MAX_IMAGE_PIXELS", "1000")
+    monkeypatch.setenv("API_MAX_BATCH_IMAGES", "5")
+    monkeypatch.setenv("API_MAX_BATCH_BYTES", "4096")
 
     limits = load_upload_limits()
     assert limits == UploadLimits(
@@ -103,7 +102,7 @@ def test_load_upload_limits_strips_inline_comments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(
-        validators.ENV_MAX_IMAGE_BYTES,
+        "API_MAX_IMAGE_BYTES",
         "2048  # single image; 413 when exceeded",
     )
     assert load_upload_limits().max_image_bytes == 2048
@@ -200,10 +199,10 @@ def test_truncated_file_is_rejected() -> None:
 def test_read_image_upload_wires_validators(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(validators.ENV_MIN_IMAGE_SIDE, "16")
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_SIDE, "64")
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_PIXELS, "4096")
-    monkeypatch.setenv(validators.ENV_MAX_IMAGE_BYTES, str(64 * 1024))
+    monkeypatch.setenv("API_MIN_IMAGE_SIDE", "16")
+    monkeypatch.setenv("API_MAX_IMAGE_SIDE", "64")
+    monkeypatch.setenv("API_MAX_IMAGE_PIXELS", "4096")
+    monkeypatch.setenv("API_MAX_IMAGE_BYTES", str(64 * 1024))
 
     image, raw, content_type = read_image_upload(
         _upload(_png_bytes((32, 32)), "image/png", "ok.png")

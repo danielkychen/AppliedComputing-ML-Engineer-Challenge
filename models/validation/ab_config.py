@@ -22,7 +22,7 @@ from models.job_config import (
     require_job_dataset,
     resolve_yolo_dataset,
 )
-from models.training.config import _reject_disabled_mlflow
+from models.training.config import reject_disabled_mlflow
 from models.validation.config import (
     ValidateEvalConfig,
     _parse_dataset_spec,
@@ -216,7 +216,7 @@ def load_ab_test_config(path: str | Path) -> ABTestConfig:
     path = Path(path)
     raw = yaml.safe_load(path.read_text())
     data = _require_mapping(raw, "ab_test config")
-    _reject_disabled_mlflow(data)
+    reject_disabled_mlflow(data)
 
     exp_raw = _require_mapping(data.get("experiment"), "experiment")
     experiment = ABExperimentConfig(

@@ -18,9 +18,9 @@ from models.job_config import optional_mapping, reject_eval_keys, reject_unknown
 from models.optimization.config import ClassifyOptimizeConfig, load_optimize_config
 from models.optimization.formats import EXPORT_OUTPUT_EMBEDDINGS, ONNX, ONNX_INT8
 from models.similarity.metrics import DEFAULT_MAP_K, DEFAULT_RECALL_KS
-from models.training.config import _reject_disabled_mlflow
+from models.training.config import reject_disabled_mlflow
 from models.validation.config import ValidateEvalConfig
-from models.validation.drift_config import _parse_eval
+from models.validation.drift_config import parse_sample_eval
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TOP_LEVEL_KEYS = frozenset(
@@ -163,7 +163,7 @@ def load_similarity_config(
     config_path = Path(path).resolve()
     raw = yaml.safe_load(config_path.read_text())
     data = _require_mapping(raw, "similarity config")
-    _reject_disabled_mlflow(data)
+    reject_disabled_mlflow(data)
     _reject_similarity_keys(data)
 
     exp_raw = _require_mapping(data.get("experiment"), "experiment")
@@ -177,8 +177,8 @@ def load_similarity_config(
     optimize = _check_embedder_export(
         load_optimize_config(optimize_path, model_uri=model_uri), optimize_path
     )
-    index = _parse_eval(data.get("index"), "index")
-    query = _parse_eval(data.get("query"), "query")
+    index = parse_sample_eval(data.get("index"), "index")
+    query = parse_sample_eval(data.get("query"), "query")
     if (index.transforms_recipe, index.image_size) != (
         query.transforms_recipe,
         query.image_size,

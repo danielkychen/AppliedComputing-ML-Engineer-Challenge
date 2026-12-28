@@ -16,6 +16,7 @@ from limits.errors import StorageError
 from prometheus_client import REGISTRY
 
 import api.middleware.rate_limit as rate_limit
+import api.services.redis_pool as redis_pool
 from api.middleware.auth import hash_api_key, require_api_key
 from api.middleware.rate_limit import RateLimitMiddleware, TieredRateLimiter
 from api.settings import (
@@ -258,7 +259,7 @@ def test_redis_down_falls_back_to_memory_and_warns_once(
     _use_hashed_key(monkeypatch, plaintext, "free")
     _configure_tier_limits(monkeypatch, free=2)
     clock = {"now": 1000.0}
-    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(redis_pool.time, "monotonic", lambda: clock["now"])
     broken = _BrokenStorage()
 
     app = _build_app(storage=broken)
@@ -266,7 +267,7 @@ def test_redis_down_falls_back_to_memory_and_warns_once(
     with caplog.at_level(logging.WARNING, logger=rate_limit.__name__):
         with TestClient(app) as client:
             assert client.get("/ping", headers=headers).status_code == 200
-            clock["now"] += rate_limit.REDIS_RETRY_SECONDS + 1
+            clock["now"] += redis_pool.REDIS_RETRY_SECONDS + 1
             assert client.get("/ping", headers=headers).status_code == 200
             denied = client.get("/ping", headers=headers)
     assert denied.status_code == 429
@@ -285,7 +286,7 @@ def test_redis_recovery_switches_back_from_memory(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     clock = {"now": 1000.0}
-    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(redis_pool.time, "monotonic", lambda: clock["now"])
     settings = RateLimitSettings(
         window_seconds=60, tier_limits={"free": 5}, redis_url="redis://fake:6379/0"
     )
@@ -297,7 +298,7 @@ def test_redis_recovery_switches_back_from_memory(
         backends.append((await limiter.check("k", "free")).backend)
         redis_server.connected = True
         backends.append((await limiter.check("k", "free")).backend)
-        clock["now"] += rate_limit.REDIS_RETRY_SECONDS + 1
+        clock["now"] += redis_pool.REDIS_RETRY_SECONDS + 1
         backends.append((await limiter.check("k", "free")).backend)
         return backends
 

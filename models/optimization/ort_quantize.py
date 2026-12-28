@@ -12,7 +12,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import torch
 from PIL import Image
@@ -329,9 +328,8 @@ def build_calibration_loader(
 def letterbox_yolo_image(image: Image.Image, image_size: int) -> torch.Tensor:
     """Letterbox a PIL image to a square YOLO tensor in ``[0, 1]``.
 
-    Matches serving and Ultralytics inference ``LetterBox``: OpenCV linear
-    resize, scale-up of small images, ``round(pad/2 ± 0.1)`` padding, and
-    fill 114.
+    Uses the ``LetterBox`` that Ultralytics runs at inference, so calibration
+    sees the same pixels as serving.
 
     Args:
         image: RGB detection image.
@@ -340,28 +338,10 @@ def letterbox_yolo_image(image: Image.Image, image_size: int) -> torch.Tensor:
     Returns:
         Float32 CHW tensor of shape ``(3, image_size, image_size)``.
     """
-    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
-    orig_h, orig_w = rgb.shape[:2]
-    scale = min(image_size / max(orig_w, 1), image_size / max(orig_h, 1))
-    new_w = max(int(round(orig_w * scale)), 1)
-    new_h = max(int(round(orig_h * scale)), 1)
-    if (orig_w, orig_h) != (new_w, new_h):
-        rgb = cv2.resize(rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-    dw = (image_size - new_w) / 2.0
-    dh = (image_size - new_h) / 2.0
-    top = int(round(dh - 0.1))
-    bottom = int(round(dh + 0.1))
-    left = int(round(dw - 0.1))
-    right = int(round(dw + 0.1))
-    canvas = cv2.copyMakeBorder(
-        rgb,
-        top,
-        bottom,
-        left,
-        right,
-        cv2.BORDER_CONSTANT,
-        value=(114, 114, 114),
-    )
+    from ultralytics.data.augment import LetterBox
+
+    letterbox = LetterBox(new_shape=(image_size, image_size), auto=False)
+    canvas = letterbox(image=np.asarray(image.convert("RGB")))
     array = np.asarray(canvas, dtype=np.float32) / 255.0
     return torch.from_numpy(array).permute(2, 0, 1).contiguous()
 

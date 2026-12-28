@@ -23,7 +23,7 @@ from models.job_config import (
     require_job_dataset,
     resolve_yolo_dataset,
 )
-from models.training.config import _reject_disabled_mlflow
+from models.training.config import reject_disabled_mlflow
 from models.validation.gates import GateThresholds
 
 _CLASSIFY_ARCHITECTURES = frozenset({"resnet", "efficientnet"})
@@ -358,7 +358,7 @@ def load_validate_config(
     path = Path(path)
     raw = yaml.safe_load(path.read_text())
     data = _require_mapping(raw, "validate config")
-    _reject_disabled_mlflow(data)
+    reject_disabled_mlflow(data)
 
     if model_uri:
         model_raw = data.get("model")

@@ -19,7 +19,8 @@ from types import MappingProxyType
 from typing import Any, Self
 
 from pydantic import (
-    Field,
+    NonNegativeInt,
+    PositiveInt,
     PrivateAttr,
     ValidationError,
     field_validator,
@@ -35,133 +36,29 @@ from api.services.serving_settings import (
 )
 from api.utils.validators import UploadLimits
 from models.db.settings import load_database_settings
-from models.serving_metadata import METADATA_FORMATS
 
 ENV_MODELS_DIR = "SERVING_MODELS_DIR"
 ENV_INTRA_OP_THREADS = "SERVING_INTRA_OP_NUM_THREADS"
-ENV_FORMAT_OVERRIDES = "SERVING_FORMAT_OVERRIDES"
-ENV_VERSION_PINS = "SERVING_VERSION_PINS"
-ENV_BREAKER_FAILURES = "SERVING_BREAKER_FAILURES"
-ENV_BREAKER_WINDOW_SECONDS = "SERVING_BREAKER_WINDOW_SECONDS"
-ENV_BREAKER_COOLDOWN_SECONDS = "SERVING_BREAKER_COOLDOWN_SECONDS"
-
 ENV_MAX_IMAGE_BYTES = "API_MAX_IMAGE_BYTES"
-ENV_MIN_IMAGE_SIDE = "API_MIN_IMAGE_SIDE"
-ENV_MAX_IMAGE_SIDE = "API_MAX_IMAGE_SIDE"
-ENV_MAX_IMAGE_PIXELS = "API_MAX_IMAGE_PIXELS"
-ENV_MAX_BATCH_IMAGES = "API_MAX_BATCH_IMAGES"
-ENV_MAX_BATCH_BYTES = "API_MAX_BATCH_BYTES"
-
 ENV_API_KEY = "API_KEY"
 ENV_API_KEYS = "API_KEYS"
 ENV_API_KEYS_FILE = "API_KEYS_FILE"
 ENV_API_KEY_DEFAULT_TIER = "API_KEY_DEFAULT_TIER"
-
 ENV_REDIS_URL = "REDIS_URL"
 ENV_RATE_LIMIT_WINDOW_SECONDS = "RATE_LIMIT_WINDOW_SECONDS"
 ENV_RATE_LIMIT_TIERS = "RATE_LIMIT_TIERS"
-
-ENV_CELERY_BROKER_URL = "CELERY_BROKER_URL"
-ENV_CELERY_RESULT_BACKEND = "CELERY_RESULT_BACKEND"
-ENV_BATCH_INLINE_MAX_IMAGES = "BATCH_INLINE_MAX_IMAGES"
-ENV_BATCH_RESULT_TTL_SECONDS = "BATCH_RESULT_TTL_SECONDS"
-
 ENV_CACHE_ENABLED = "CACHE_ENABLED"
 ENV_CACHE_TTL_SECONDS = "CACHE_TTL_SECONDS"
 
 DEFAULT_TIER = "free"
 KNOWN_TIERS = frozenset({"free", "pro", "internal"})
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
-DEFAULT_WINDOW_SECONDS = 60
 DEFAULT_TIER_LIMITS: dict[str, int] = {
     "free": 60,
     "pro": 600,
     "internal": 6000,
 }
 DEFAULT_CACHE_TTL_SECONDS = 3600
-
-_DEFAULT_MODELS_DIR = Path("serving/models")
-_DEFAULT_INTRA_OP_THREADS = 0
-_DEFAULT_BREAKER_FAILURES = 5
-_DEFAULT_BREAKER_WINDOW_SECONDS = 60
-_DEFAULT_BREAKER_COOLDOWN_SECONDS = 30
-_DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024
-_DEFAULT_MIN_IMAGE_SIDE = 16
-_DEFAULT_MAX_IMAGE_SIDE = 4096
-_DEFAULT_MAX_IMAGE_PIXELS = 89_478_485
-_DEFAULT_MAX_BATCH_IMAGES = 100
-_DEFAULT_MAX_BATCH_BYTES = 50 * 1024 * 1024
-_DEFAULT_BATCH_INLINE_MAX_IMAGES = 8
-_DEFAULT_BATCH_RESULT_TTL_SECONDS = 24 * 60 * 60
-
-
-def _blank_to_none(value: Any) -> Any:
-    """Treat missing or whitespace-only env values as unset."""
-    if value is None:
-        return None
-    if isinstance(value, str) and not value.strip():
-        return None
-    return value
-
-
-def _strip_inline_comment(value: str) -> str:
-    """Drop a trailing ``# comment`` the repo dotenv loader may keep."""
-    return value.split("#", 1)[0].strip()
-
-
-def _parse_non_negative_int(name: str, value: Any, default: int) -> int:
-    """Parse an integer ``>= 0``, using ``default`` when unset or blank."""
-    value = _blank_to_none(value)
-    if value is None:
-        return default
-    if isinstance(value, bool) or not isinstance(value, int | str):
-        raise ValueError(f"{name} must be an integer >= 0")
-    if isinstance(value, int):
-        parsed = value
-    else:
-        try:
-            parsed = int(str(value).strip())
-        except ValueError as exc:
-            raise ValueError(f"{name} must be an integer >= 0") from exc
-    if parsed < 0:
-        raise ValueError(f"{name} must be an integer >= 0")
-    return parsed
-
-
-def _parse_positive_int(
-    name: str,
-    value: Any,
-    default: int,
-    *,
-    strip_comment: bool = False,
-) -> int:
-    """Parse a strictly positive integer, using ``default`` when unset."""
-    value = _blank_to_none(value)
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    if isinstance(value, int):
-        parsed = value
-        raw_for_error: Any = value
-    else:
-        text = str(value)
-        if strip_comment:
-            text = _strip_inline_comment(text)
-        else:
-            text = text.strip()
-        if not text:
-            return default
-        raw_for_error = value
-        try:
-            parsed = int(text, 10)
-        except ValueError as exc:
-            raise ValueError(
-                f"{name} must be a positive integer, got {raw_for_error!r}"
-            ) from exc
-    if parsed < 1:
-        raise ValueError(f"{name} must be >= 1, got {parsed}")
-    return parsed
 
 
 def hash_api_key(raw_key: str) -> str:
@@ -373,240 +270,71 @@ class ApiSettings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    serving_models_dir: Path = Field(default=_DEFAULT_MODELS_DIR)
-    serving_intra_op_num_threads: int = Field(default=_DEFAULT_INTRA_OP_THREADS)
-    serving_format_overrides: str = Field(default="")
-    serving_version_pins: str = Field(default="")
-    serving_breaker_failures: int = Field(default=_DEFAULT_BREAKER_FAILURES)
-    serving_breaker_window_seconds: int = Field(default=_DEFAULT_BREAKER_WINDOW_SECONDS)
-    serving_breaker_cooldown_seconds: int = Field(
-        default=_DEFAULT_BREAKER_COOLDOWN_SECONDS
+    serving_models_dir: Path = Path("serving/models")
+    serving_intra_op_num_threads: NonNegativeInt = 0
+    serving_format_overrides: str = ""
+    serving_version_pins: str = ""
+    serving_breaker_failures: PositiveInt = BreakerSettings.failure_threshold
+    serving_breaker_window_seconds: PositiveInt = int(BreakerSettings.window_seconds)
+    serving_breaker_cooldown_seconds: PositiveInt = int(
+        BreakerSettings.cooldown_seconds
     )
 
-    api_max_image_bytes: int = Field(default=_DEFAULT_MAX_IMAGE_BYTES)
-    api_min_image_side: int = Field(default=_DEFAULT_MIN_IMAGE_SIDE)
-    api_max_image_side: int = Field(default=_DEFAULT_MAX_IMAGE_SIDE)
-    api_max_image_pixels: int = Field(default=_DEFAULT_MAX_IMAGE_PIXELS)
-    api_max_batch_images: int = Field(default=_DEFAULT_MAX_BATCH_IMAGES)
-    api_max_batch_bytes: int = Field(default=_DEFAULT_MAX_BATCH_BYTES)
+    api_max_image_bytes: PositiveInt = UploadLimits.max_image_bytes
+    api_min_image_side: PositiveInt = UploadLimits.min_image_side
+    api_max_image_side: PositiveInt = UploadLimits.max_image_side
+    api_max_image_pixels: PositiveInt = UploadLimits.max_image_pixels
+    api_max_batch_images: PositiveInt = UploadLimits.max_batch_images
+    api_max_batch_bytes: PositiveInt = UploadLimits.max_batch_bytes
 
-    api_key: str | None = Field(default=None)
-    api_keys: str = Field(default="")
-    api_keys_file: str = Field(default="")
-    api_key_default_tier: str = Field(default=DEFAULT_TIER)
+    api_key: str | None = None
+    api_keys: str = ""
+    api_keys_file: str = ""
+    api_key_default_tier: str = DEFAULT_TIER
 
-    redis_url: str = Field(default=DEFAULT_REDIS_URL)
-    rate_limit_window_seconds: int = Field(default=DEFAULT_WINDOW_SECONDS)
-    rate_limit_tiers: str = Field(default="")
+    redis_url: str = DEFAULT_REDIS_URL
+    rate_limit_window_seconds: PositiveInt = 60
+    rate_limit_tiers: str = ""
 
-    celery_broker_url: str = Field(default="")
-    celery_result_backend: str = Field(default="")
-    batch_inline_max_images: int = Field(default=_DEFAULT_BATCH_INLINE_MAX_IMAGES)
-    batch_result_ttl_seconds: int = Field(default=_DEFAULT_BATCH_RESULT_TTL_SECONDS)
-    cache_enabled: bool = Field(default=True)
-    cache_ttl_seconds: int = Field(default=DEFAULT_CACHE_TTL_SECONDS)
+    celery_broker_url: str = ""
+    celery_result_backend: str = ""
+    batch_inline_max_images: PositiveInt = 8
+    batch_result_ttl_seconds: PositiveInt = 24 * 60 * 60
+    cache_enabled: bool = True
+    cache_ttl_seconds: PositiveInt = DEFAULT_CACHE_TTL_SECONDS
 
     _format_overrides: dict[str, str] = PrivateAttr(default_factory=dict)
     _version_pins: dict[str, str] = PrivateAttr(default_factory=dict)
     _api_key_store: dict[str, str] = PrivateAttr(default_factory=dict)
     _tier_limits: dict[str, int] = PrivateAttr(default_factory=dict)
 
-    @field_validator("serving_models_dir", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _models_dir(cls, value: Any) -> Path:
-        value = _blank_to_none(value)
-        if value is None:
-            return _DEFAULT_MODELS_DIR
-        text = str(value).strip()
-        return Path(text or _DEFAULT_MODELS_DIR)
+    def _drop_blank_values(cls, data: dict[str, Any]) -> dict[str, Any]:
+        """Strip text and leave out blank values, so field defaults apply.
 
-    @field_validator("serving_intra_op_num_threads", mode="before")
-    @classmethod
-    def _intra_op_threads(cls, value: Any) -> int:
-        return _parse_non_negative_int(
-            ENV_INTRA_OP_THREADS, value, _DEFAULT_INTRA_OP_THREADS
-        )
+        Integers may carry a trailing ``# comment`` that the repo dotenv
+        loader keeps.
+        """
+        cleaned: dict[str, Any] = {}
+        for name, value in data.items():
+            field = cls.model_fields.get(name)
+            is_int = field is not None and field.annotation is int
+            if is_int and isinstance(value, bool):
+                raise ValueError(f"{name.upper()} must be an integer")
+            if isinstance(value, str):
+                value = (value.split("#", 1)[0] if is_int else value).strip()
+            if value not in (None, ""):
+                cleaned[name] = value
+        return cleaned
 
-    @field_validator("serving_breaker_failures", mode="before")
+    @field_validator("api_key_default_tier")
     @classmethod
-    def _breaker_failures(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_BREAKER_FAILURES,
-            value,
-            _DEFAULT_BREAKER_FAILURES,
-            strip_comment=True,
-        )
-
-    @field_validator("serving_breaker_window_seconds", mode="before")
-    @classmethod
-    def _breaker_window(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_BREAKER_WINDOW_SECONDS,
-            value,
-            _DEFAULT_BREAKER_WINDOW_SECONDS,
-            strip_comment=True,
-        )
-
-    @field_validator("serving_breaker_cooldown_seconds", mode="before")
-    @classmethod
-    def _breaker_cooldown(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_BREAKER_COOLDOWN_SECONDS,
-            value,
-            _DEFAULT_BREAKER_COOLDOWN_SECONDS,
-            strip_comment=True,
-        )
-
-    @field_validator(
-        "serving_format_overrides",
-        "serving_version_pins",
-        "api_keys",
-        "api_keys_file",
-        "rate_limit_tiers",
-        "celery_broker_url",
-        "celery_result_backend",
-        mode="before",
-    )
-    @classmethod
-    def _optional_text(cls, value: Any) -> str:
-        value = _blank_to_none(value)
-        if value is None:
-            return ""
-        return str(value)
-
-    @field_validator("api_max_image_bytes", mode="before")
-    @classmethod
-    def _max_image_bytes(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_MAX_IMAGE_BYTES,
-            value,
-            _DEFAULT_MAX_IMAGE_BYTES,
-            strip_comment=True,
-        )
-
-    @field_validator("api_min_image_side", mode="before")
-    @classmethod
-    def _min_image_side(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_MIN_IMAGE_SIDE,
-            value,
-            _DEFAULT_MIN_IMAGE_SIDE,
-            strip_comment=True,
-        )
-
-    @field_validator("api_max_image_side", mode="before")
-    @classmethod
-    def _max_image_side(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_MAX_IMAGE_SIDE,
-            value,
-            _DEFAULT_MAX_IMAGE_SIDE,
-            strip_comment=True,
-        )
-
-    @field_validator("api_max_image_pixels", mode="before")
-    @classmethod
-    def _max_image_pixels(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_MAX_IMAGE_PIXELS,
-            value,
-            _DEFAULT_MAX_IMAGE_PIXELS,
-            strip_comment=True,
-        )
-
-    @field_validator("api_max_batch_images", mode="before")
-    @classmethod
-    def _max_batch_images(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_MAX_BATCH_IMAGES,
-            value,
-            _DEFAULT_MAX_BATCH_IMAGES,
-            strip_comment=True,
-        )
-
-    @field_validator("api_max_batch_bytes", mode="before")
-    @classmethod
-    def _max_batch_bytes(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_MAX_BATCH_BYTES,
-            value,
-            _DEFAULT_MAX_BATCH_BYTES,
-            strip_comment=True,
-        )
-
-    @field_validator("api_key", mode="before")
-    @classmethod
-    def _legacy_api_key(cls, value: Any) -> str | None:
-        value = _blank_to_none(value)
-        if value is None:
-            return None
-        stripped = str(value).strip()
-        return stripped or None
-
-    @field_validator("api_key_default_tier", mode="before")
-    @classmethod
-    def _default_tier(cls, value: Any) -> str:
-        value = _blank_to_none(value)
-        raw = DEFAULT_TIER if value is None else str(value).strip().lower()
-        if raw not in KNOWN_TIERS:
-            raise ValueError(
-                f"Invalid {ENV_API_KEY_DEFAULT_TIER}={raw!r}; "
-                f"expected one of {sorted(KNOWN_TIERS)}"
-            )
-        return raw
-
-    @field_validator("redis_url", mode="before")
-    @classmethod
-    def _redis_url(cls, value: Any) -> str:
-        value = _blank_to_none(value)
-        if value is None:
-            return DEFAULT_REDIS_URL
-        return str(value).strip() or DEFAULT_REDIS_URL
-
-    @field_validator("rate_limit_window_seconds", mode="before")
-    @classmethod
-    def _window_seconds(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_RATE_LIMIT_WINDOW_SECONDS,
-            value,
-            DEFAULT_WINDOW_SECONDS,
-        )
-
-    @field_validator("batch_inline_max_images", mode="before")
-    @classmethod
-    def _batch_inline_max_images(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_BATCH_INLINE_MAX_IMAGES,
-            value,
-            _DEFAULT_BATCH_INLINE_MAX_IMAGES,
-            strip_comment=True,
-        )
-
-    @field_validator("batch_result_ttl_seconds", mode="before")
-    @classmethod
-    def _batch_result_ttl_seconds(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_BATCH_RESULT_TTL_SECONDS,
-            value,
-            _DEFAULT_BATCH_RESULT_TTL_SECONDS,
-            strip_comment=True,
-        )
-
-    @field_validator("cache_enabled", mode="before")
-    @classmethod
-    def _cache_enabled(cls, value: Any) -> Any:
-        value = _blank_to_none(value)
-        return True if value is None else value
-
-    @field_validator("cache_ttl_seconds", mode="before")
-    @classmethod
-    def _cache_ttl_seconds(cls, value: Any) -> int:
-        return _parse_positive_int(
-            ENV_CACHE_TTL_SECONDS,
-            value,
-            DEFAULT_CACHE_TTL_SECONDS,
-            strip_comment=True,
-        )
+    def _default_tier(cls, value: str) -> str:
+        tier = value.lower()
+        if tier not in KNOWN_TIERS:
+            raise ValueError(f"unknown tier; expected one of {sorted(KNOWN_TIERS)}")
+        return tier
 
     @model_validator(mode="after")
     def _parse_derived(self) -> Self:
@@ -614,16 +342,6 @@ class ApiSettings(BaseSettings):
         self._format_overrides = parse_format_overrides(
             self.serving_format_overrides or None
         )
-        unknown = {
-            fmt
-            for fmt in self._format_overrides.values()
-            if fmt not in METADATA_FORMATS
-        }
-        if unknown:
-            raise ValueError(
-                f"Invalid {ENV_FORMAT_OVERRIDES}; "
-                f"format must be one of {sorted(METADATA_FORMATS)}"
-            )
         self._version_pins = parse_version_pins(self.serving_version_pins or None)
         self._tier_limits = parse_rate_limit_tiers(self.rate_limit_tiers or None)
         self._api_key_store = build_api_key_store(
@@ -680,8 +398,8 @@ class ApiSettings(BaseSettings):
         return BatchSettings(
             inline_max_images=self.batch_inline_max_images,
             result_ttl_seconds=self.batch_result_ttl_seconds,
-            broker_url=self.celery_broker_url.strip() or self.redis_url,
-            result_backend=self.celery_result_backend.strip() or self.redis_url,
+            broker_url=self.celery_broker_url or self.redis_url,
+            result_backend=self.celery_result_backend or self.redis_url,
         )
 
     @property
@@ -721,4 +439,9 @@ def load_api_settings() -> ApiSettings:
     try:
         return ApiSettings()
     except ValidationError as exc:
-        raise ValueError(f"Invalid API settings: {exc}") from exc
+        # Name the variable, not the field: every field is its lower-cased name.
+        details = "; ".join(
+            ": ".join([*(str(part).upper() for part in error["loc"]), error["msg"]])
+            for error in exc.errors()
+        )
+        raise ValueError(f"Invalid API settings: {details}") from exc

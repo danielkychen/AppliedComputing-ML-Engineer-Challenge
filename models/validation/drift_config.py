@@ -17,7 +17,7 @@ from models.job_config import (
     reject_eval_keys,
     reject_unknown_keys,
 )
-from models.training.config import _reject_disabled_mlflow
+from models.training.config import reject_disabled_mlflow
 from models.validation.config import ValidateEvalConfig, _parse_dataset_spec
 from models.validation.drift import DriftThresholds
 from models.validation.drift_shift import (
@@ -296,7 +296,8 @@ def _parse_shift(raw: Any) -> DriftShiftConfig:
     return DriftShiftConfig(corruption=corruption, severity=severity, seed=seed)
 
 
-def _parse_eval(raw: Any, label: str) -> ValidateEvalConfig:
+def parse_sample_eval(raw: Any, label: str) -> ValidateEvalConfig:
+    """Parse one ``eval`` block; ``label`` names it in errors."""
     data = _require_mapping(raw, label)
     dataset = materialize_job_dataset(_parse_dataset_spec(data.get("dataset"), "eval"))
     name, version, recipe_path = resolve_config_recipe_pin(data, field=label)
@@ -319,7 +320,7 @@ def load_drift_config(path: str | Path) -> DriftConfig:
     path = Path(path)
     raw = yaml.safe_load(path.read_text())
     data = _require_mapping(raw, "drift config")
-    _reject_disabled_mlflow(data)
+    reject_disabled_mlflow(data)
     _reject_drift_keys(data)
 
     exp_raw = _require_mapping(data.get("experiment"), "experiment")
@@ -355,7 +356,7 @@ def load_drift_config(path: str | Path) -> DriftConfig:
     embeddings_projected = bool(current_raw.get("embeddings_projected", False))
     eval_cfg = None
     if current_raw.get("eval") is not None:
-        eval_cfg = _parse_eval(current_raw.get("eval"), "current.eval")
+        eval_cfg = parse_sample_eval(current_raw.get("eval"), "current.eval")
     shift_cfg = None
     if current_raw.get("shift") is not None:
         shift_cfg = _parse_shift(current_raw.get("shift"))
@@ -384,7 +385,7 @@ def load_drift_config(path: str | Path) -> DriftConfig:
         ref_raw = _require_mapping(data.get("reference"), "reference")
         ref_eval = None
         if ref_raw.get("eval") is not None:
-            ref_eval = _parse_eval(ref_raw.get("eval"), "reference.eval")
+            ref_eval = parse_sample_eval(ref_raw.get("eval"), "reference.eval")
         ref_cfg = DriftReferenceConfig(eval=ref_eval)
 
     # Embedding-from-images needs an embedder unless only npy dumps are used.

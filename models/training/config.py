@@ -68,7 +68,7 @@ class LoggingConfig:
     save_best_only: bool = True
 
 
-def _reject_disabled_mlflow(raw: dict[str, Any]) -> None:
+def reject_disabled_mlflow(raw: dict[str, Any]) -> None:
     """Train/optimize always log to MLflow; reject an explicit opt-out."""
     section = raw.get("mlflow")
     if section in (None, ""):
@@ -802,7 +802,7 @@ def load_train_config(path: str | Path) -> TrainConfig:
     if not isinstance(raw, dict):
         raise ValueError("Training config root must be a mapping")
 
-    _reject_disabled_mlflow(raw)
+    reject_disabled_mlflow(raw)
 
     model_raw = _require_mapping(raw, "model")
     architecture = str(model_raw.get("architecture", "resnet")).lower()
