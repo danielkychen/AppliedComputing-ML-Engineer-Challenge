@@ -2,7 +2,7 @@
 
 This project trains three vision models and serves them behind an API. Everything was built and measured on one laptop CPU: an Intel i7-7500U with two physical cores, AVX2, and neither AVX-512 nor VNNI. This report explains the choices and what the measurements showed.
 
-The first half covers the models: [why these three](#why-these-three-models), [training](#training), [optimisation](#optimisation) and [validation](#validation-drift-and-regression). The second half covers the service: [architecture](#serving-architecture), [failure handling](#handling-failures), [testing](#testing-strategy) and [scalability](#scalability).
+The first half covers the models: [the pipeline](#part-1-pipeline), [why these three](#why-these-three-models), [training](#training), [optimisation](#optimisation) and [validation](#validation-drift-and-regression). The second half covers the service: [architecture](#serving-architecture), [failure handling](#handling-failures), [testing](#testing-strategy) and [scalability](#scalability).
 
 - **Serve the classifiers as FP32 ONNX.** INT8 costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1 points on this CPU.
 - **Serve YOLOv8n as INT8 ONNX.** It is 72% smaller than FP32, about as fast, and no less accurate.
@@ -17,6 +17,45 @@ The first half covers the models: [why these three](#why-these-three-models), [t
 | YOLOv8n | COCO sample | 0.413 mAP50-95 | INT8 ONNX | 74.3 ms |
 
 Source: [benchmark comparison](../benchmarks/comparison.md). It lists the MLflow run, catalog `model_id` and commit behind each figure.
+
+## Part 1 pipeline
+
+Every model goes through the same jobs. `make part1` runs them in order, up to the comparison with the challenger. The similarity index and the serving bundles are separate commands.
+
+```mermaid
+flowchart TB
+    subgraph jobs ["Training pipeline, run for each model"]
+        data[("Datasets<br/>CIFAR-100, Tiny ImageNet, COCO sample")]
+        train["Train<br/>PyTorch, settings from YAML"]
+        optimise["Optimise<br/>export ONNX as FP32 and INT8"]
+        validate["Validate<br/>must meet the minimum scores"]
+        production(["Production version"])
+        compare["A/B test and regression check<br/>a winner is promoted by hand"]
+        drift["Drift check<br/>compares new images with the validated ones"]
+        bundle["Export serving bundle"]
+        index["Build similarity index<br/>EfficientNet-B0 only"]
+    end
+
+    records[("Records of every job<br/>Postgres catalog and MLflow")]
+    deployed[["Deployed system"]]
+
+    data --> train
+    train --> optimise
+    optimise -->|first version| validate
+    optimise -->|second version, the challenger| compare
+    validate -->|passes| production
+    production --> compare
+    production --> drift
+    production --> bundle
+    production --> index
+    bundle --> deployed
+    index --> deployed
+    jobs -.-> records
+```
+
+Dotted lines show records being written. Each job stores its settings, dataset version, Git commit and results, so a production model can be traced back to the run that made it ([lineage](lineage.md)).
+
+**Only validation promotes a model automatically.** Winning an A/B test doesn't: a person promotes the challenger, and the catalog accepts it only if that version has also passed validation.
 
 ## Why these three models
 
@@ -120,7 +159,42 @@ The corruptions tested were brightness, blur, noise and JPEG compression. The pu
 
 ## Serving architecture
 
-The [README](../README.md#architecture) has a diagram of the stack. Nginx receives all traffic and passes it to FastAPI, which runs the models in its own process. A Celery worker handles large batches, Redis holds shared short-lived state, and Postgres holds the model catalog and the prediction history.
+This is the production stack. The local stack is the same, but with one API container and one worker, and with Postgres and Grafana reachable from the laptop.
+
+```mermaid
+flowchart TB
+    client["Client"]
+    tls["TLS proxy<br/>not included"]
+
+    subgraph host ["One Docker host, Compose project ml-prod"]
+        gateway["gateway: Nginx<br/>limits and balances requests,<br/>the only published port"]
+
+        subgraph backend ["Internal network"]
+            api["ml-api, 2 replicas<br/>FastAPI and ONNX Runtime"]
+            worker["worker, 2 replicas<br/>Celery and ONNX Runtime"]
+            redis[("redis<br/>result cache, rate limits,<br/>batch queue")]
+            postgres[("postgres<br/>model catalog,<br/>prediction history")]
+            prometheus["prometheus, optional<br/>metrics and alert rules"]
+            grafana["grafana, optional<br/>dashboards"]
+        end
+
+        bundles[("Serving bundles<br/>read-only volume,<br/>loaded at startup")]
+    end
+
+    client -->|HTTPS| tls
+    tls -->|HTTP| gateway
+    gateway --> api
+    api <--> redis
+    redis <-->|batch jobs| worker
+    api <--> postgres
+    worker <--> postgres
+    bundles -.-> api
+    bundles -.-> worker
+    prometheus -.->|scrapes| api
+    grafana -.->|queries| prometheus
+```
+
+Solid lines carry requests and data. Dotted lines show models being loaded and metrics being read. Nginx receives all traffic and passes it to FastAPI, which runs the models in its own process. A Celery worker handles large batches, Redis holds shared short-lived state, and Postgres holds the model catalog and the prediction history.
 
 | Decision | Main reason | Cost |
 | --- | --- | --- |
