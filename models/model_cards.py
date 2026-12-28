@@ -873,10 +873,16 @@ def _training_lines(resolved: dict[str, Any]) -> list[str]:
         )
     scheduler = _mapping(train.get("scheduler"))
     if scheduler:
+        # A run sets its warm-up in steps or in epochs, never both.
+        if scheduler.get("warmup_steps"):
+            warmup = f"{scheduler['warmup_steps']} warm-up steps"
+        elif scheduler.get("warmup_epochs"):
+            warmup = f"{scheduler['warmup_epochs']} warm-up epochs"
+        else:
+            warmup = "no warm-up"
         lines.append(
             f"- **schedule:** {scheduler.get('name')}, updated every "
-            f"{scheduler.get('interval')}, {scheduler.get('warmup_epochs')} warm-up "
-            "epochs"
+            f"{scheduler.get('interval')}, {warmup}"
         )
     clip = _mapping(train.get("grad_clip"))
     lines.append(

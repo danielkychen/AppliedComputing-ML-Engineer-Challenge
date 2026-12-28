@@ -410,6 +410,22 @@ def test_classifier_card_covers_data_training_and_lineage() -> None:
     assert "- **artifact_uri:** `models/best.pt`" in text
 
 
+@pytest.mark.parametrize(
+    ("warmup", "expected"),
+    [
+        ({"warmup_steps": 100}, "100 warm-up steps"),
+        ({"warmup_epochs": 0.5}, "0.5 warm-up epochs"),
+        ({"warmup_epochs": 0.0}, "no warm-up"),
+    ],
+)
+def test_classifier_card_reports_the_warmup_that_was_set(
+    warmup: dict[str, Any], expected: str
+) -> None:
+    scheduler = {"name": "cosine", "interval": "step", **warmup}
+    text = _classifier_card(train={"scheduler": scheduler})
+    assert f"- **schedule:** cosine, updated every step, {expected}\n" in text
+
+
 def test_classifier_card_compares_fp32_and_int8() -> None:
     text = _classifier_card()
     assert "| artifact | top-1 | top-5 | macro-F1 | ECE |" in text
