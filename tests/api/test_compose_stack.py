@@ -114,6 +114,13 @@ def test_gateway_body_buffer_fits_its_memory_limit(
     assert int(size.group(1)) < int(memory.group(1))
 
 
+def test_api_cores_are_not_pinned_by_default(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """``ML_API_CPUSET`` is opt-in: a fixed core may not exist on every host."""
+    assert services["ml-api"]["cpuset"] == "${ML_API_CPUSET:-}"
+
+
 def test_dependencies_wait_for_health(services: dict[str, dict[str, Any]]) -> None:
     """Every ``depends_on`` entry waits for ``service_healthy``."""
     for name, service in services.items():

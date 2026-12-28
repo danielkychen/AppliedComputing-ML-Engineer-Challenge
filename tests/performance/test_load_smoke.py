@@ -174,5 +174,5 @@ def test_profile_serve_smoke_records_memory_under_load(
     load = report["load_summary"]
     assert [phase["phase"] for phase in load["phases"]] == ["repeat"]
     aggregated = _rows_by_name(load["phases"][0])["Aggregated"]
-    assert aggregated["requests"] == 3 * SMOKE_SEQUENCE_ROUNDS
+    assert aggregated["requests"] == 4 * SMOKE_SEQUENCE_ROUNDS
     assert aggregated["failures"] == 0
