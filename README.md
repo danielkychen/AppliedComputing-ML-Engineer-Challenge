@@ -74,6 +74,7 @@ make part1-report MODEL=yolov8n # copy the summaries into reports/part1/
 | [Lineage and catalog](docs/lineage.md) | Rules every job follows, the Postgres catalog, reproducing a run, MLflow |
 | [API guide](docs/api/README.md) | Endpoints, keys, rate limits, errors, batch jobs, versions, Postman |
 | [Serving bundles](serving/README.md) | Files the API loads |
+| [Deployment and scaling](docs/deployment.md) | Production stack, secrets, replicas, backups, Kubernetes mapping |
 | [API load test](benchmarks/api_load_test.md) | Throughput, latency and memory of the API under load, and how to reproduce them |
 
 ## Setup
@@ -389,7 +390,7 @@ To try the stack while training uses the Compose Postgres, run it as another pro
 
 The Celery batch worker has its own image, `docker/worker/Dockerfile`, built on top of the `ml-api` image so both share one dependency install and the same code. `make worker-image` builds `ml-api` and then `worker`; rebuild both after code changes. The worker runs `celery -A api.worker worker` as a non-root user with a `celery inspect ping` health check, reads `REDIS_URL` (or `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND`), `DATABASE_URL` and the bundles at `SERVING_MODELS_DIR`, and takes extra worker options as arguments (`docker run worker --concurrency=2`). In the Compose stack, the `worker` service builds from the `ml-api` service's image (`additional_contexts`), so `make api-up` rebuilds both together.
 
-`make prod-up` runs `docker-compose.prod.yml` with two API and two worker replicas. Its settings are in the production section of `.env.example`.
+`make prod-up` runs `docker-compose.prod.yml` with two API and two worker replicas. The [deployment guide](docs/deployment.md) covers secrets, scaling and backups.
 
 ## Make targets
 
