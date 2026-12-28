@@ -1,13 +1,15 @@
 """Generate Markdown model cards from catalog lineage and shipped configs.
 
 Catalog-backed cards (train/validate/CLI ``--id``) write under
-``outputs/model_cards/<name>.md`` so refreshes do not dirty the git tree.
-Shipped starter cards stay in ``docs/model_cards/``. Missing evaluations are
-called out explicitly under Limitations.
+``outputs/model_cards/<name>.md`` so refreshes do not dirty the git tree; the
+CLI's ``--out docs/model_cards/`` publishes one. ``--shipped`` writes starter
+cards, without metrics, for a checkout that has no trained models yet. Missing
+evaluations are called out explicitly under Limitations.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,8 +29,25 @@ from models.db.session import get_session
 from models.db.settings import load_database_settings
 from models.db.tables.datasets import Dataset
 from models.db.tables.evaluations import Evaluation
+from models.db.tables.job_runs import JobRun
 from models.db.tables.models import ModelRecord
 from models.db.tables.training_runs import TrainingRun
+from models.mlflow_tracking.lineage import STAGE_VALIDATE
+from models.provenance import repo_relative
+from models.validation.metrics import (
+    ECE,
+    LATENCY_MS_CPU,
+    LOG_LOSS,
+    MACRO_F1,
+    MAP50,
+    MAP50_95,
+    MIN_PER_CLASS_RECALL,
+    PRECISION,
+    RECALL,
+    SIZE_MB,
+    TOP1,
+    TOP5,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 # Committed starter cards for the three shipped experiments.
@@ -57,9 +76,64 @@ SHIPPED_SIMILARITY_CONFIGS: dict[str, Path] = {
     / "efficientnet_b0_tiny_imagenet.yml",
 }
 
+# Experiment name → drift config. ``benchmarks/drift_calibration_<stem>.json``
+# holds the D2 calibration of a config that has one.
+SHIPPED_DRIFT_CONFIGS: dict[str, Path] = {
+    "resnet50_cifar100_head_only": _REPO_ROOT
+    / "configs"
+    / "drift"
+    / "resnet50_cifar100.yml",
+    "efficientnet_b0_tiny_imagenet": _REPO_ROOT
+    / "configs"
+    / "drift"
+    / "efficientnet_b0_tiny_imagenet.yml",
+    "yolov8n_detection": _REPO_ROOT / "configs" / "drift" / "yolov8n.yml",
+}
+BENCHMARKS_DIR = _REPO_ROOT / "benchmarks"
+
 _COMMON_LIMITS = (
-    "CPU INT8 quantization is typically slower than fp32/GPU inference paths.",
+    "CPU INT8 results depend on the CPU: without VNNI, static INT8 can lose "
+    "accuracy and may run no faster than FP32.",
     "TensorRT engine export is skipped when CUDA or TensorRT/`trtexec` is unavailable.",
+)
+
+# Dataset slug → what its scores do not show.
+_DATASET_LIMITS: dict[str, str] = {
+    "cifar100": (
+        "CIFAR-100 images are 32×32 pixels, upsampled to the model's input size. "
+        "Accuracy on real photos is untested."
+    ),
+    "tiny_imagenet": (
+        "Tiny ImageNet images are 64×64 pixels, upsampled to the model's input "
+        "size. They come from ImageNet, which the pretrained weights were trained "
+        "on, so the scores may be optimistic."
+    ),
+    "coco_sample": (
+        "The COCO sample has 1,000 images: 800 to train on and 200 to evaluate. "
+        "Scores for rare classes are unreliable."
+    ),
+}
+
+# Validate artifact → (row label, metric stem of its exported file).
+_EVALUATED_ARTIFACTS: dict[str, tuple[str, str | None]] = {
+    "pytorch": ("PyTorch", None),
+    "onnx": ("ONNX FP32", "model_onnx"),
+    "onnx_int8": ("ONNX INT8", "model_int8_onnx"),
+}
+# Metric keys and column headings, headline metric first.
+_CLASSIFICATION_COLUMNS = (
+    (TOP1, "top-1"),
+    (TOP5, "top-5"),
+    (MACRO_F1, "macro-F1"),
+    (ECE, "ECE"),
+    (LOG_LOSS, "log loss"),
+    (MIN_PER_CLASS_RECALL, "worst-class recall"),
+)
+_DETECTION_COLUMNS = (
+    (MAP50_95, "mAP50-95"),
+    (MAP50, "mAP50"),
+    (PRECISION, "precision"),
+    (RECALL, "recall"),
 )
 
 
@@ -119,13 +193,22 @@ def write_model_card(
             train_run = get_training_run_for_model(session, model.id)
         except TrainingRunNotFoundError:
             train_run = None
-        evaluation = get_latest_evaluation(session, model.id)
+        # A later A/B test must not hide the release-gate metrics.
+        evaluation = get_latest_evaluation(
+            session, model.id, stage=STAGE_VALIDATE
+        ) or get_latest_evaluation(session, model.id)
+        evaluation_job = (
+            session.get(JobRun, evaluation.job_run_id)
+            if evaluation is not None and evaluation.job_run_id
+            else None
+        )
         datasets = _datasets_for_card(session, model, train_run)
         markdown = render_model_card(
             model=model,
             train_run=train_run,
             evaluation=evaluation,
             datasets=datasets,
+            evaluation_job=evaluation_job,
         )
         name = model.name
 
@@ -393,9 +476,23 @@ def render_model_card(
     train_run: TrainingRun | None,
     evaluation: Evaluation | None,
     datasets: list[Dataset],
+    evaluation_job: JobRun | None = None,
 ) -> str:
-    """Render Markdown for a catalog model."""
+    """Render Markdown for a catalog model.
+
+    Args:
+        model: Catalog model row.
+        train_run: Training run that produced the model, if recorded.
+        evaluation: Evaluation to report, if any.
+        datasets: Catalog datasets the model was trained on.
+        evaluation_job: Job that wrote ``evaluation``; its config names the split.
+
+    Returns:
+        Markdown text.
+    """
     resolved = dict(train_run.resolved_config or {}) if train_run else {}
+    eval_config = _mapping(evaluation_job.resolved_config if evaluation_job else {})
+    eval_config = _mapping(eval_config.get("eval"))
     lines: list[str] = [
         f"# Model Card: {model.name}",
         "",
@@ -408,13 +505,14 @@ def render_model_card(
         f"- **architecture / variant:** `{model.architecture}` / `{model.variant}`",
         f"- **model_type:** `{model.model_type}`",
         f"- **status / alias:** `{model.status}` / `{model.alias or 'none'}`",
-        f"- **artifact_uri:** `{model.artifact_uri}`",
+        f"- **artifact_uri:** `{repo_relative(model.artifact_uri)}`",
     ]
     if model.artifact_file_id:
         lines.append(f"- **artifact_file_id:** `{model.artifact_file_id}`")
     if model.mlflow_model_uri:
         lines.append(f"- **mlflow_model_uri:** `{model.mlflow_model_uri}`")
-    lines.extend(["", "## Intended use", "", _intended_use(model, resolved), ""])
+    lines.extend(["", "## Intended use", "", _intended_use(model), ""])
+    lines.extend(["## Out-of-scope use", "", *_out_of_scope_lines(), ""])
 
     lines.extend(["## Training data", ""])
     if datasets:
@@ -430,12 +528,20 @@ def render_model_card(
             )
     else:
         lines.append("- No dataset lineage recorded on the model or training run.")
+    lines.extend(_split_lines(resolved, eval_config))
     lines.append("")
 
     lines.extend(["## Transforms", ""])
     transform = _transform_pin(resolved)
     if transform:
         lines.append(f"- **recipe:** `{transform[0]}@{transform[1]}`")
+        eval_transform = eval_config.get("transforms_name")
+        if eval_transform:
+            lines.append(
+                f"- **evaluation recipe:** `{eval_transform}@"
+                f"{eval_config.get('transforms_version')}` "
+                f"at {eval_config.get('image_size')} px"
+            )
     elif (model.architecture or "").lower() == "yolo":
         lines.append(
             "- Detection jobs use the YOLO `data.yaml` pipeline "
@@ -449,13 +555,23 @@ def render_model_card(
         train_run.metrics_json if train_run else None
     )
     lines.extend(["## Training", ""])
+    lines.extend(_training_lines(resolved))
     lines.extend(_amp_card_lines(train_metrics, resolved))
     lines.append("")
 
     lines.extend(["## Metrics", ""])
     lines.append("### Train")
     lines.append("")
-    lines.extend(_metrics_bullets(train_metrics))
+    # The Training section already covers mixed precision.
+    lines.extend(
+        _metrics_bullets(
+            {
+                key: value
+                for key, value in (train_metrics or {}).items()
+                if not key.startswith("amp_")
+            }
+        )
+    )
     lines.append("")
     lines.append("### Evaluation")
     lines.append("")
@@ -465,17 +581,15 @@ def render_model_card(
             "`production_ready` until `make validate` writes a passing evaluation."
         )
     else:
-        lines.append(
-            f"- **evaluation_id:** `{evaluation.id}` "
-            f"(stage=`{evaluation.stage}`, passed=`{evaluation.passed}`)"
-        )
-        if evaluation.dataset_id:
-            lines.append(f"- **eval dataset_id:** `{evaluation.dataset_id}`")
-        lines.extend(_metrics_bullets(evaluation.metrics_json))
+        lines.extend(_evaluation_lines(evaluation, eval_config))
+    lines.append("")
+
+    lines.extend(["## Drift sensitivity", ""])
+    lines.extend(_drift_lines(model.name))
     lines.append("")
 
     lines.extend(["## Limitations", ""])
-    for item in _limitations(model, train_run, evaluation, resolved):
+    for item in _limitations(model, train_run, evaluation, resolved, datasets=datasets):
         lines.append(f"- {item}")
     lines.append("")
 
@@ -487,8 +601,14 @@ def render_model_card(
         lines.append(f"- **reproducible:** `{train_run.reproducible}`")
         if train_run.source_run_id:
             lines.append(f"- **source_run_id:** `{train_run.source_run_id}`")
+        if train_run.mlflow_run_id:
+            lines.append(f"- **training MLflow run:** `{train_run.mlflow_run_id}`")
     else:
         lines.append("- No succeeded `training_run` linked to this model.")
+    if evaluation is not None and evaluation.mlflow_run_id:
+        lines.append(f"- **evaluation MLflow run:** `{evaluation.mlflow_run_id}`")
+    if evaluation_job is not None and evaluation_job.git_sha:
+        lines.append(f"- **evaluation git_sha:** `{evaluation_job.git_sha}`")
     lines.append("")
     return "\n".join(lines)
 
@@ -640,7 +760,7 @@ def _write_card(name: str, markdown: str, *, output_dir: Path | None) -> Path:
     return path
 
 
-def _intended_use(model: ModelRecord, resolved: dict[str, Any]) -> str:
+def _intended_use(model: ModelRecord) -> str:
     if (model.model_type or "").startswith("object") or (
         model.architecture or ""
     ).lower() == "yolo":
@@ -654,6 +774,268 @@ def _intended_use(model: ModelRecord, resolved: dict[str, Any]) -> str:
         "validate time. Use `load_model` with `production_ready` only when a "
         "passing evaluation exists."
     )
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    """Return ``value`` if it is a dict, else an empty one."""
+    return value if isinstance(value, dict) else {}
+
+
+def _table(header: list[str], rows: list[list[str]]) -> list[str]:
+    """Render a Markdown table with a left-aligned first column."""
+    return [
+        "| " + " | ".join(header) + " |",
+        "|---|" + "---:|" * (len(header) - 1),
+        *("| " + " | ".join(row) + " |" for row in rows),
+    ]
+
+
+def _out_of_scope_lines() -> list[str]:
+    return [
+        "- Decisions about people, safety or access. No fairness, robustness or "
+        "adversarial testing was done.",
+        "- Classes outside the training label set. The model can only answer with "
+        "the labels it knows.",
+        "- Images unlike the training data, unless you evaluate on them first.",
+    ]
+
+
+def _split_lines(resolved: dict[str, Any], eval_config: dict[str, Any]) -> list[str]:
+    """Say which split fitted, selected and scored the checkpoint."""
+    data = _mapping(resolved.get("data"))
+    selection = _mapping(data.get("selection"))
+    lines: list[str] = []
+    for key, size_key, purpose in (
+        ("train_dataset", "train_fit_size", "fitted on"),
+        ("val_dataset", "holdout_size", "checkpoint selected on"),
+    ):
+        split = _mapping(data.get(key)).get("split")
+        if not split:
+            continue
+        size = selection.get(size_key)
+        images = f" ({size:,} images)" if isinstance(size, int) else ""
+        lines.append(f"- **{purpose}:** `{split}`{images}")
+    if data.get("yolo_data_yaml"):
+        lines.append("- **fitted on:** `train` images of the dataset's `data.yaml`")
+        lines.append("- **checkpoint selected on:** its `val` images")
+    if selection.get("holdout_size"):
+        lines.append(
+            "- The holdout is a class-stratified "
+            f"{float(selection.get('fraction') or 0):.0%} of the official training "
+            f"set (seed {selection.get('seed')})."
+        )
+    dataset = _mapping(eval_config.get("dataset"))
+    if dataset.get("split"):
+        lines.append(
+            f"- **evaluated on:** `{dataset.get('slug')}@{dataset.get('version')}`, "
+            f"split `{dataset['split']}`"
+        )
+    return lines
+
+
+def _training_lines(resolved: dict[str, Any]) -> list[str]:
+    """List the training settings that took effect."""
+    train = _mapping(resolved.get("train"))
+    model = _mapping(resolved.get("model"))
+    if not train:
+        return []
+    lines = [
+        f"- **epochs / batch size:** {train.get('epochs')} / {train.get('batch_size')}"
+    ]
+    if "pretrained" in model:
+        start = "pretrained weights" if model["pretrained"] else "random weights"
+        lines.append(f"- **starting point:** {start}")
+    freeze = _mapping(model.get("freeze"))
+    if freeze.get("backbone"):
+        lines.append("- **trained layers:** classifier head only")
+    elif freeze.get("except_last_n") is not None:
+        lines.append(
+            f"- **trained layers:** last {freeze['except_last_n']} feature blocks "
+            "and the classifier head"
+        )
+    elif freeze:
+        lines.append("- **trained layers:** all")
+
+    if "yolo_kwargs" in train:
+        overrides = train["yolo_kwargs"]
+        lines.append(
+            "- **optimizer, schedule and augmentation:** Ultralytics defaults"
+            + (f", with `{json.dumps(overrides, sort_keys=True)}`" if overrides else "")
+        )
+        return lines
+
+    optimizer = _mapping(train.get("optimizer"))
+    if optimizer:
+        lines.append(
+            f"- **optimizer:** {optimizer.get('name')}, "
+            f"learning rate {optimizer.get('lr')}, "
+            f"weight decay {optimizer.get('weight_decay')}"
+        )
+    scheduler = _mapping(train.get("scheduler"))
+    if scheduler:
+        # A run sets its warm-up in steps or in epochs, never both.
+        if scheduler.get("warmup_steps"):
+            warmup = f"{scheduler['warmup_steps']} warm-up steps"
+        elif scheduler.get("warmup_epochs"):
+            warmup = f"{scheduler['warmup_epochs']} warm-up epochs"
+        else:
+            warmup = "no warm-up"
+        lines.append(
+            f"- **schedule:** {scheduler.get('name')}, updated every "
+            f"{scheduler.get('interval')}, {warmup}"
+        )
+    clip = _mapping(train.get("grad_clip"))
+    lines.append(
+        "- **gradient clipping:** "
+        + (f"max norm {clip.get('max_norm')}" if clip.get("enabled") else "off")
+    )
+    lines.append(f"- **label smoothing:** {train.get('label_smoothing') or 'off'}")
+    mixing = _mapping(train.get("mixing"))
+    if mixing.get("prob"):
+        lines.append(
+            f"- **MixUp / CutMix:** alpha {mixing.get('mixup_alpha')} / "
+            f"{mixing.get('cutmix_alpha')}, applied to {mixing['prob']:.0%} of batches"
+        )
+    else:
+        lines.append("- **MixUp / CutMix:** off")
+    return lines
+
+
+def _evaluation_lines(evaluation: Evaluation, eval_config: dict[str, Any]) -> list[str]:
+    """Render an evaluation: accuracy, FP32 against INT8, and the gates."""
+    lines = [
+        f"- **evaluation_id:** `{evaluation.id}` "
+        f"(stage=`{evaluation.stage}`, passed=`{evaluation.passed}`)"
+    ]
+    if evaluation.dataset_id:
+        lines.append(f"- **eval dataset_id:** `{evaluation.dataset_id}`")
+    if eval_config.get("max_batches"):
+        lines.append(
+            f"- **Capped run:** only the first {eval_config['max_batches']} batches "
+            "were scored."
+        )
+    payload = _mapping(evaluation.metrics_json)
+    scores = _mapping(payload.get("metrics"))
+    if not _mapping(scores.get("pytorch")):
+        # A/B evaluations store flat metrics.
+        return [*lines, *_metrics_bullets(payload)]
+
+    rows = [
+        (label, stem, _mapping(scores[name]))
+        for name, (label, stem) in _EVALUATED_ARTIFACTS.items()
+        if name in scores
+    ]
+    columns = [
+        column
+        for column in _CLASSIFICATION_COLUMNS + _DETECTION_COLUMNS
+        if column[0] in scores["pytorch"]
+    ]
+    lines.append("")
+    lines.extend(
+        _table(
+            ["artifact", *(heading for _, heading in columns)],
+            [
+                [label, *(_fmt(values.get(key)) for key, _ in columns)]
+                for label, _, values in rows
+            ],
+        )
+    )
+
+    exports = [(label, stem, values) for label, stem, values in rows if stem]
+    if exports and columns:
+        lines.extend(["", "### FP32 versus INT8", ""])
+        lines.extend(
+            _export_table(
+                exports,
+                headline=columns[0],
+                baseline=scores["pytorch"],
+                runtime=_mapping(payload.get("runtime")),
+            )
+        )
+    lines.extend(_gate_lines(_mapping(payload.get("gates"))))
+    return lines
+
+
+def _export_table(
+    exports: list[tuple[str, str, dict[str, Any]]],
+    *,
+    headline: tuple[str, str],
+    baseline: dict[str, Any],
+    runtime: dict[str, Any],
+) -> list[str]:
+    """Compare the exports' accuracy, size and CPU latency."""
+    key, heading = headline
+    rows = [
+        [
+            label,
+            _fmt(values.get(key)),
+            f"{float(values[key]) - float(baseline[key]):+z.4f}"
+            if key in values
+            else "n/a",
+            _fmt(runtime.get(f"{stem}__{SIZE_MB}"), 1),
+            _fmt(runtime.get(f"{stem}__{LATENCY_MS_CPU}"), 1),
+        ]
+        for label, stem, values in exports
+    ]
+    return [
+        *_table(["export", heading, "change", "size (MB)", "CPU latency (ms)"], rows),
+        "",
+        "Change is against PyTorch. Latency is the median for one image; "
+        "[`benchmarks/comparison.md`](../../benchmarks/comparison.md) has the CPU, "
+        "the other batch sizes and the tail latencies.",
+    ]
+
+
+def _gate_lines(gates: dict[str, Any]) -> list[str]:
+    """List the release gates that were set, and any that failed."""
+    limits = [
+        f"`{name}` {value}"
+        for name, value in _mapping(gates.get("thresholds")).items()
+        if value is not None
+    ]
+    if not limits:
+        return []
+    lines = ["", "### Release gates", "", "- **limits:** " + ", ".join(limits)]
+    failures = gates.get("failures") or []
+    lines.append("- **failed:** " + ("; ".join(failures) if failures else "none"))
+    return lines
+
+
+def _drift_lines(name: str) -> list[str]:
+    """Summarise the D2 calibration of the drift monitor for this model's data."""
+    config_path = SHIPPED_DRIFT_CONFIGS.get(name)
+    if config_path is None:
+        return ["- No drift config ships for this model."]
+    config_name = f"`{repo_relative(config_path)}`"
+    path = BENCHMARKS_DIR / f"drift_calibration_{config_path.stem}.json"
+    if not path.is_file():
+        return [
+            f"- {config_name} monitors this model's input images, but its false-alarm "
+            "and detection rates have not been measured."
+        ]
+    report = json.loads(path.read_text())
+    lines = [
+        f"- {config_name} monitors the input images with a separate pretrained "
+        "encoder, so this measures the monitor and not the model's accuracy under "
+        "drift.",
+        f"- **false alarms:** {report['n_false_alarms']} of {report['n_windows']} "
+        f"resampled windows of {report['window_size']:,} clean images",
+    ]
+    for corruption, severity in sorted(report["first_detected_severity"].items()):
+        found = (
+            f"detected in at least half the windows from severity {severity} of 5"
+            if severity is not None
+            else "not detected at any severity"
+        )
+        lines.append(f"- **{corruption.replace('_', ' ')}:** {found}")
+    link = f"benchmarks/{path.stem}.md"
+    lines.append(f"- Full rates: [`{link}`](../../{link})")
+    return lines
+
+
+def _fmt(value: Any, digits: int = 4) -> str:
+    """Format a metric for a table cell (``n/a`` when missing)."""
+    return "n/a" if value is None else f"{float(value):.{digits}f}"
 
 
 def _amp_card_lines(
@@ -678,6 +1060,11 @@ def _amp_card_lines(
             lines.append("- **amp_dtype_effective:** none")
         return lines
     train = resolved.get("train") if isinstance(resolved.get("train"), dict) else {}
+    if "amp" in train:
+        return [
+            f"- **mixed precision requested:** {bool(train['amp'])} "
+            "(Ultralytics turns it off on CPU)"
+        ]
     mixed = (
         train.get("mixed_precision")
         if isinstance(train.get("mixed_precision"), dict)
@@ -717,6 +1104,8 @@ def _metrics_bullets(metrics: dict[str, Any] | None) -> list[str]:
         value = metrics[key]
         if isinstance(value, (dict, list)):
             lines.append(f"- **{key}:** `{value}`")
+        elif isinstance(value, float):
+            lines.append(f"- **{key}:** {value:.4g}")
         else:
             lines.append(f"- **{key}:** {value}")
     return lines or ["- None recorded."]
@@ -727,8 +1116,20 @@ def _limitations(
     train_run: TrainingRun | None,
     evaluation: Evaluation | None,
     resolved: dict[str, Any],
+    *,
+    datasets: list[Dataset],
 ) -> list[str]:
-    items = list(_COMMON_LIMITS)
+    items = [
+        _DATASET_LIMITS[slug]
+        for slug in dict.fromkeys(ds.slug for ds in datasets)
+        if slug in _DATASET_LIMITS
+    ]
+    if _mapping(resolved.get("data")).get("yolo_data_yaml"):
+        items.append(
+            "The best epoch was picked on the same `val` images that the "
+            "evaluation uses, so the scores are slightly optimistic."
+        )
+    items.extend(_COMMON_LIMITS)
     model_cfg = resolved.get("model") if isinstance(resolved.get("model"), dict) else {}
     freeze = (
         model_cfg.get("freeze") if isinstance(model_cfg.get("freeze"), dict) else {}
@@ -737,6 +1138,11 @@ def _limitations(
         items.append(
             "Head-only fine-tune (`freeze.backbone`): the backbone was frozen "
             "during training; expect weaker transfer if the domain shifts."
+        )
+    elif freeze and "head_only" in model.name:
+        items.append(
+            "The name says `head_only`, but this version also trained part of the "
+            "backbone. The name predates the recipe change."
         )
     if evaluation is None:
         items.append(

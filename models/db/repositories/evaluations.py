@@ -126,14 +126,25 @@ def list_evaluations(
 
 
 def get_latest_evaluation(
-    session: Session, model_id: uuid.UUID | str
+    session: Session, model_id: uuid.UUID | str, *, stage: str | None = None
 ) -> Evaluation | None:
-    """Return the newest evaluation for ``model_id``, if any."""
+    """Return the newest evaluation for ``model_id``, if any.
+
+    Args:
+        session: Open SQLModel session.
+        model_id: Catalog model id.
+        stage: Only consider this stage (``validate`` or ``ab_test``).
+
+    Returns:
+        The newest matching row, or ``None``.
+    """
     statement = (
         select(Evaluation)
         .where(Evaluation.model_id == uuid.UUID(str(model_id)))
         .order_by(col(Evaluation.created_at).desc())
     )
+    if stage is not None:
+        statement = statement.where(Evaluation.stage == _validate_stage(stage))
     return session.exec(statement).first()
 
 

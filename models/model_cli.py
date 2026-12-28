@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from models.db.repositories.evaluations import (
     EvaluationRequiredError,
@@ -133,14 +134,14 @@ def _cmd_retire(args: argparse.Namespace) -> int:
 def _cmd_card(args: argparse.Namespace) -> int:
     try:
         if args.shipped:
-            written = write_shipped_model_cards()
+            written = write_shipped_model_cards(output_dir=args.out)
             for item in written:
                 print(f"Wrote {item.path}")
             return 0
         if not args.id:
             print("Provide --id <uuid> or --shipped", file=sys.stderr)
             return 2
-        paths = write_model_card(args.id)
+        paths = write_model_card(args.id, output_dir=args.out)
         print(f"Wrote {paths.path}")
         return 0
     except (FileNotFoundError, ModelNotFoundError, RuntimeError, ValueError) as exc:
@@ -199,6 +200,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--shipped",
         action="store_true",
         help="Write starter cards under docs/model_cards/ for shipped configs",
+    )
+    card.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Cards directory (default: outputs/model_cards, or docs/model_cards "
+        "with --shipped)",
     )
     card.set_defaults(func=_cmd_card)
 
