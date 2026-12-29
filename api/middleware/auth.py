@@ -19,8 +19,7 @@ log depend on :func:`require_admin`. Both answer 503 when no key source is
 configured and 401 when the header is missing or does not match a configured
 key. :func:`require_admin` also answers 403 when the key is not an admin key.
 Upload routes use :class:`ApiKeyFirstRoute`, which checks the key before the
-request body is read.
-Health and the serving model list stay open.
+request body is read. Health and the serving model list stay open.
 
 Key sources are read once with the rest of the API settings. Changing a key
 file requires a process restart.
