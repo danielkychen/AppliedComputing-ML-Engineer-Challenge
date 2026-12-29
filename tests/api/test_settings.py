@@ -31,6 +31,12 @@ from api.settings import (
     ApiSettings,
     load_api_settings,
 )
+from models.db.settings import (
+    ENV_DATABASE_ENABLED,
+    ENV_DATABASE_URL,
+    ENV_LOAD_DOTENV,
+    ENV_MIGRATE_ON_STARTUP,
+)
 
 _API_ENV_VARS = (
     ENV_MODELS_DIR,
@@ -272,6 +278,35 @@ def test_invalid_settings_fail_at_startup_not_first_request(
     ):
         with TestClient(app):
             pass
+
+
+def test_startup_checks_the_schema_when_migrations_are_off(
+    clear_api_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The API refuses an unmigrated catalog, and serves a current one."""
+    from api.main import app
+    from models.db.migrate import SchemaRevisionError, upgrade_head_url
+    from models.db.session import reset_engine
+
+    url = f"sqlite:///{tmp_path / 'catalog.db'}"
+    monkeypatch.setenv(ENV_LOAD_DOTENV, "false")
+    monkeypatch.setenv(ENV_DATABASE_ENABLED, "true")
+    monkeypatch.setenv(ENV_DATABASE_URL, url)
+    monkeypatch.setenv(ENV_MIGRATE_ON_STARTUP, "false")
+    monkeypatch.setenv(ENV_MODELS_DIR, str(tmp_path / "empty-serving"))
+    monkeypatch.setenv(ENV_API_KEY, "settings-key")
+    reset_engine()
+    try:
+        with pytest.raises(SchemaRevisionError, match="python -m models.db migrate"):
+            with TestClient(app):
+                pass
+        upgrade_head_url(url)
+        with TestClient(app, headers={"X-API-Key": "settings-key"}) as client:
+            assert client.get("/api/v1/catalog/datasets").status_code == 200
+    finally:
+        reset_engine()
 
 
 def test_get_settings_dependency_override() -> None:

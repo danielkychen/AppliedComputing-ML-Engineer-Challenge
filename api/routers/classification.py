@@ -13,7 +13,7 @@ from api.deps import (
     get_result_cache,
     get_settings,
 )
-from api.middleware.auth import require_api_key
+from api.middleware.auth import ApiKeyIdentity, require_api_key
 from api.models import examples
 from api.models.forms import (
     ClassifierNameField,
@@ -37,6 +37,7 @@ from api.settings import ApiSettings
 from api.utils.image_processing import read_image_upload
 
 router = APIRouter(tags=["inference"])
+Caller = Annotated[ApiKeyIdentity, Depends(require_api_key)]
 DbSession = Annotated[Session, Depends(get_db_session)]
 ServingRegistry = Annotated[ModelService, Depends(get_model_service)]
 ApiSettingsDep = Annotated[ApiSettings, Depends(get_settings)]
@@ -47,7 +48,6 @@ ResultCacheDep = Annotated[ResultCache, Depends(get_result_cache)]
     "/classify",
     response_model=InferenceResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: json_example(examples.CLASSIFY_RESPONSE),
         **error_responses(*INFERENCE_ERRORS),
@@ -55,6 +55,7 @@ ResultCacheDep = Annotated[ResultCache, Depends(get_result_cache)]
 )
 def classify_image(
     request: Request,
+    caller: Caller,
     session: DbSession,
     service: ServingRegistry,
     settings: ApiSettingsDep,
@@ -74,7 +75,8 @@ def classify_image(
     optionally ``version``. The response names the version and format that
     answered; ``cached`` is true for a result-cache hit and ``degraded`` when
     a fallback format answered. A retry with the same ``idempotency_key`` or
-    ``request_id`` replays the stored prediction.
+    ``request_id`` replays the stored prediction. Both are private to the API
+    key that sent them.
     """
     image, raw, _ctype = read_image_upload(file, limits=settings.upload_limits)
     options = {"top_k": top_k}
@@ -87,6 +89,7 @@ def classify_image(
         model_id=model_id,
         name=merge_model_name(model=model, name=name),
         version=version,
+        client=caller.key_hash,
         request_id=request_id,
         idempotency_key=idempotency_key,
         run=lambda bundle, rgb: run_classify(bundle, rgb, **options),

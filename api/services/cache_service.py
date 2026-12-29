@@ -60,7 +60,7 @@ _UNAVAILABLE: Final = object()
 _logger = logging.getLogger(__name__)
 
 
-def _sha256_json(value: Any) -> str:
+def sha256_json(value: Any) -> str:
     """Return the SHA-256 hex digest of ``value`` as canonical JSON."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -86,7 +86,7 @@ def result_cache_key(
     Returns:
         The cache key.
     """
-    options_digest = _sha256_json(dict(options))
+    options_digest = sha256_json(dict(options))
     return (
         f"{KEY_PREFIX}:{RESULT_CACHE}:{KEY_SCHEMA_VERSION}:"
         f"{model}:{version}:{fmt}:{image_sha256}:{options_digest}"
@@ -118,7 +118,7 @@ def models_cache_key(service: ModelService) -> str:
         ),
         key=lambda item: (str(item[0]), str(item[1])),
     )
-    fingerprint = _sha256_json(
+    fingerprint = sha256_json(
         {"bundles": bundles, "pins": service.settings.version_pins}
     )
     return f"{KEY_PREFIX}:{MODELS_CACHE}:{KEY_SCHEMA_VERSION}:{fingerprint}"

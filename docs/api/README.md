@@ -137,7 +137,7 @@ curl -s "$BASE/api/v1/detect" -H "X-API-Key: $API_KEY" \
 Both return the model, `version` and `variant` (format) that answered, the
 latency, the prediction, and the flags `cached` and `degraded`. Send
 `idempotency_key` (or `request_id`) to make a retry replay the stored
-prediction instead of running inference again.
+prediction instead of running inference again (see [Retries](#retries)).
 
 **Similar images**. `k` (1 to 100, default 10) sets how many catalog
 images come back, most similar first; `model` picks the similarity index when
@@ -205,7 +205,7 @@ the prediction row, and an unexpected error's stack trace is logged under it.
 | 401 | `unauthorized` | `X-API-Key` missing or unknown |
 | 403 | `forbidden` | The key is valid but lacks the `admin` role the catalog needs |
 | 404 | `model_not_found` | No loaded model or version matches; the message lists what is loaded |
-| 404 | `job_not_found` | Unknown batch job, or its results expired |
+| 404 | `job_not_found` | Unknown batch job, one submitted with another API key, or its results expired |
 | 404 | `not_found` | No catalog dataset, model or prediction with that id |
 | 409 | `conflict` | The dataset slug and version are already registered |
 | 413 | `payload_too_large` | The image or the batch is over its byte limit |
@@ -237,6 +237,35 @@ only the content type. Through the gateway, a request body is also capped at
 32 MB (`client_max_body_size`), below the default batch limit, so a larger
 batch gets nginx's 413 before it reaches the API.
 
+## Retries
+
+Classify and detect take an optional `idempotency_key` and `request_id`. If a
+prediction by the same model is already stored under either value, the API
+returns it with the same `prediction_id` and doesn't run inference again. Code:
+`run_inference` in
+[`api/services/inference_service.py`](../../api/services/inference_service.py).
+
+- **Both values are private to your API key.** Another client can use the same
+  value and gets its own prediction. A replacement key counts as a new client.
+- **The response returns the `request_id` you sent** with that request.
+- **The prediction log stores a hash** of the API key's hash and the value, not
+  the value itself. `GET /api/v1/catalog/predictions?request_id=` therefore
+  doesn't find a classify or detect request by the id it was sent. Send an
+  `X-Request-ID` header and filter on `correlation_id` instead:
+
+  ```bash
+  curl -s "$BASE/api/v1/catalog/predictions?correlation_id=<X-Request-ID>" -H "X-API-Key: $API_KEY"
+  ```
+
+  Rows logged directly with `POST /api/v1/catalog/predictions` keep their
+  `request_id` and `idempotency_key` as sent, and the `request_id` filter finds
+  them.
+
+**Upgrading from a version that shared these values between clients:** a retry
+of a request made before the upgrade runs inference again and logs a second
+row. Batch jobs queued before the upgrade return 404 `job_not_found`, because
+they have no recorded owner; submit them again.
+
 ## Batch jobs
 
 `POST /api/v1/batch` takes several `files` (images, or zip archives of images)
@@ -252,9 +281,11 @@ for one `task` (`classify` or `detect`) and one model
 3. **Poll the job.** `GET /api/v1/batch/{job_id}` returns `status` (`queued`,
    `running`, `completed` or `failed`), progress (`processed`, `succeeded`,
    `failed` out of `total`) and the results so far.
-4. **Results expire** after `BATCH_RESULT_TTL_SECONDS` (default 24 hours); the
+4. **Only the API key that submitted a job can read it.** With any other key the
+   job returns 404 `job_not_found`, the same as an unknown id.
+5. **Results expire** after `BATCH_RESULT_TTL_SECONDS` (default 24 hours); the
    job then returns 404 `job_not_found`.
-5. **Interrupted jobs continue.** If a worker dies during a job, the job stays
+6. **Interrupted jobs continue.** If a worker dies during a job, the job stays
    `running` until another worker takes it over. That happens within two
    minutes after `BATCH_VISIBILITY_TIMEOUT_SECONDS` (default 10 minutes) has
    passed. Images that already have a result are not processed again.

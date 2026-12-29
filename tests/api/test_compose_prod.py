@@ -21,6 +21,7 @@ import pytest
 import yaml
 from sqlalchemy.engine import make_url
 
+from models.db.__main__ import build_parser
 from tests.api.compose_helpers import (
     COMPOSE_FILE,
     ENV_EXAMPLE,
@@ -35,6 +36,8 @@ from tests.api.compose_helpers import (
 _FILES = ("-f", str(COMPOSE_FILE), "--env-file", str(ENV_EXAMPLE))
 _PROD_FILES = (*_FILES, "-f", str(PROD_COMPOSE_FILE))
 _APP_SERVICES = ("ml-api", "worker")
+# Services only the production override adds.
+_PROD_ONLY_SERVICES = {"migrate"}
 _SECRETS_DIR = "/run/secrets"
 _NGINX_CONF = REPO_ROOT / "docker" / "gateway" / "nginx.conf"
 _DASHBOARD_PROVIDERS = (
@@ -91,7 +94,7 @@ def test_same_services_as_the_local_stack(
     local_services: dict[str, dict[str, Any]],
 ) -> None:
     # An override that names a missing service adds a broken one silently.
-    assert set(services) == set(local_services)
+    assert set(services) == set(local_services) | _PROD_ONLY_SERVICES
 
 
 def test_only_the_gateway_is_published(services: dict[str, dict[str, Any]]) -> None:
@@ -166,13 +169,16 @@ def test_gateway_resolves_every_replica() -> None:
 def test_every_service_is_hardened(services: dict[str, dict[str, Any]]) -> None:
     """Restart policy, log rotation, read-only root and no-new-privileges."""
     for name, service in services.items():
-        assert service["restart"] == "always", name
+        # The one-shot service must stay stopped once it has finished.
+        restart = "no" if name == "migrate" else "always"
+        assert service["restart"] == restart, name
         assert service["logging"]["driver"] == "json-file", name
         assert set(service["logging"]["options"]) == {"max-size", "max-file"}, name
         assert service["read_only"] is True, name
         assert "no-new-privileges:true" in service["security_opt"], name
-        assert service["deploy"]["resources"]["limits"]["pids"] > 0, name
-    for name in (*_APP_SERVICES, "gateway"):
+        limits = service["deploy"]["resources"]["limits"]
+        assert {"cpus", "memory", "pids"} <= set(limits), name
+    for name in (*_APP_SERVICES, "gateway", "migrate"):
         assert services[name]["cap_drop"] == ["ALL"], name
 
 
@@ -181,8 +187,8 @@ def test_limits_are_stricter(
     local_services: dict[str, dict[str, Any]],
 ) -> None:
     """No service gets more than locally; the replicated ones get less each."""
-    for name, service in services.items():
-        limits = service["deploy"]["resources"]["limits"]
+    for name in local_services:
+        limits = services[name]["deploy"]["resources"]["limits"]
         local = local_services[name]["deploy"]["resources"]["limits"]
         assert float(limits["cpus"]) <= float(local["cpus"]), name
         assert int(limits["memory"]) <= int(local["memory"]), name
@@ -197,21 +203,66 @@ def _secret_targets(service: dict[str, Any]) -> set[str]:
 
 
 def test_app_secrets_come_from_files(services: dict[str, dict[str, Any]]) -> None:
-    """Keys and the database password are secrets; the URL has no password."""
+    """Keys and the app role's password are secrets; the URL has no password."""
     for name in _APP_SERVICES:
         service = services[name]
         env = service["environment"]
         assert _secret_targets(service) == {
             f"{_SECRETS_DIR}/api_keys",
-            f"{_SECRETS_DIR}/postgres_password",
+            f"{_SECRETS_DIR}/app_db_password",
         }
         assert env["API_KEYS_FILE"] == f"{_SECRETS_DIR}/api_keys"
-        assert env["DATABASE_PASSWORD_FILE"] == f"{_SECRETS_DIR}/postgres_password"
+        assert env["DATABASE_PASSWORD_FILE"] == f"{_SECRETS_DIR}/app_db_password"
         assert "API_KEY" not in env, name
         assert "API_KEYS" not in env, name
         url = make_url(env["DATABASE_URL"])
         assert url.password is None, name
-        assert (url.host, url.username) == ("postgres", "mlops")
+        assert (url.host, url.username) == ("postgres", "mlops_app")
+
+
+def test_migrations_run_once_before_the_app(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """``ml-api`` and the worker start only after ``migrate`` succeeds."""
+    for name in _APP_SERVICES:
+        dependencies = services[name]["depends_on"]
+        assert set(dependencies) == {"migrate", "postgres", "redis"}, name
+        condition = dependencies["migrate"]["condition"]
+        assert condition == "service_completed_successfully", name
+    assert services["ml-api"]["environment"]["DATABASE_MIGRATE_ON_STARTUP"] == "false"
+
+    migrate = services["migrate"]
+    assert migrate["build"] == services["ml-api"]["build"]
+    assert migrate["depends_on"]["postgres"]["condition"] == "service_healthy"
+    assert migrate["deploy"].get("replicas", 1) == 1
+    assert set(migrate["networks"]) == {"backend"}
+    # The image's HEALTHCHECK asks an API that this container doesn't run.
+    assert migrate["healthcheck"] == {"disable": True}
+
+
+def test_only_migrate_connects_as_the_owner(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """The owner's password reaches Postgres and ``migrate``, nothing else."""
+    owner_secret = f"{_SECRETS_DIR}/postgres_password"
+    holders = {
+        name for name, svc in services.items() if owner_secret in _secret_targets(svc)
+    }
+    assert holders == {"migrate", "postgres"}
+
+    migrate = services["migrate"]
+    env = migrate["environment"]
+    url = make_url(env["DATABASE_URL"])
+    assert (url.username, url.password) == ("mlops", None)
+    assert env["DATABASE_PASSWORD_FILE"] == owner_secret
+
+    # The command creates the role that ml-api and the worker connect as.
+    args = build_parser().parse_args(migrate["command"])
+    app_env = services["ml-api"]["environment"]
+    assert migrate["entrypoint"] == ["python", "-m", "models.db"]
+    assert args.app_role == make_url(app_env["DATABASE_URL"]).username
+    assert str(args.app_password_file) == app_env["DATABASE_PASSWORD_FILE"]
+    assert str(args.app_password_file) in _secret_targets(migrate)
 
 
 def test_postgres_and_grafana_passwords_are_secrets(

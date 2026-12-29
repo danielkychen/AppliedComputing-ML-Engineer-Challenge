@@ -138,7 +138,7 @@
                 "classify"
               ]
             },
-            "description": "Classify an image with a loaded ONNX classifier bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction.",
+            "description": "Classify an image with a loaded ONNX classifier bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction. Both are private to the API\nkey that sent them.",
             "body": {
               "mode": "formdata",
               "formdata": [
@@ -185,14 +185,14 @@
                 },
                 {
                   "key": "request_id",
-                  "description": "Client request id stored on the prediction row; a retry with the same id replays the stored prediction",
+                  "description": "Client request id; a retry with the same id and API key replays the stored prediction. To find the row in the prediction log, send an X-Request-ID header and filter on correlation_id",
                   "type": "text",
                   "value": "",
                   "disabled": true
                 },
                 {
                   "key": "idempotency_key",
-                  "description": "A retry with the same key replays the stored prediction instead of running inference again",
+                  "description": "A retry with the same idempotency key and API key replays the stored prediction instead of running inference again",
                   "type": "text",
                   "value": "",
                   "disabled": true
@@ -230,7 +230,7 @@
                 "detect"
               ]
             },
-            "description": "Detect objects with a loaded ONNX YOLO bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction.",
+            "description": "Detect objects with a loaded ONNX YOLO bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction. Both are private to the API\nkey that sent them.",
             "body": {
               "mode": "formdata",
               "formdata": [
@@ -284,14 +284,14 @@
                 },
                 {
                   "key": "request_id",
-                  "description": "Client request id stored on the prediction row; a retry with the same id replays the stored prediction",
+                  "description": "Client request id; a retry with the same id and API key replays the stored prediction. To find the row in the prediction log, send an X-Request-ID header and filter on correlation_id",
                   "type": "text",
                   "value": "",
                   "disabled": true
                 },
                 {
                   "key": "idempotency_key",
-                  "description": "A retry with the same key replays the stored prediction instead of running inference again",
+                  "description": "A retry with the same idempotency key and API key replays the stored prediction instead of running inference again",
                   "type": "text",
                   "value": "",
                   "disabled": true
@@ -511,7 +511,7 @@
                 }
               ]
             },
-            "description": "Return a queued batch job's status, progress and results.\n\nResults stay in Redis for ``BATCH_RESULT_TTL_SECONDS``; after that the job\nreturns 404."
+            "description": "Return a queued batch job's status, progress and results.\n\nOnly the API key that submitted the job can read it; with any other key the\njob returns 404, like an unknown id. Results stay in Redis for\n``BATCH_RESULT_TTL_SECONDS``; after that the job returns 404."
           },
           "event": [
             {
@@ -963,13 +963,13 @@
                 {
                   "key": "request_id",
                   "value": "",
-                  "description": "",
+                  "description": "Stored request id. Matches rows logged through this catalog route. Classify and detect store a hash of the request_id they receive, so it does not match the value sent to them; use correlation_id for those rows",
                   "disabled": true
                 },
                 {
                   "key": "correlation_id",
                   "value": "",
-                  "description": "",
+                  "description": "X-Request-ID header of the classify, detect or batch request that logged the row",
                   "disabled": true
                 },
                 {

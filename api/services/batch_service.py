@@ -169,6 +169,7 @@ def process_batch_item(
             model_id=None,
             name=spec.model_name,
             version=spec.model_version,
+            client=None,
             request_id=None,
             idempotency_key=batch_item_idempotency_key(job_id, index),
             run=spec.runner(),
@@ -258,7 +259,7 @@ class BatchJobStore:
 
     Keys per job, all expiring after ``ttl_seconds``:
 
-    - ``batch:job:<id>``: hash with status, task, model and timestamps.
+    - ``batch:job:<id>``: hash with owner, status, task, model and timestamps.
     - ``batch:job:<id>:inputs``: hash of image index to bytes, deleted when
       the job finishes.
     - ``batch:job:<id>:names``: hash of image index to filename and type.
@@ -288,6 +289,7 @@ class BatchJobStore:
         self,
         *,
         job_id: str,
+        owner: str,
         spec: BatchJobSpec,
         inputs: Sequence[BatchInput],
     ) -> BatchJobResponse:
@@ -295,6 +297,8 @@ class BatchJobStore:
 
         Args:
             job_id: New job id (also the Celery task id).
+            owner: Hash of the API key that submitted the job. It never
+                leaves the store; :meth:`get_owned_job` checks it.
             spec: Task, model and options for every image.
             inputs: Images in upload order.
 
@@ -305,6 +309,7 @@ class BatchJobStore:
         now = _utc_now()
         stamp = now.isoformat()
         meta = {
+            "owner": owner,
             "status": "queued",
             "task": spec.task,
             "model_name": spec.model_name,
@@ -477,7 +482,10 @@ class BatchJobStore:
         pipe.execute()
 
     def get_job(self, job_id: str) -> BatchJobResponse | None:
-        """Return a job's status, progress and results.
+        """Return a job's status, progress and results, whoever owns it.
+
+        For the server's own use; requests from clients go through
+        :meth:`get_owned_job`.
 
         Args:
             job_id: Job id.
@@ -486,8 +494,26 @@ class BatchJobStore:
             The job, or ``None`` when it is unknown or has expired.
         """
         meta = self._meta(job_id)
-        if meta is None:
+        return None if meta is None else self._job_from_meta(job_id, meta)
+
+    def get_owned_job(self, job_id: str, *, owner: str) -> BatchJobResponse | None:
+        """Return a job only to the client that submitted it.
+
+        Args:
+            job_id: Job id.
+            owner: Hash of the caller's API key.
+
+        Returns:
+            The job, or ``None`` when it is unknown, has expired, belongs to
+            another client or has no recorded owner.
+        """
+        meta = self._meta(job_id)
+        if meta is None or meta.get("owner") != owner:
             return None
+        return self._job_from_meta(job_id, meta)
+
+    def _job_from_meta(self, job_id: str, meta: dict[str, str]) -> BatchJobResponse:
+        """Build a job from its decoded meta hash and its stored results."""
         raw_items = self.client.hvals(self._keys(job_id)[3])
         items = [BatchItemResult.model_validate_json(raw) for raw in raw_items]
         status = meta.get("status", "queued")

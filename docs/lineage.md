@@ -127,7 +127,7 @@ Known limits always include CPU-dependent INT8 results and TensorRT skipped with
 
 ## Prediction log
 
-The API logs classify and detect results to the `predictions` table, keyed by catalog `model_id`. A retry with the same `idempotency_key`, or the same `(request_id, model_id)`, returns the existing row. Other code can call `models.db.predictions.log_prediction` without HTTP. The routes need an API key with the `admin` role, as the rest of the catalog API does:
+The API logs classify and detect results to the `predictions` table, keyed by catalog `model_id`. A retry with the same `idempotency_key` or `request_id` for the same model returns the existing row. Classify and detect store both as hashes scoped to the caller's API key ([Retries](api/README.md#retries)); rows logged through the catalog route keep them as sent. Other code can call `models.db.predictions.log_prediction` without HTTP. The routes need an API key with the `admin` role, as the rest of the catalog API does:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/v1/catalog/predictions \
