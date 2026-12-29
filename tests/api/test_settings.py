@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 from api.deps import get_settings
 from api.middleware.auth import hash_api_key
+from api.services.batch_service import batch_store_from_settings
+from api.services.redis_pool import create_redis_pool
 from api.services.serving_settings import ENV_FORMAT_OVERRIDES
 from api.settings import (
     ENV_API_KEY,
@@ -25,6 +27,7 @@ from api.settings import (
     ENV_MODELS_DIR,
     ENV_RATE_LIMIT_TIERS,
     ENV_RATE_LIMIT_WINDOW_SECONDS,
+    ENV_REDIS_PASSWORD_FILE,
     ENV_REDIS_URL,
     ApiKeyGrant,
     ApiKeyRole,
@@ -54,6 +57,9 @@ _API_ENV_VARS = (
     ENV_API_KEY_DEFAULT_TIER,
     ENV_API_KEY_DEFAULT_ROLE,
     ENV_REDIS_URL,
+    ENV_REDIS_PASSWORD_FILE,
+    "CELERY_BROKER_URL",
+    "CELERY_RESULT_BACKEND",
     ENV_RATE_LIMIT_WINDOW_SECONDS,
     ENV_RATE_LIMIT_TIERS,
     ENV_CACHE_ENABLED,
@@ -264,6 +270,147 @@ def test_missing_api_keys_file_fails_at_load(
     monkeypatch.setenv(ENV_API_KEYS_FILE, str(tmp_path / "missing-keys.txt"))
     with pytest.raises((FileNotFoundError, ValueError), match="API_KEYS_FILE"):
         load_api_settings()
+
+
+@pytest.fixture
+def redis_password_file(
+    clear_api_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Path:
+    """Point ``REDIS_PASSWORD_FILE`` at a password that needs URL encoding."""
+    path = tmp_path / "redis_password"
+    path.write_text("s3cr:t/@p%w\n")
+    monkeypatch.setenv(ENV_REDIS_PASSWORD_FILE, str(path))
+    return path
+
+
+_ENCODED_REDIS_PASSWORD = "s3cr%3At%2F%40p%25w"
+
+
+def test_redis_password_file_sets_the_url_password(
+    redis_password_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_REDIS_URL, "redis://redis:6379/0")
+    settings = load_api_settings()
+
+    expected = f"redis://:{_ENCODED_REDIS_PASSWORD}@redis:6379/0"
+    assert settings.redis_url == expected
+    assert settings.rate_limit.redis_url == expected
+    assert settings.batch.broker_url == expected
+    assert settings.batch.result_backend == expected
+    assert settings.celery_broker_url == ""
+
+    pool = create_redis_pool(settings.redis_url)
+    assert pool.connection_kwargs["password"] == "s3cr:t/@p%w"
+    assert pool.connection_kwargs["host"] == "redis"
+    store = batch_store_from_settings(settings)
+    assert store.client.connection_pool.connection_kwargs["password"] == ("s3cr:t/@p%w")
+
+
+def test_redis_password_file_covers_explicit_celery_urls(
+    redis_password_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_REDIS_URL, "rediss://app:old@[::1]:6380/0?db=1")
+    monkeypatch.setenv("CELERY_BROKER_URL", "redis://a:6379/1;redis://b:6379/1")
+    monkeypatch.setenv("CELERY_RESULT_BACKEND", "redis://results:6379/2")
+    settings = load_api_settings()
+
+    secret = _ENCODED_REDIS_PASSWORD
+    assert settings.redis_url == f"rediss://app:{secret}@[::1]:6380/0?db=1"
+    assert settings.batch.broker_url == (
+        f"redis://:{secret}@a:6379/1;redis://:{secret}@b:6379/1"
+    )
+    assert settings.batch.result_backend == f"redis://:{secret}@results:6379/2"
+
+
+def test_redis_password_file_leaves_other_backends_alone(
+    redis_password_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CELERY_BROKER_URL", "memory://")
+    monkeypatch.setenv("CELERY_RESULT_BACKEND", "cache+memory://")
+    batch = load_api_settings().batch
+    assert (batch.broker_url, batch.result_backend) == ("memory://", "cache+memory://")
+
+
+def test_celery_uses_the_redis_password_with_explicit_urls(
+    redis_password_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Celery's own reading of the environment doesn't drop the password."""
+    from celery import Celery
+
+    from api.worker import (
+        _celery_settings,
+        _configure_from_settings,
+        configure_celery_app,
+    )
+
+    monkeypatch.setenv("CELERY_BROKER_URL", "redis://broker:6379/0")
+    monkeypatch.setenv("CELERY_RESULT_BACKEND", "redis://results:6379/1")
+    app = Celery("password-test", set_as_current=False)
+    _celery_settings(app)
+    app.on_configure.connect(_configure_from_settings, weak=False)
+
+    # The first lookup has to load the settings.
+    reader = app.connection_for_read()
+    writer = app.connection_for_write()
+    assert writer.password == reader.password == "s3cr:t/@p%w"
+    assert writer.hostname == "broker"
+    assert app.backend.connparams["password"] == "s3cr:t/@p%w"
+
+    monkeypatch.delenv(ENV_REDIS_PASSWORD_FILE)
+    configure_celery_app(app, load_api_settings())
+    assert app.conf.broker_url == "redis://broker:6379/0"
+
+
+def test_redis_password_stays_out_of_reprs(
+    redis_password_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CELERY_BROKER_URL", "redis://broker:6379/0")
+    monkeypatch.setenv("CELERY_RESULT_BACKEND", "redis://results:6379/1")
+    settings = load_api_settings()
+
+    for shown in (
+        repr(settings),
+        str(settings),
+        repr(settings.rate_limit),
+        repr(settings.batch),
+    ):
+        assert "s3cr" not in shown
+        assert ":***@" in shown
+    assert "redis://:***@localhost:6379/0" in repr(settings)
+
+
+def test_blank_redis_password_file_keeps_the_url(
+    clear_api_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_REDIS_URL, "redis://:pw@redis:6379/0")
+    monkeypatch.setenv(ENV_REDIS_PASSWORD_FILE, " ")
+    assert load_api_settings().redis_url == "redis://:pw@redis:6379/0"
+
+
+def test_missing_redis_password_file_fails_at_load(
+    clear_api_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(ENV_REDIS_PASSWORD_FILE, str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError, match=ENV_REDIS_PASSWORD_FILE):
+        load_api_settings()
+
+
+@pytest.mark.parametrize("content", ["", "\n", "one\ntwo\n"])
+def test_unusable_redis_password_fails_at_load(
+    redis_password_file: Path, content: str
+) -> None:
+    redis_password_file.write_text(content)
+    with pytest.raises(ValueError, match=ENV_REDIS_PASSWORD_FILE):
+        load_api_settings()
+
+
+def test_redis_password_needs_a_redis_url(
+    redis_password_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_REDIS_URL, "localhost:6379")
+    with pytest.raises(ValueError, match=ENV_REDIS_URL) as error:
+        load_api_settings()
+    assert "s3cr" not in str(error.value)
 
 
 def test_invalid_settings_fail_at_startup_not_first_request(

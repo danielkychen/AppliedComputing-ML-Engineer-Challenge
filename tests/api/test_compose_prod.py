@@ -39,6 +39,9 @@ _APP_SERVICES = ("ml-api", "worker")
 # Services only the production override adds.
 _PROD_ONLY_SERVICES = {"migrate"}
 _SECRETS_DIR = "/run/secrets"
+_REDIS_SECRET = f"{_SECRETS_DIR}/redis_password"
+_REDIS_START = REPO_ROOT / "docker" / "redis" / "start.sh"
+_REDIS_CONFIG = "/tmp/redis.conf"
 _NGINX_CONF = REPO_ROOT / "docker" / "gateway" / "nginx.conf"
 _DASHBOARD_PROVIDERS = (
     REPO_ROOT / "monitoring" / "grafana" / "provisioning" / "dashboards"
@@ -244,16 +247,19 @@ def _secret_targets(service: dict[str, Any]) -> set[str]:
 
 
 def test_app_secrets_come_from_files(services: dict[str, dict[str, Any]]) -> None:
-    """Keys and the app role's password are secrets; the URL has no password."""
+    """Keys and the app's passwords are secrets; the URLs have no password."""
     for name in _APP_SERVICES:
         service = services[name]
         env = service["environment"]
         assert _secret_targets(service) == {
             f"{_SECRETS_DIR}/api_keys",
             f"{_SECRETS_DIR}/app_db_password",
+            _REDIS_SECRET,
         }
         assert env["API_KEYS_FILE"] == f"{_SECRETS_DIR}/api_keys"
         assert env["DATABASE_PASSWORD_FILE"] == f"{_SECRETS_DIR}/app_db_password"
+        assert env["REDIS_PASSWORD_FILE"] == _REDIS_SECRET
+        assert env["REDIS_URL"] == "redis://redis:6379/0", name
         assert "API_KEY" not in env, name
         assert "API_KEYS" not in env, name
         url = make_url(env["DATABASE_URL"])
@@ -324,6 +330,122 @@ def test_postgres_and_grafana_passwords_are_secrets(
         == f"{_SECRETS_DIR}/grafana_admin_password"
     )
     assert grafana["environment"]["GF_AUTH_ANONYMOUS_ENABLED"] == "false"
+
+
+def test_redis_requires_the_password_from_its_secret(
+    prod: dict[str, Any],
+    services: dict[str, dict[str, Any]],
+    local_services: dict[str, dict[str, Any]],
+) -> None:
+    redis = services["redis"]
+    assert _secret_targets(redis) == {_REDIS_SECRET}
+    assert not redis.get("environment")
+    assert prod["configs"]["redis-start"]["file"] == str(_REDIS_START)
+    [config] = redis["configs"]
+    assert redis["entrypoint"] == ["/bin/sh", config["target"]]
+    assert redis["command"] == local_services["redis"]["command"]
+    assert [mount.partition(":")[0] for mount in redis["tmpfs"]] == ["/tmp"]
+    healthcheck = redis["healthcheck"]
+    assert healthcheck["test"] == ["CMD", "/bin/sh", config["target"], "health"]
+    assert healthcheck["retries"] == local_services["redis"]["healthcheck"]["retries"]
+
+
+def test_every_redis_client_gets_the_password(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    clients = {
+        name
+        for name, service in services.items()
+        if "REDIS_URL" in service.get("environment", {})
+    }
+    holders = {
+        name
+        for name, service in services.items()
+        if _REDIS_SECRET in _secret_targets(service)
+    }
+    assert clients == set(_APP_SERVICES)
+    assert holders == clients | {"redis"}
+
+
+def _run_redis_start(
+    tmp_path: Path, content: bytes | None, *args: str, reply: str = "PONG"
+) -> subprocess.CompletedProcess[str]:
+    """Run ``start.sh`` with its container paths moved under ``tmp_path``.
+
+    Stand-ins for the image's commands print what they were given.
+    """
+    secret = tmp_path / "redis_password"
+    if content is not None:
+        secret.write_bytes(content)
+    script = _REDIS_START.read_text(encoding="utf-8")
+    assert _REDIS_SECRET in script and _REDIS_CONFIG in script
+    script = script.replace(_REDIS_SECRET, str(secret))
+    script = script.replace(_REDIS_CONFIG, str(tmp_path / "redis.conf"))
+    (tmp_path / "start.sh").write_text(script, encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    stand_ins = {
+        "docker-entrypoint.sh": 'echo "$@"',
+        "redis-cli": f'printf %s "$REDISCLI_AUTH" >"{tmp_path}/auth"; echo {reply}',
+        "id": "echo 0",
+        "chown": f'echo "$@" >"{tmp_path}/chown"',
+    }
+    for name, body in stand_ins.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    return subprocess.run(
+        ["sh", str(tmp_path / "start.sh"), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n"])
+def test_redis_start_writes_a_private_requirepass_config(
+    tmp_path: Path, ending: bytes
+) -> None:
+    password = b' p@ss"w\\o$rd* '
+    result = _run_redis_start(
+        tmp_path, password + ending, "redis-server", "--appendonly", "yes"
+    )
+    assert result.returncode == 0, result.stderr
+    config = tmp_path / "redis.conf"
+    assert result.stdout.strip() == f"redis-server {config} --appendonly yes"
+    assert result.stderr == ""
+    assert config.read_text() == 'requirepass " p@ss\\"w\\\\o$rd* "\n'
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "chown").read_text().split() == ["redis", str(config)]
+
+
+def test_redis_healthcheck_authenticates_through_rediscli_auth(
+    tmp_path: Path,
+) -> None:
+    result = _run_redis_start(tmp_path, b"hunter2\n", "health")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "auth").read_text() == "hunter2"
+    assert "hunter2" not in result.stdout + result.stderr
+    assert not (tmp_path / "redis.conf").exists()
+
+    refused = _run_redis_start(tmp_path, b"hunter2\n", "health", reply="NOAUTH")
+    assert refused.returncode != 0
+
+
+@pytest.mark.parametrize("content", [None, b"", b"\n", b"one\ntwo\n", b"one\n\n"])
+def test_redis_start_refuses_an_unusable_secret(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    result = _run_redis_start(tmp_path, content, "redis-server")
+    assert result.returncode == 64
+    assert "redis_password secret" in result.stderr
+    assert not (tmp_path / "redis.conf").exists()
+
+
+def test_redis_start_refuses_other_commands(tmp_path: Path) -> None:
+    assert _run_redis_start(tmp_path, b"hunter2", "sh").returncode == 64
 
 
 def test_secrets_are_files_under_secrets_dir(prod: dict[str, Any]) -> None:

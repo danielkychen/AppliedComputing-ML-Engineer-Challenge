@@ -40,6 +40,7 @@ alias prod='docker compose -p ml-prod -f docker-compose.yml -f docker-compose.pr
 mkdir -m 700 secrets
 openssl rand -hex 32 | tr -d '\n' > secrets/postgres_password
 openssl rand -hex 32 | tr -d '\n' > secrets/app_db_password
+openssl rand -hex 32 | tr -d '\n' > secrets/redis_password
 openssl rand -hex 32 | tr -d '\n' > secrets/grafana_admin_password
 ```
 
@@ -141,6 +142,7 @@ Secrets reach the containers as files, never as environment variables:
 - **API keys:** the file holds hashes only, one `<sha256>:<tier>[:<role>]` per line. The role is `inference` (the default) or `admin`; see [key roles](api/README.md#authentication-roles-and-tiers). Restart `ml-api` after changing it.
 - **Database owner's password** (`postgres_password`): used only when the database volume is first created. To change it later, run `ALTER ROLE` in Postgres as well as editing the file.
 - **App role's password** (`app_db_password`): applied on every `make prod-up`. To change it, edit the file, run `make prod-up`, then [restart the API replicas and the workers](#update-a-model-or-the-code) so they read the new one.
+- **Redis password** (`redis_password`): Redis, the API and the workers read it when they start. To change it, edit the file in place and run `prod restart redis ml-api worker`. To run a command yourself, use `prod exec redis sh -c 'REDISCLI_AUTH=$(cat /run/secrets/redis_password) redis-cli ping'`.
 - **Back up `secrets/` separately.** It isn't in git or in the database dump.
 
 ### Database roles
@@ -203,6 +205,13 @@ chmod 644 secrets/app_db_password
 ```
 
 The existing data stays in place. `migrate` creates the role in the database you already have, and the API and the workers switch to it.
+
+**From a version without a Redis password:** create it before running `make prod-up`. Redis keeps its data and starts asking for the password.
+
+```bash
+openssl rand -hex 32 | tr -d '\n' > secrets/redis_password
+chmod 644 secrets/redis_password
+```
 
 **Upgrading from a version without key roles:** existing `<sha256>:<tier>` entries become `inference` keys. They keep working for classify, detect, similar and batch, but every `/api/v1/catalog/...` route, including reads that needed no key before, now answers them with 403. If you use a key for the catalog, add `:admin` to its line in `secrets/api_keys` before upgrading the code:
 

@@ -41,8 +41,9 @@ _BUILT_DOCKERFILES = {
     "worker": REPO_ROOT / "docker" / "worker" / "Dockerfile",
 }
 # API settings Compose deliberately does not pass: the image sets the bundle
-# directory, and a host key-file path does not exist in the container.
-_SETTINGS_NOT_PASSED = {"SERVING_MODELS_DIR", "API_KEYS_FILE"}
+# directory, and a host key-file or password-file path does not exist in the
+# container.
+_SETTINGS_NOT_PASSED = {"SERVING_MODELS_DIR", "API_KEYS_FILE", "REDIS_PASSWORD_FILE"}
 
 
 @pytest.fixture(scope="module")
@@ -290,6 +291,17 @@ def test_app_services_get_every_api_setting(
     for env in (ml_api_env, worker_env):
         assert env["REDIS_URL"] == "${STACK_REDIS_URL:-redis://redis:6379/0}"
         assert env["DATABASE_LOAD_DOTENV"] == "false"
+
+
+def test_local_redis_has_no_password(services: dict[str, dict[str, Any]]) -> None:
+    """Only the production override turns on Redis authentication."""
+    redis = services["redis"]
+    assert redis["command"][0] == "redis-server"
+    assert "--requirepass" not in redis["command"]
+    assert redis["healthcheck"]["test"] == ["CMD", "redis-cli", "ping"]
+    assert "secrets" not in redis
+    for name in _APP_SERVICES:
+        assert "REDIS_PASSWORD_FILE" not in services[name]["environment"], name
 
 
 def test_bundles_are_mounted_read_only(services: dict[str, dict[str, Any]]) -> None:
