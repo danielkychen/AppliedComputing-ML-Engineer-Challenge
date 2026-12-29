@@ -2,7 +2,7 @@
 
 This project trains three vision models and serves them behind an API. Everything was built and measured on one laptop CPU: an Intel i7-7500U with two physical cores, AVX2, and neither AVX-512 nor VNNI. This report explains the choices and what the measurements showed.
 
-The first half covers the models: [the pipeline](#part-1-pipeline), [why these three](#why-these-three-models), [training](#training), [optimisation](#optimisation) and [validation](#validation-drift-and-regression). The second half covers the service: [architecture](#serving-architecture), [failure handling](#handling-failures), [testing](#testing-strategy) and [scalability](#scalability).
+The first half covers the models: [the pipeline](#part-1-pipeline), [why these three](#why-these-three-models), [training](#training), [optimisation](#optimisation) and [validation](#validation-drift-and-regression). The second half covers the service: [architecture](#serving-architecture), [failure handling](#handling-failures), [monitoring](#monitoring-and-logging), [testing](#testing-strategy) and [scalability](#scalability).
 
 - **Serve the classifiers as FP32 ONNX.** INT8 costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1 points on this CPU.
 - **Serve YOLOv8n as INT8 ONNX.** It is 72% smaller than FP32, about as fast, and no less accurate.
@@ -12,8 +12,8 @@ The first half covers the models: [the pipeline](#part-1-pipeline), [why these t
 
 | Model | Data | Score | Format to serve | p50 latency, batch 1 |
 | --- | --- | ---: | --- | ---: |
-| ResNet-50 | CIFAR-100 | 0.784 top-1 | FP32 ONNX | 52.8 ms |
-| EfficientNet-B0 | Tiny ImageNet | 0.526 top-1 | FP32 ONNX | 11.3 ms |
+| ResNet-50 | CIFAR-100, 100 classes | 0.784 top-1 | FP32 ONNX | 52.8 ms |
+| EfficientNet-B0 | Tiny ImageNet, 200 classes | 0.526 top-1 | FP32 ONNX | 11.3 ms |
 | YOLOv8n | COCO sample | 0.413 mAP50-95 | INT8 ONNX | 74.3 ms |
 
 Source: [benchmark comparison](../benchmarks/comparison.md). It lists the MLflow run, catalog `model_id` and commit behind each figure.
@@ -138,11 +138,13 @@ Sources: sweeps for [ResNet-50](../benchmarks/quant_sweep_resnet50_cifar100.md) 
 
 These fixes don't close the gap. The most accurate ResNet-50 setting in the sweep still loses 5.5 points, and takes 302 ms per image against 51 ms for FP32. On EfficientNet-B0 no setting beats 0.281, including those that avoid the overflow, so something else causes most of its loss. The sweep doesn't isolate what.
 
-**The gap was accepted, not hidden.** Keeping the most sensitive layers in floating point might recover accuracy, but it was not tried, to keep the time for the full training runs. FP32 already gives EfficientNet-B0 its lowest batch-1 latency. INT8 is faster at batch 8, but not by enough to justify losing 22 points. A CPU with VNNI doesn't have this overflow, so both classifiers should be measured again there.
+**The gap was accepted, not hidden.** Keeping the most sensitive layers in floating point might recover accuracy, but it was not tried, to keep the time for the full training runs. FP32 already gives EfficientNet-B0 its lowest batch-1 latency. INT8 is faster at batch 8, but not by enough to justify losing 22 points. Every serving bundle therefore starts as FP32, and a setting (`SERVING_FORMAT_OVERRIDES`) switches YOLOv8n to INT8. A CPU with VNNI doesn't have this overflow, so both classifiers should be measured again there.
 
 ## Validation, drift and regression
 
 **Validation** scores the PyTorch, FP32 and INT8 versions on the evaluation split and compares them with minimum scores and a maximum INT8 loss. All three production models pass. The limits were set from these same models' results, with a margin such as two points of top-1, so they protect against future regressions and are not independent proof of quality.
+
+**Passing doesn't mean INT8 is good enough to serve.** EfficientNet-B0 loses 22.1 points as INT8 and still passes, because its limit was set at 25 points once that loss had been accepted. ResNet-50 loses 4.3 against a limit of 7.3. These limits only catch INT8 getting worse. The classifiers are served as FP32, so the loss doesn't reach users.
 
 **A/B tests** score both versions on the same images. Classifiers use an exact one-sided McNemar test on the images where the two disagree: for ResNet-50, 2,237 went to the challenger and 486 to production. YOLOv8n uses a paired bootstrap of per-image AP50. A challenger wins only if it scores higher, passes minimum scores and has p < 0.05.
 
@@ -233,6 +235,29 @@ Sources: [API guide](api/README.md#fallbacks-and-degraded-health) and [deploymen
 - **Health checks stay green while the API can still answer.** `/health` returns 503 only when no model can serve. Otherwise, losing Redis would take every replica out of rotation at once.
 - **Rate limits have two layers.** Nginx limits each address to 20 requests per second before a request reaches Python. The API then applies the key's tier: 60, 600 or 6,000 requests a minute.
 - **The weak point is recovery time for batch jobs.** Redis can't tell a dead worker from a slow one, so the job waits for a 10-minute timeout. A shorter timeout would risk running a long job twice.
+
+## Monitoring and logging
+
+**One id follows a request everywhere.** The API takes the client's `X-Request-ID` or creates one, and returns it in the response. The same id is in the gateway log, the API log, the API's error messages and the stored prediction. A queued batch carries it to the worker. From one failed response, you can find every record of that request.
+
+**The gateway and the API log JSON, one object per line.** The API logs each request's status and latency. For model requests it adds the model, version, format and key tier, and whether the answer came from the cache or a fallback. It never logs images, headers or API keys.
+
+**Prometheus collects metrics from every API replica**, and Grafana shows them on one dashboard ([screenshot](#what-one-container-can-do)). Nine alert rules cover these problems:
+
+| Problem | Alert when |
+| --- | --- |
+| API down | An instance or every instance is unreachable for 1 minute, or one has disappeared for 5 |
+| Errors | More than 5% of requests return a 5xx status for 5 minutes |
+| Slow requests | p95 for single images is above 1 second for 10 minutes |
+| Slow models | p95 model time is above 500 ms for 10 minutes |
+| Fallbacks | A model has switched from INT8 to FP32 in the last 10 minutes |
+| Model unavailable | No format of a model can serve for 1 minute |
+| Batch backlog | More than 50 jobs wait for 10 minutes |
+
+Sources: [alert rules](../monitoring/prometheus/alerts.yml), [metrics](api/README.md#metrics) and [log format](../api/utils/logging.py).
+
+- **Nobody is notified yet.** CI checks that the rules are valid, but no Alertmanager is connected to send the alerts.
+- **Drift isn't monitored live.** The drift check is a job run by hand, not a metric.
 
 ## Testing strategy
 

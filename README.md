@@ -6,6 +6,8 @@ This project trains three computer vision models and serves them behind a produc
 - **API:** FastAPI on ONNX Runtime, with API keys, rate limits, a result cache, batch jobs, model versions and fallbacks.
 - **Operations:** a Docker Compose stack with a gateway, a worker, Prometheus and Grafana, and a second Compose file for production.
 
+Reviewing this against the brief? [How this answers the brief](#how-this-answers-the-brief) lists each requirement, its status and where to find it.
+
 ## Quickstart
 
 Train small smoke versions of all three models, then serve one. You need [uv](https://docs.astral.sh/uv/) and Docker with Compose and Buildx.
@@ -70,6 +72,36 @@ A request passes the gateway's per-address limit, then the API checks the key an
 
 The [technical report](docs/technical_report.md) has separate, more detailed diagrams of the [training pipeline](docs/technical_report.md#part-1-pipeline) and the [deployed system](docs/technical_report.md#serving-architecture). It covers model choice, optimisation, architecture and scalability, and the [deployment guide](docs/deployment.md) covers scaling.
 
+## How this answers the brief
+
+This project answers the [ML Engineer Challenge](https://github.com/appliedcomputingtech/ML-Engineer-Challenge). Four items are only partly done, and their names are in bold: mixed precision, TensorRT, the model files and alerting.
+
+| Requirement | Status | Where to look |
+| --- | --- | --- |
+| **Part 1: models** | | |
+| Three models, fine-tuned from pretrained weights | Done | [Training](docs/technical_report.md#training) |
+| Custom augmentation, gradient clipping, learning rate schedule | Done for the classifiers | [Transform recipes](docs/training_guide.md#transform-recipes) |
+| **Mixed precision** | Written, but switched off: it made training about six times slower on this CPU | [Training](docs/technical_report.md#training) |
+| INT8 and ONNX for every model, with benchmarks | Done | [Benchmarks](benchmarks/comparison.md) |
+| **TensorRT** | Export code only, never built or measured: it needs an NVIDIA GPU | [Limitations](docs/technical_report.md#limitations) |
+| Validation, A/B tests, drift, regression checks | Done | [Validation](docs/technical_report.md#validation-drift-and-regression) |
+| Model cards | Done | [Model cards](docs/model_cards/) |
+| **Training scripts and model artifacts** | Scripts included; the trained model files are not | [Training guide](docs/training_guide.md) |
+| **Part 2: API** | | |
+| All six endpoints, plus similarity search | Done | [Endpoints](docs/api/README.md#endpoints) |
+| Rate limits per tier, image validation, background jobs, model versions, fallbacks | Done | [API guide](docs/api/README.md) |
+| Structured logs with request ids, metrics, dashboard | Done | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging) |
+| **Alerting** | Nine rules are evaluated, but nothing sends the alerts | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging) |
+| OpenAPI spec and Postman collection | Done | [Postman](docs/api/README.md#postman) |
+| **Part 3: tests** | | |
+| Unit, integration and end-to-end tests, run by GitHub Actions | Done, with 93% coverage | [Testing guide](docs/testing.md) |
+| Stress test and memory profile | Done for one API container | [Load test](benchmarks/api_load_test.md) |
+| **Part 4: containers** | | |
+| Separate images, health checks, resource limits | Done | [`docker/`](docker/), [`docker-compose.yml`](docker-compose.yml) |
+| Production stack, deployment and scaling guide | Done; several replicas were not load-tested | [Deployment guide](docs/deployment.md) |
+
+Single images take under one second at p95 with four users at once, which meets the brief's sub-second target.
+
 ## Using the API
 
 Set `API_KEY` to the key in your `.env`, then:
@@ -104,14 +136,16 @@ Similarity search also needs an index, which `make similarity` builds ([how](doc
 
 | Model | Data | Score | Recommended format | p50 latency | Speed-up over PyTorch |
 | --- | --- | ---: | --- | ---: | ---: |
-| [ResNet-50](docs/model_cards/resnet50_cifar100_head_only.md) | CIFAR-100 | 0.784 top-1 | FP32 ONNX | 52.8 ms | 1.7× |
-| [EfficientNet-B0](docs/model_cards/efficientnet_b0_tiny_imagenet.md) | Tiny ImageNet | 0.526 top-1 | FP32 ONNX | 11.3 ms | 2.6× |
+| [ResNet-50](docs/model_cards/resnet50_cifar100_head_only.md) | CIFAR-100, 100 classes | 0.784 top-1 | FP32 ONNX | 52.8 ms | 1.7× |
+| [EfficientNet-B0](docs/model_cards/efficientnet_b0_tiny_imagenet.md) | Tiny ImageNet, 200 classes | 0.526 top-1 | FP32 ONNX | 11.3 ms | 2.6× |
 | [YOLOv8n](docs/model_cards/yolov8n_detection.md) | COCO sample | 0.413 mAP50-95 | INT8 ONNX | 74.3 ms | 1.6× |
 | [Similarity search](docs/model_cards/efficientnet_b0_tiny_imagenet_similarity.md) | Tiny ImageNet | 0.707 recall@5 | FP32 ONNX | 11.1 ms | 2.6× |
 
-Latency is for one image on an Intel i7-7500U. For similarity search it covers the embedding only, not the index lookup.
+Latency is for one image at a time on an Intel i7-7500U, using both cores. For similarity search it covers the embedding only, not the index lookup.
 
-- **INT8 suits only YOLOv8n here.** On this CPU it costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1. The [report](docs/technical_report.md#why-int8-hurts-the-classifiers) shows what was tried and what is known about the cause.
+- **The classifiers trained for only two epochs**, so the scores show what fits on a laptop, not the best these networks can do. Random guessing would score 0.010 on CIFAR-100 and 0.005 on Tiny ImageNet.
+- **ResNet-50's registered name, `resnet50_cifar100_head_only`, is out of date.** The version in production also trained the last two backbone blocks. The name stayed because other records refer to it.
+- **INT8 suits only YOLOv8n here.** On this CPU it costs ResNet-50 4.3 points of top-1 and EfficientNet-B0 22.1. The [report](docs/technical_report.md#why-int8-hurts-the-classifiers) shows what was tried and what is known about the cause. Every bundle starts as FP32, so set `SERVING_FORMAT_OVERRIDES=yolov8n_detection=int8` to serve YOLOv8n as INT8.
 - **All results are committed:** [benchmarks](benchmarks/comparison.md), and the validation, A/B, drift and regression reports for [ResNet-50](reports/part1/resnet50_cifar100/index.md), [EfficientNet-B0](reports/part1/efficientnet_b0_tiny_imagenet/index.md) and [YOLOv8n](reports/part1/yolov8n/index.md). Each names the MLflow run, model and commit behind it.
 
 ### API under load
@@ -123,13 +157,13 @@ Four users sent requests without pausing to one API container on one CPU core, w
 | Every image new | 9.65 | 410 ms | 850 ms | 0 |
 | Repeated images, answered from the cache | 34.45 | 35 ms | 450 ms | 0 |
 
-At that load, single images stayed under one second at p95 for every model. The container's memory peaked at 1,200 MiB. The [load test](benchmarks/api_load_test.md) has the full tables, and explains why this laptop needs the API pinned to one core.
+These times are longer than in the table above, because four users share one core and wait for each other. Even so, single images stayed under one second at p95 for every model. The container's memory peaked at 1,200 MiB. The [load test](benchmarks/api_load_test.md) has the full tables, and explains why this laptop needs the API pinned to one core.
 
 ### Monitoring
 
 [![Grafana dashboard with request rate, latency and cache hit rate during five minutes of traffic](docs/images/grafana_dashboard.png)](docs/images/grafana_dashboard.png)
 
-This is the Grafana dashboard during a separate five-minute run of the local stack with the trained models. Four users sent new images until about 17:44, then repeated ones. The cache then took over, so latency fell while the request rate rose. "No data" under 5xx error ratio means there were no server errors.
+This is the Grafana dashboard during a separate five-minute run of the local stack with the trained models. Four users sent new images until about 17:44, then repeated ones. The cache then took over, so latency fell while the request rate rose. "No data" under 5xx error ratio means there were no server errors; that panel has since been changed to show 0% instead.
 
 ## Setup
 
@@ -208,62 +242,14 @@ GitHub Actions runs the first three on every pull request, with lint, image buil
 | [Deployment and scaling](docs/deployment.md) | Production stack, secrets, replicas, backups, Kubernetes mapping |
 | [API load test](benchmarks/api_load_test.md) | Throughput, latency and memory, and how to reproduce them |
 | [Testing guide](docs/testing.md) | Test layers, fixtures and what each one covers |
-
-## Make targets
-
-| Command | Description |
-|---------|-------------|
-| `make download_all_datasets` | Create `datasets/` if needed and download all datasets |
-| `make db-up` | Start local Postgres via Docker Compose |
-| `make db-down` | Stop local Postgres |
-| `make db-init` | Apply Alembic migrations to head (`python -m models.db` / `alembic upgrade head`) |
-| `make dataset-seed` | Register CIFAR-100, Tiny-ImageNet, and COCO sample catalog defaults |
-| `make dataset-list` | List registered datasets |
-| `make model-list` | List registered model records |
-| `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`OUT=docs/model_cards` publishes it; `SHIPPED=1` writes starters without metrics) |
-| `make run-list` | List catalog training runs |
-| `make job-list` | List catalog optimize/validate/A-B/drift/regression/similarity runs |
-| `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
-| `make api-down` | Stop the Compose stack except Postgres |
-| `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
-| `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
-| `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
-| `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
-| `make tests` | Run the unit pytest suite with coverage for `models` and `api` |
-| `make test-unit` | Same unit suite as `make tests` |
-| `make test-integration` | Run `pytest -m integration` against real Postgres and Redis, with the env from `.env` |
-| `make test-e2e` | Run `tests/e2e` (`-m e2e`) |
-| `make test-performance` | Run `tests/performance` (`-m performance`) |
-| `make load-test` | Locust load test, headless, per cache phase (`LOAD_USERS`, `LOAD_DURATION`, `LOAD_CONTAINER`); results in `benchmarks/load/` |
-| `make profile-memory` | Memory per serving model while bundles load (RSS and `tracemalloc`) |
-| `make profile-memory-serve` | API memory under load with `tracemalloc` (`make profile-memory-native` runs it under memray) |
-| `make ci` | Targeted CI suite (strict YAML contracts, shipped configs, transform golden, train smoke) |
-| `make train CONFIG=...` | Train from a YAML config (see Training) |
-| `make reproduce RUN_ID=...` | Retrain from a catalog `training_run`; compare metrics (CPU atol/rtol) |
-| `make optimize CONFIG=...` | Export/quantize + per-artifact latency metrics |
-| `make benchmarks` | Aggregate MLflow optimize metrics (and similarity retrieval metrics) into `benchmarks/` |
-| `make validate CONFIG=...` | Release-gate validate; set `production_ready` on pass |
-| `make ab_test CONFIG=...` | Offline A/B (`production_ready` vs `challenger`); optional promote |
-| `make drift CONFIG=...` | Drift vs passing validate reference (PSI / KS / chi-square) |
-| `make regression CONFIG=...` | Quality + latency/size budgets vs `production_ready` |
-| `make quant-sweep CONFIG=...` | Measure 30 INT8 variants of one model and write `benchmarks/quant_sweep_<config>.md` |
-| `make serving-bundle MODEL=...` | Export the ONNX files and metadata that the API loads (`VERSION=` optional) |
-| `make similarity CONFIG=...` | Build the image similarity index and report recall@k / mAP@10 for FP32 and INT8 embeddings (`MODEL_URI=`, `CARD_DIR=` optional; see the [training guide](docs/training_guide.md#similarity-search)) |
-| `make part1 MODEL=...` | End-to-end Part 1: db-up → seed → train → optimize → validate → drift → challenger A/B + regression. Summaries stay under `models/artifacts/`. `DRY_RUN=1` prints the command chain. `SMOKE=1` uses `*_smoke.yml`. |
-| `make part1-report MODEL=...` | Copy validate / A/B / drift / regression summaries into `reports/part1/<model>/`, each with its machine, MLflow run, git commit, wall time and model ids (`SMOKE=1` copies the smoke run's into `reports/part1/smoke/<model>/`) |
-| `make demo` | Download smoke datasets, start the catalog, run Part 1 smoke configs for all three models, and write `reports/part1/smoke/`. `DRY_RUN=1` prints the chain. |
-| `make requirements` | Write `requirements.txt` from `uv.lock` (`make check-requirements` fails if it is stale) |
-| `make format` | Format code with ruff |
-| `make lint` | Run ruff + docstring coverage checks |
-| `make docstrings` | Check docstring coverage (interrogate) |
-| `make check-all` | Run format, lint, docstrings, and tests |
+| [Make targets](docs/make_targets.md) | Every `make` command |
 
 ## Assumptions
 
 The brief left some points open. This project assumes that:
 
 - **The third model is the detector.** The brief asks for three models but names two tasks, so there are two classifiers and one detector. Similarity search was added on top.
-- **CPU only.** No GPU was available, so the TensorRT export is written but was never built or measured.
+- **CPU only.** No GPU was available, so the TensorRT export is written but was never built or measured, and mixed precision is switched off for the classifiers.
 - **Fine-tuning is enough.** All models start from pretrained weights, because training from scratch isn't practical on this laptop.
 - **A 1,000-image sample stands in for COCO.**
 - **Clients are other services.** That is why there are API keys and no user accounts.
