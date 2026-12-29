@@ -20,7 +20,7 @@
 #   SERVING_BUNDLES_VOLUME, read-only, rather than being baked into the image:
 #   the ml-api image stays model-free, a model release does not
 #   need an image rebuild, every replica on the host reads one copy, and
-#   `docker compose down -v` cannot delete it. Prometheus and Grafana read
+#   `docker compose down -v` cannot delete it. The monitoring services read
 #   their files as Compose `configs`.
 # - Secrets are Docker secrets read from files under SECRETS_DIR (gitignored),
 #   never environment values: the API key map (API_KEYS_FILE), the Postgres
@@ -30,6 +30,11 @@
 #   password. Plaintext env keys are dropped.
 #   Compose mounts file secrets with their host permissions, so they must be
 #   readable by uid 10001 (migrate, ml-api, worker) and Grafana's uid 472.
+# - Alerts go to the receiver in ALERT_RECEIVER: the `alert-sink` log (default),
+#   Slack or a webhook. Slack and webhooks need the URL in a file named by
+#   ALERT_WEBHOOK_URL_FILE. It is optional: the secret defaults to the empty
+#   /dev/null, because Compose can't start a container whose secret file is
+#   missing. Alertmanager also joins `frontend`, its route out to the receiver.
 # - Migrations run once, in the one-shot `migrate` service, as the database
 #   owner. It also creates the restricted role POSTGRES_APP_USER, or updates
 #   its password and privileges. ml-api and the worker start after it succeeds
@@ -197,6 +202,33 @@ services:
       - source: prometheus-alerts
         target: /etc/prometheus/alerts.yml
 
+  alertmanager:
+    <<: *prod
+    cap_drop: [ALL]
+    environment:
+      ALERT_RECEIVER: ${ALERT_RECEIVER:-sink}
+    secrets:
+      - alert_webhook_url
+    # `backend` has no route out.
+    networks:
+      - frontend
+      - backend
+    volumes: !override
+      - alertmanagerdata:/alertmanager
+    configs:
+      - source: alertmanager
+        target: /etc/alertmanager/alertmanager.yml
+      - source: alertmanager-start
+        target: /etc/alertmanager/start.sh
+
+  alert-sink:
+    <<: *prod
+    cap_drop: [ALL]
+    volumes: !reset []
+    configs:
+      - source: alert-sink
+        target: /etc/nginx/nginx.conf
+
   grafana:
     <<: *prod
     environment:
@@ -240,12 +272,20 @@ secrets:
     file: ${SECRETS_DIR:-./secrets}/postgres_password
   grafana_admin_password:
     file: ${SECRETS_DIR:-./secrets}/grafana_admin_password
+  alert_webhook_url:
+    file: ${ALERT_WEBHOOK_URL_FILE:-/dev/null}
 
 configs:
   prometheus:
     file: ./monitoring/prometheus/prometheus.yml
   prometheus-alerts:
     file: ./monitoring/prometheus/alerts.yml
+  alertmanager:
+    file: ./monitoring/alertmanager/alertmanager.yml
+  alertmanager-start:
+    file: ./monitoring/alertmanager/start.sh
+  alert-sink:
+    file: ./monitoring/alert-sink/nginx.conf
   grafana-datasources:
     file: ./monitoring/grafana/provisioning/datasources/prometheus.yml
   grafana-dashboard-providers:

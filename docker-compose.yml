@@ -1,5 +1,5 @@
 # Local service stack: gateway -> ml-api, a Celery worker, Redis, Postgres,
-# and Prometheus + Grafana behind the `monitoring` profile.
+# and Prometheus, Alertmanager and Grafana behind the `monitoring` profile.
 #
 #   docker compose up -d --build --wait                        # API stack
 #   docker compose --profile monitoring up -d --build --wait   # plus monitoring
@@ -244,6 +244,67 @@ services:
           cpus: "${PROMETHEUS_CPUS:-0.5}"
           memory: ${PROMETHEUS_MEMORY:-512M}
 
+  # Sends the alerts Prometheus raises to the receiver start.sh selects. Here
+  # that is always alert-sink; docker-compose.prod.yml adds Slack and webhooks.
+  alertmanager:
+    restart: unless-stopped
+    image: prom/alertmanager:v0.35.1
+    profiles: ["monitoring"]
+    entrypoint: ["/bin/sh", "/etc/alertmanager/start.sh"]
+    command:
+      - alertmanager
+      - --config.file=/tmp/alertmanager.yml
+      - --storage.path=/alertmanager
+      # One instance, so no clustering.
+      - --cluster.listen-address=
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./monitoring/alertmanager:/etc/alertmanager:ro
+      # Silences, and which notifications were already sent.
+      - alertmanagerdata:/alertmanager
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "${ALERTMANAGER_CPUS:-0.1}"
+          memory: ${ALERTMANAGER_MEMORY:-128M}
+
+  # Logs every notification it receives: `docker compose logs alert-sink`.
+  alert-sink:
+    restart: unless-stopped
+    # The gateway's base image, unmodified.
+    image: nginx:1.27.5-alpine
+    profiles: ["monitoring"]
+    entrypoint: ["nginx"]
+    user: nginx
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./monitoring/alert-sink/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "${ALERT_SINK_CPUS:-0.1}"
+          memory: ${ALERT_SINK_MEMORY:-32M}
+
   grafana:
     restart: unless-stopped
     image: grafana/grafana:12.4.2
@@ -294,4 +355,5 @@ volumes:
   pgdata:
   redisdata:
   prometheusdata:
+  alertmanagerdata:
   grafanadata:

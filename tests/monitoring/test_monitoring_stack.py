@@ -1,15 +1,18 @@
-"""Checks for the Prometheus and Grafana files under ``monitoring/``.
+"""Checks for the Prometheus, Alertmanager and Grafana files in ``monitoring/``.
 
-CI also runs ``promtool check config`` and ``promtool check rules``. These
-tests cover what promtool cannot: the dashboard JSON parses, and every query
-in the dashboard and the alert rules uses a metric and label that
-``api/middleware/monitoring.py`` defines.
+CI also runs promtool on the Prometheus files, with the rule unit tests in
+``alerts.test.yml``, and amtool on the Alertmanager config. These tests cover
+what those cannot: the dashboard JSON parses, every query in the dashboard and
+the alert rules uses a metric and label that ``api/middleware/monitoring.py``
+defines, and ``start.sh`` picks the right receiver.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -25,6 +28,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MONITORING = _REPO_ROOT / "monitoring"
 _PROMETHEUS_CONFIG = _MONITORING / "prometheus" / "prometheus.yml"
 _ALERTS = _MONITORING / "prometheus" / "alerts.yml"
+_ALERTMANAGER = _MONITORING / "alertmanager"
+_WEBHOOK_URL_FILE = "/run/secrets/alert_webhook_url"
 _DATASOURCES = _MONITORING / "grafana" / "provisioning" / "datasources"
 _DASHBOARD_PROVIDERS = _MONITORING / "grafana" / "provisioning" / "dashboards"
 _DASHBOARD = _MONITORING / "grafana" / "dashboards" / "ml-api.json"
@@ -252,6 +257,9 @@ def test_alert_rules_cover_required_signals() -> None:
         "ModelFallbacks",
         "ModelBreakerOpen",
         "BatchQueueBacklog",
+        "RedisUnreachable",
+        "PostgresUnreachable",
+        "PredictionsNotSaved",
     } <= names
 
 
@@ -267,6 +275,134 @@ def test_alert_rules_have_severity_and_summary() -> None:
 @pytest.mark.parametrize("rule", _alert_rules(), ids=lambda rule: rule["alert"])
 def test_alert_rules_use_defined_metrics(rule: dict[str, Any]) -> None:
     assert _undefined_references(rule["expr"]) == []
+
+
+def _duration_seconds(text: str) -> int:
+    """Convert a one-unit Prometheus duration such as ``5m`` to seconds."""
+    return int(text[:-1]) * {"s": 1, "m": 60, "h": 3600}[text[-1]]
+
+
+def test_postgres_alert_outlasts_the_one_it_mutes() -> None:
+    """PredictionsNotSaved starts later and its window has emptied sooner."""
+    rules = {rule["alert"]: rule for rule in _alert_rules()}
+    postgres, predictions = rules["PostgresUnreachable"], rules["PredictionsNotSaved"]
+    window = re.search(r"\[(\w+)\]", predictions["expr"])
+    assert window
+    assert _duration_seconds(postgres["for"]) < _duration_seconds(predictions["for"])
+    assert _duration_seconds(postgres["keep_firing_for"]) >= _duration_seconds(
+        window.group(1)
+    )
+
+
+def _alertmanager_config() -> dict[str, Any]:
+    """Return the parsed ``alertmanager.yml``."""
+    return _load_yaml(_ALERTMANAGER / "alertmanager.yml")
+
+
+def test_prometheus_sends_alerts_to_alertmanager() -> None:
+    [alertmanager] = _load_yaml(_PROMETHEUS_CONFIG)["alerting"]["alertmanagers"]
+    assert alertmanager["static_configs"] == [{"targets": ["alertmanager:9093"]}]
+
+
+def test_alertmanager_receivers() -> None:
+    """The sink is the default; the others read their URL from the secret."""
+    config = _alertmanager_config()
+    receivers = {receiver["name"]: receiver for receiver in config["receivers"]}
+    assert config["route"]["receiver"] == "sink"
+    assert set(receivers) == {"sink", "webhook", "slack"}
+    assert receivers["sink"]["webhook_configs"] == [
+        {"url": "http://alert-sink:8080/alerts"}
+    ]
+    assert receivers["webhook"]["webhook_configs"] == [{"url_file": _WEBHOOK_URL_FILE}]
+    [slack] = receivers["slack"]["slack_configs"]
+    assert slack["api_url_file"] == _WEBHOOK_URL_FILE
+    assert slack["send_resolved"] is True
+
+
+def test_inhibit_rules_name_existing_alerts() -> None:
+    names = {rule["alert"] for rule in _alert_rules()}
+    for rule in _alertmanager_config()["inhibit_rules"]:
+        for matcher in rule["source_matchers"] + rule["target_matchers"]:
+            label, value = re.split(r"\s*=~?\s*", matcher)
+            assert label == "alertname"
+            assert set(value.strip('"').split("|")) <= names, matcher
+
+
+def _run_start_script(
+    tmp_path: Path, *, receiver: str | None, webhook_url: str | None
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Any] | None]:
+    """Run ``start.sh`` with its container paths moved under ``tmp_path``.
+
+    Args:
+        tmp_path: Directory for the script, its input and its output.
+        receiver: ``ALERT_RECEIVER``, or ``None`` to leave it unset.
+        webhook_url: Content of the secret file, or ``None`` for no file.
+
+    Returns:
+        The finished process and the config it wrote, if any.
+    """
+    secret = tmp_path / "alert_webhook_url"
+    output = tmp_path / "out.yml"
+    script = (_ALERTMANAGER / "start.sh").read_text(encoding="utf-8")
+    assert _WEBHOOK_URL_FILE in script
+    script = script.replace(_WEBHOOK_URL_FILE, str(secret))
+    script = script.replace("/tmp/alertmanager.yml", str(output))
+    (tmp_path / "start.sh").write_text(script, encoding="utf-8")
+    (tmp_path / "alertmanager.yml").write_bytes(
+        (_ALERTMANAGER / "alertmanager.yml").read_bytes()
+    )
+    if webhook_url is not None:
+        secret.write_text(webhook_url, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "ALERT_RECEIVER"}
+    if receiver is not None:
+        env["ALERT_RECEIVER"] = receiver
+    result = subprocess.run(
+        ["sh", str(tmp_path / "start.sh"), "echo", "started"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result, _load_yaml(output) if output.exists() else None
+
+
+@pytest.mark.parametrize(
+    ("receiver", "webhook_url", "expected"),
+    [
+        (None, None, "sink"),
+        ("", None, "sink"),
+        ("sink", "https://example.com/hook-token", "sink"),
+        ("slack", "https://example.com/hook-token\n", "slack"),
+        ("webhook", "https://example.com/hook-token", "webhook"),
+        ("slack", None, "sink"),
+        ("slack", "", "sink"),
+        ("webhook", " \n", "sink"),
+    ],
+)
+def test_start_script_selects_the_receiver(
+    tmp_path: Path, receiver: str | None, webhook_url: str | None, expected: str
+) -> None:
+    result, config = _run_start_script(
+        tmp_path, receiver=receiver, webhook_url=webhook_url
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "started\n", "the script runs its arguments"
+
+    # Only the route's receiver differs from the file in the repository.
+    source = _alertmanager_config()
+    source["route"]["receiver"] = expected
+    assert config == source
+
+    fell_back = expected != (receiver or "sink")
+    assert ("missing, empty or unreadable" in result.stderr) is fell_back
+    assert "hook-token" not in result.stderr
+
+
+def test_start_script_rejects_an_unknown_receiver(tmp_path: Path) -> None:
+    result, config = _run_start_script(tmp_path, receiver="email", webhook_url=None)
+    assert result.returncode == 64
+    assert "sink, slack or webhook" in result.stderr
+    assert (result.stdout, config) == ("", None)
 
 
 def test_dashboard_json_parses_with_unique_panel_ids() -> None:

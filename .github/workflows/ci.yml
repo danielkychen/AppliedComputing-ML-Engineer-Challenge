@@ -56,13 +56,14 @@ jobs:
           DATABASE_ENABLED: "false"
 
   monitoring:
-    name: Prometheus config + alert rules
+    name: Prometheus and Alertmanager config + alert rules
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     env:
-      # Keep in step with the prometheus image pinned in docker-compose.yml.
+      # Keep in step with the images pinned in docker-compose.yml.
       PROMETHEUS_IMAGE: prom/prometheus:v3.5.0
+      ALERTMANAGER_IMAGE: prom/alertmanager:v0.35.1
 
     steps:
       - name: Checkout
@@ -82,6 +83,40 @@ jobs:
           -v "$PWD/monitoring/prometheus:/etc/prometheus:ro"
           --entrypoint promtool "$PROMETHEUS_IMAGE"
           check rules /etc/prometheus/alerts.yml
+
+      - name: promtool test rules
+        run: >-
+          docker run --rm
+          -v "$PWD:/repo:ro"
+          --entrypoint promtool "$PROMETHEUS_IMAGE"
+          test rules /repo/tests/monitoring/alerts.test.yml
+
+      # start.sh writes the config for each receiver, as it does in the
+      # container, and amtool runs in place of Alertmanager.
+      - name: amtool check-config for every receiver
+        run: |
+          echo 'https://example.com/hook' > "$RUNNER_TEMP/alert_webhook_url"
+          for receiver in sink slack webhook; do
+            docker run --rm -e ALERT_RECEIVER="$receiver" \
+              -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+              -v "$RUNNER_TEMP/alert_webhook_url:/run/secrets/alert_webhook_url:ro" \
+              --entrypoint /bin/sh "$ALERTMANAGER_IMAGE" /etc/alertmanager/start.sh \
+              sh -c 'amtool check-config /tmp/alertmanager.yml &&
+                amtool config routes test --config.file=/tmp/alertmanager.yml \
+                  --verify.receivers="$ALERT_RECEIVER" alertname=Test'
+          done
+
+      # The services as Compose runs them; neither needs an image built here.
+      - name: An alert reaches the sink's log
+        run: |
+          export COMPOSE_PROFILES=monitoring
+          docker compose up -d --wait alertmanager alert-sink
+          docker compose exec -T alertmanager amtool alert add DeliveryTest \
+            --alertmanager.url=http://127.0.0.1:9093
+          # Alertmanager waits 30 s to group alerts (group_wait).
+          timeout 90 sh -c \
+            'until docker compose logs alert-sink | grep DeliveryTest; do sleep 2; done' ||
+            { docker compose logs alertmanager alert-sink; exit 1; }
 
   tests:
     name: Full test suite + coverage

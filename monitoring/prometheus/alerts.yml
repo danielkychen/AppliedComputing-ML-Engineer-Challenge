@@ -121,3 +121,38 @@ groups:
         annotations:
           summary: "Batch queue {{ $labels.queue }} holds {{ $value }} jobs"
           description: "The batch queue has stayed above 50 jobs for 10 minutes; add workers or check that they are running."
+
+      # dependency_up has one series per instance and dependency, and none for
+      # a disabled database. Counting the instances that report 0 gives one
+      # alert per outage, however many replicas see it.
+      - alert: RedisUnreachable
+        expr: count(dependency_up{dependency="redis"} == 0) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} ml-api instance(s) can't reach Redis"
+          description: "Rate limits count per worker, the result cache is off and large batches are refused with 503. Check the redis service."
+
+      - alert: PostgresUnreachable
+        expr: count(dependency_up{dependency="database"} == 0) > 0
+        for: 1m
+        # As long as the window of PredictionsNotSaved, which this alert mutes
+        # in Alertmanager. Otherwise that one would be sent after the recovery.
+        keep_firing_for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} ml-api instance(s) can't reach Postgres"
+          description: "Models already looked up keep serving, but predictions aren't saved and catalog requests fail. Check the postgres service."
+
+      - alert: PredictionsNotSaved
+        expr: |
+          sum by (model) (increase(prediction_log_failures_total[5m])) > 0
+        # Longer than PostgresUnreachable, so that one is there to mute this.
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Predictions of {{ $labels.model }} aren't being saved"
+          description: "The API answered requests in the last 5 minutes but couldn't write them to the predictions table. Check the ml-api logs for the database error."

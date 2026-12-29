@@ -14,7 +14,7 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make model-card ID=...` | Write `outputs/model_cards/<name>.md` (`OUT=docs/model_cards` publishes it; `SHIPPED=1` writes starters without metrics) |
 | `make run-list` | List catalog training runs |
 | `make job-list` | List catalog optimize/validate/A-B/drift/regression/similarity runs |
-| `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus + Grafana) |
+| `make api-up` | Build/start the Compose stack: `gateway` on port 8000, `ml-api`, `worker`, `redis`, `postgres` (waits until healthy; `COMPOSE_PROFILES=monitoring` adds Prometheus, Alertmanager + Grafana) |
 | `make api-down` | Stop the Compose stack except Postgres |
 | `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
 | `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |

@@ -1,5 +1,8 @@
 """Health report for ``/health``: models, catalog database and Redis.
 
+:class:`DependencyProbe` runs the same database and Redis checks for the
+``dependency_up`` gauge on each metrics scrape.
+
 The overall status is:
 
 - ``unavailable`` when models are loaded and none of them can serve;
@@ -14,12 +17,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import redis.asyncio as redis_asyncio
 from redis.exceptions import RedisError
 
+from api.middleware.monitoring import set_dependency_up
 from api.services.fallback import ServingStatus, publish_version_state
 from api.services.model_service import ModelService
 from models.db.session import ping_db
@@ -28,6 +33,8 @@ from models.db.settings import DatabaseSettings
 logger = logging.getLogger(__name__)
 
 PING_TIMEOUT_SECONDS = 0.5
+# Longest a metrics scrape waits for one dependency.
+PROBE_TIMEOUT_SECONDS = 1.0
 
 DatabaseState = Literal["ok", "disabled", "unreachable"]
 RedisState = Literal["ok", "unreachable"]
@@ -118,6 +125,56 @@ async def check_redis(
     finally:
         await client.aclose()
     return "ok"
+
+
+class DependencyProbe:
+    """Refreshes the ``dependency_up`` gauge from the ``/health`` checks.
+
+    A disabled database is never checked, so it has no series and can't raise
+    an alert.
+
+    Args:
+        database_settings: Catalog database settings loaded at startup.
+        redis_pool: The API's shared Redis pool.
+    """
+
+    def __init__(
+        self,
+        database_settings: DatabaseSettings,
+        redis_pool: redis_asyncio.ConnectionPool,
+    ) -> None:
+        """Set up the checks without running them."""
+        self._checks: dict[str, Callable[[], Coroutine[Any, Any, str]]] = {
+            "redis": lambda: check_redis(redis_pool)
+        }
+        if database_settings.enabled:
+            self._checks["database"] = lambda: asyncio.to_thread(
+                check_database, database_settings
+            )
+        self._running: dict[str, asyncio.Task[str]] = {}
+
+    async def refresh(self, *, timeout: float = PROBE_TIMEOUT_SECONDS) -> None:
+        """Check every dependency at once and publish the results.
+
+        Args:
+            timeout: Seconds to wait. A dependency that hasn't answered by
+                then counts as unreachable.
+        """
+        await asyncio.gather(*(self._refresh(name, timeout) for name in self._checks))
+
+    async def _refresh(self, name: str, timeout: float) -> None:
+        """Check one dependency and publish the result.
+
+        The database check runs in a thread, which can't be cancelled. If it
+        outlives the timeout, later scrapes wait for the same check instead of
+        blocking one more thread each.
+        """
+        task = self._running.get(name)
+        if task is None or task.done():
+            task = asyncio.create_task(self._checks[name]())
+            self._running[name] = task
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        set_dependency_up(dependency=name, up=bool(done) and task.result() == "ok")
 
 
 def model_health(service: ModelService | None) -> list[ModelHealth]:

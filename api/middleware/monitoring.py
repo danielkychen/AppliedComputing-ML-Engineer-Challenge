@@ -1,8 +1,8 @@
 """Prometheus metrics middleware, registry helpers and scrape endpoint.
 
 Defines the HTTP request series plus the inference, fallback, cache,
-rate-limit and batch-queue series. Other modules record them through the
-helpers below.
+rate-limit, batch-queue and dependency series. Other modules record them
+through the helpers below.
 
 When ``PROMETHEUS_MULTIPROC_DIR`` is set (several Uvicorn workers), the
 scrape handler merges per-process metric files via
@@ -16,6 +16,7 @@ import asyncio
 import math
 import os
 import time
+from collections.abc import Coroutine, Iterable
 from typing import TYPE_CHECKING, Any
 
 import redis
@@ -37,6 +38,7 @@ from api.models.examples import METRICS_TEXT
 if TYPE_CHECKING:
     # Services import this module, so a runtime import would be circular.
     from api.services.batch_service import BatchJobStore
+    from api.services.health_service import DependencyProbe
 
 # Longest a scrape waits for the queue depth; Prometheus gives up after 10 s.
 QUEUE_DEPTH_TIMEOUT_SECONDS = 1.0
@@ -133,6 +135,16 @@ BATCH_QUEUE_DEPTH = Gauge(
     multiprocess_mode="livemostrecent",
 )
 
+# Whether this API instance can reach a dependency, checked on every scrape.
+# Only the process that answers the scrape checks, so the multiprocess merge
+# keeps the latest value. A disabled dependency has no series.
+DEPENDENCY_UP = Gauge(
+    "dependency_up",
+    "Whether the API can reach a dependency (1) or not (0).",
+    labelnames=("dependency",),  # database | redis, as in /health
+    multiprocess_mode="livemostrecent",
+)
+
 
 def observe_inference_duration(
     *,
@@ -217,6 +229,19 @@ def inc_prediction_log_failure(*, model: str) -> None:
     PREDICTION_LOG_FAILURES_TOTAL.labels(model=model).inc()
 
 
+def init_prediction_log_failures(models: Iterable[str]) -> None:
+    """Export the failure counter at 0 for each model.
+
+    Prometheus only sees an increase between two samples, so without a
+    starting 0 it would miss a model's first failure.
+
+    Args:
+        models: Names of the loaded models.
+    """
+    for model in models:
+        PREDICTION_LOG_FAILURES_TOTAL.labels(model=model)
+
+
 def record_cache_hit(*, cache: str = "result") -> None:
     """Record a cache hit for the result or metadata cache.
 
@@ -254,6 +279,16 @@ def set_batch_queue_depth(*, depth: int | float, queue: str = "default") -> None
         queue: Queue name when more than one queue is used.
     """
     BATCH_QUEUE_DEPTH.labels(queue=queue).set(depth)
+
+
+def set_dependency_up(*, dependency: str, up: bool) -> None:
+    """Publish whether this API instance can reach a dependency.
+
+    Args:
+        dependency: ``database`` or ``redis``.
+        up: ``True`` when the dependency answered.
+    """
+    DEPENDENCY_UP.labels(dependency=dependency).set(1 if up else 0)
 
 
 def mark_worker_dead() -> None:
@@ -302,9 +337,16 @@ async def metrics_endpoint(request: Request) -> Response:
     Needs no API key. The gateway answers 403 on this path, so only services
     inside the Compose network (Prometheus) can scrape it.
     """
-    store = getattr(request.app.state, "batch_store", None)
+    store: BatchJobStore | None = getattr(request.app.state, "batch_store", None)
+    probe: DependencyProbe | None = getattr(request.app.state, "dependency_probe", None)
+    refreshes: list[Coroutine[Any, Any, None]] = []
     if store is not None:
-        await _refresh_batch_queue_depth(store)
+        refreshes.append(_refresh_batch_queue_depth(store))
+    if probe is not None:
+        refreshes.append(probe.refresh())
+    # All at once, each with its own timeout, so an outage delays the scrape by
+    # about a second at most.
+    await asyncio.gather(*refreshes)
     body, content_type = render_metrics()
     return Response(content=body, media_type=content_type)
 
@@ -440,6 +482,7 @@ def attach_metrics(app: Any, *, path: str = "/api/v1/metrics") -> None:
 __all__ = [
     "BATCH_QUEUE_DEPTH",
     "CACHE_REQUESTS_TOTAL",
+    "DEPENDENCY_UP",
     "FALLBACK_TOTAL",
     "HTTP_REQUEST_DURATION_SECONDS",
     "HTTP_REQUESTS_TOTAL",
@@ -453,6 +496,7 @@ __all__ = [
     "inc_fallback",
     "inc_prediction_log_failure",
     "inc_rate_limit_rejection",
+    "init_prediction_log_failures",
     "mark_worker_dead",
     "metrics_endpoint",
     "observe_inference_duration",
@@ -461,5 +505,6 @@ __all__ = [
     "render_metrics",
     "set_batch_queue_depth",
     "set_breaker_open",
+    "set_dependency_up",
     "set_model_version_unavailable",
 ]
