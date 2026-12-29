@@ -23,10 +23,12 @@ Parts 1–4 are done (`docs/plans/part1_remediation.md` and `docs/plans/parts2_4
 | The prediction log grows forever | `models/db/repositories/predictions.py` | K7 |
 | The gateway only serves HTTP | `docker/gateway/nginx.conf` | K8 |
 | Alerts are evaluated but never delivered | `monitoring/prometheus/prometheus.yml` | K9 |
+| No alert fires when Redis or Postgres is down, or when predictions stop being saved | `monitoring/prometheus/alerts.yml` | K9 |
 | Backups are a manual command | `docs/deployment.md`, "Backups" | K10 |
 | Images are built on the host and never scanned | `.github/workflows/ci.yml`, `make prod-up` | K11 |
 | Experiment tracking lives in a local SQLite file | `configs/mlflow.yml` | K12 |
 | The Kubernetes mapping is only a table | `docs/deployment.md` | K14 |
+| An upload is read in full before the API key is checked, so a caller without a key can make the API read up to 32 MB | FastAPI parses the form before it runs `require_api_key` in `api/middleware/auth.py` | K15 |
 
 ### Decisions
 
@@ -38,7 +40,7 @@ Parts 1–4 are done (`docs/plans/part1_remediation.md` and `docs/plans/parts2_4
 
 ## PR sequence
 
-15 PRs. Sizes as in the earlier plans: **S** is fewer than ~150 changed lines in one area; **M** touches two or three modules or needs a long run.
+16 PRs. Sizes as in the earlier plans: **S** is fewer than ~150 changed lines in one area; **M** touches two or three modules or needs a long run.
 
 | PR | Title | Size | Depends on |
 | --- | --- | --- | --- |
@@ -57,6 +59,7 @@ Parts 1–4 are done (`docs/plans/part1_remediation.md` and `docs/plans/parts2_4
 | K12 | Optional MLflow server | M | K0 |
 | K13 | OpenBao vault | M | K5 |
 | K14 | Helm chart | M | K1, K3, K4, K11 |
+| K15 | Check the API key before reading an upload | S | K1, K2 |
 
 ### Lanes for parallel agents
 
@@ -64,7 +67,7 @@ Parts 1–4 are done (`docs/plans/part1_remediation.md` and `docs/plans/parts2_4
 | --- | --- | --- |
 | 0 | K0 | Merge before anything else starts. |
 | 1 | K1–K12 | All can start together. Run about four at a time; start with K1, K3, K6 and K2. |
-| 2 | K13 | After K5. |
+| 2 | K13, K15 | K13 after K5. K15 after K1 and K2. |
 | 3 | K14 | After K1, K3, K4 and K11. |
 
 ### Keeping parallel PRs from colliding
@@ -242,10 +245,12 @@ Expected overlaps, resolved by rebasing whichever PR merges second:
 - Add `alertmanager` and a small `alert-sink` webhook receiver to the `monitoring` profile in `docker-compose.yml`, and to `API_STACK_SERVICES` in `Makefile`. The sink logs alerts.
 - Add an `alerting:` section to `monitoring/prometheus/prometheus.yml` and a config at `monitoring/alertmanager/alertmanager.yml`.
 - In production, read an `alert_webhook_url` secret and give Alertmanager access to `frontend` so it can reach Slack or a similar service. An empty value falls back to the sink.
+- Export whether the API can reach Redis and Postgres as a gauge read at scrape time, as `batch_queue_depth` is, with a short timeout so that an outage can't stall the scrape.
+- Add alert rules for Redis unreachable, Postgres unreachable, and predictions not being saved (`prediction_log_failures_total`).
 
-**Tests:** extend `tests/monitoring/test_monitoring_stack.py` and add `amtool check-config` to the CI monitoring job.
+**Tests:** extend `tests/monitoring/test_monitoring_stack.py`, cover the new gauge with each dependency up and down, and add `amtool check-config` to the CI monitoring job.
 
-**Done when:** stopping the API produces a logged alert in the sink.
+**Done when:** stopping the API, Redis or Postgres each produces a logged alert in the sink.
 
 ### K10 · Scheduled backups
 
@@ -323,11 +328,26 @@ Expected overlaps, resolved by rebasing whichever PR merges second:
 
 **Done when:** the chart runs on a local kind cluster and answers a classify request.
 
+## Phase K15 — Upload authentication
+
+### K15 · Check the API key before reading an upload
+
+**Why:** FastAPI reads and parses the whole form before it runs a route's dependencies. A request with a missing or unknown key gets its 401 only after the API has read the upload, which can be 32 MB.
+
+**Change:**
+
+- Reject a missing or unknown key before the body is read on the classify, detect, similar and batch routes. Use one shared mechanism, such as a custom `APIRoute` class, that reuses the existing key lookup.
+- Keep `require_api_key` as the source of the OpenAPI security scheme. Status codes, error bodies and `X-Request-ID` stay the same.
+
+**Tests:** on each upload route, a request without a valid key gets 401 and its body is never read. A valid key still works, and 503 is still returned when no keys are configured.
+
+**Done when:** no upload route reads a request body before it has accepted the key.
+
 ## Running each PR
 
 - Name branches `prod-ready/<id>-<slug>`, for example `prod-ready/k1-api-key-roles`.
 - Test stacks under their own project name (`docker compose -p ml-dev …`), so the training catalog in the local `pgdata` volume is left alone.
-- Stop for a human review on K1, K2, K3 and K11, since they touch auth, database access or CI.
+- Stop for a human review on K1, K2, K3, K11 and K15, since they touch auth, database access or CI.
 
 ### Definition of done for every PR
 
