@@ -449,8 +449,6 @@ def test_prediction_reads_require_api_key(
     with _client() as anon:
         no_key_list = anon.get("/api/v1/catalog/predictions")
         no_key_one = anon.get(f"/api/v1/catalog/predictions/{prediction_id}")
-        datasets = anon.get("/api/v1/catalog/datasets")
-        catalog_models = anon.get("/api/v1/catalog/models")
     reset_engine()
 
     assert created.status_code == 200, created.text
@@ -460,9 +458,6 @@ def test_prediction_reads_require_api_key(
     for response in (no_key_list, no_key_one):
         assert response.status_code == 401
         assert response.json()["error"]["code"] == "unauthorized"
-    # Dataset and model catalog listings stay open.
-    assert datasets.status_code == 200
-    assert catalog_models.status_code == 200
 
 
 @pytest.mark.parametrize(

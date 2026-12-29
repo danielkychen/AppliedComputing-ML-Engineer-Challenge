@@ -24,10 +24,11 @@ make api-up
 export BASE=http://localhost:8000 API_KEY='<a key from .env>'
 ```
 
-## Authentication and tiers
+## Authentication, roles and tiers
 
 Clients send a plaintext key in the `X-API-Key` header. The API stores only
-SHA-256 hashes, each with a tier, and the tier sets the rate limit. Code:
+SHA-256 hashes, each with a role and a tier. The role sets which routes the key
+may call, and the tier sets its rate limit. Code:
 [`api/middleware/auth.py`](../../api/middleware/auth.py) and
 [`api/middleware/rate_limit.py`](../../api/middleware/rate_limit.py).
 
@@ -35,11 +36,15 @@ SHA-256 hashes, each with a tier, and the tier sets the rate limit. Code:
 
 - `GET /health` and `GET /api/v1/health`
 - `GET /api/v1/models`
-- `GET /api/v1/catalog/datasets...` and `GET /api/v1/catalog/models...` (reads)
 - `GET /api/v1/metrics`, which the gateway blocks (see [Metrics](#metrics))
 
-Every other route needs a key: classify, detect, similar, batch, catalog writes, and
-every `/api/v1/catalog/predictions` route (the prediction log is private).
+Every other route needs a key, and the key's role decides which ones it may call:
+
+| Role | Classify, detect, similar, batch | `/api/v1/catalog/...` (datasets, models, prediction log) |
+| --- | --- | --- |
+| `inference` | yes | no: 403 `forbidden`, for reads as well as writes |
+| `admin` | yes | yes |
+
 In `/docs` these routes show a lock; click **Authorize** to set the key.
 
 **Configuring keys.** Set these in `.env`; the API reads them once at startup,
@@ -47,12 +52,12 @@ so restart it after a change.
 
 | Variable | Format |
 | --- | --- |
-| `API_KEYS` | `<sha256>:<tier>` entries, comma- or newline-separated |
-| `API_KEYS_FILE` | One `<sha256>:<tier>` per line, `#` comments allowed. Not passed into Compose, because a host path does not exist in the container; use `API_KEYS` there |
-| `API_KEY` | One plaintext key, given the tier in `API_KEY_DEFAULT_TIER` (default `free`) |
+| `API_KEYS` | `<sha256>:<tier>[:<role>]` entries, comma- or newline-separated. Without a role, the key is an `inference` key |
+| `API_KEYS_FILE` | One `<sha256>:<tier>[:<role>]` per line, `#` comments allowed. Not passed into Compose, because a host path does not exist in the container; use `API_KEYS` there |
+| `API_KEY` | One plaintext key for local use, given the tier in `API_KEY_DEFAULT_TIER` (default `free`) and the role in `API_KEY_DEFAULT_ROLE` (default `admin`). If the same key is also listed as a hash, the hash entry's tier and role apply |
 
 Hash a key with `printf %s "$KEY" | sha256sum`. Tiers are `free`, `pro` and
-`internal`.
+`internal`. An unknown tier or role stops the API at startup.
 
 **Rate limits.** Each key gets its tier's limit per moving window. Counts live
 in Redis, so all API workers share them.
@@ -72,8 +77,9 @@ in Redis, so all API workers share them.
 - When Redis is down, each API worker counts in its own memory, so a key can
   make up to N times its limit with N workers.
 
-Without a valid key: 401 `unauthorized`. With no keys configured at all,
-keyed routes answer 503 `service_unavailable`.
+Without a valid key: 401 `unauthorized`. With a valid key that lacks the
+`admin` role, catalog routes answer 403 `forbidden`. With no keys configured at
+all, keyed routes answer 503 `service_unavailable`.
 
 The gateway also limits each client IP to 20 requests per second (burst 40) as
 a first line of defence. Its 429 comes from nginx, not in the API's error
@@ -90,11 +96,11 @@ format.
 | `POST /api/v1/similar` | yes | The catalog images most similar to one image |
 | `POST /api/v1/batch` | yes | Many images through one model |
 | `GET /api/v1/batch/{job_id}` | yes | Status and results of a queued batch |
-| `GET, POST /api/v1/catalog/datasets` | write | List or register datasets |
-| `GET /api/v1/catalog/datasets/{dataset_id}`, `.../by-slug/{slug}` | no | One dataset |
-| `GET /api/v1/catalog/models`, `.../{model_id}` | no | Catalog model records |
-| `POST /api/v1/catalog/models/{model_id}/alias`, `.../retire` | yes | Change a catalog record |
-| `GET, POST /api/v1/catalog/predictions`, `.../batch`, `.../{prediction_id}` | yes | Prediction log |
+| `GET, POST /api/v1/catalog/datasets` | admin | List or register datasets |
+| `GET /api/v1/catalog/datasets/{dataset_id}`, `.../by-slug/{slug}` | admin | One dataset |
+| `GET /api/v1/catalog/models`, `.../{model_id}` | admin | Catalog model records |
+| `POST /api/v1/catalog/models/{model_id}/alias`, `.../retire` | admin | Change a catalog record |
+| `GET, POST /api/v1/catalog/predictions`, `.../batch`, `.../{prediction_id}` | admin | Prediction log |
 | `GET /api/v1/metrics` | no | Prometheus metrics (internal only) |
 
 `openapi.json` has every parameter, response and example.
@@ -159,10 +165,10 @@ curl -s "$BASE/api/v1/batch" -H "X-API-Key: $API_KEY" \
   -F files=@docs/api/sample.jpg -F files=@docs/api/sample.jpg
 ```
 
-**Catalog and prediction log:**
+**Catalog and prediction log** (these need a key with the `admin` role):
 
 ```bash
-curl -s "$BASE/api/v1/catalog/models?status=active"
+curl -s "$BASE/api/v1/catalog/models?status=active" -H "X-API-Key: $API_KEY"
 ```
 
 ```bash
@@ -197,6 +203,7 @@ the prediction row, and an unexpected error's stack trace is logged under it.
 | 400 | `invalid_image` | Not a decodable image, too small or too large in pixels, empty, or a bad zip |
 | 400 | `bad_request` | A batch with no images or more than `API_MAX_BATCH_IMAGES` |
 | 401 | `unauthorized` | `X-API-Key` missing or unknown |
+| 403 | `forbidden` | The key is valid but lacks the `admin` role the catalog needs |
 | 404 | `model_not_found` | No loaded model or version matches; the message lists what is loaded |
 | 404 | `job_not_found` | Unknown batch job, or its results expired |
 | 404 | `not_found` | No catalog dataset, model or prediction with that id |

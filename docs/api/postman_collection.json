@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Applied Computing ML Catalog API",
-    "description": "Image classification, object detection and image similarity search on ONNX\nRuntime, with batch jobs, model versions, a model catalog and a prediction log.\n\n* **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,\n  datasets and catalog models, and the health check, need no key.\n* **Errors:** every error has the body\n  `{\"error\": {\"code\", \"message\", \"request_id\"}}`.\n* **Guide:** `docs/api/README.md` covers tiers and rate limits, the batch\n  flow, caching, fallbacks and model versions, with `curl` examples.\n",
+    "description": "Image classification, object detection and image similarity search on ONNX\nRuntime, with batch jobs, model versions, a model catalog and a prediction log.\n\n* **Auth:** send `X-API-Key` on routes marked with a lock. The catalog and the\n  prediction log need a key with the `admin` role. The serving model list and\n  the health check need no key.\n* **Errors:** every error has the body\n  `{\"error\": {\"code\", \"message\", \"request_id\"}}`.\n* **Guide:** `docs/api/README.md` covers key roles, tiers and rate limits, the batch\n  flow, caching, fallbacks and model versions, with `curl` examples.\n",
     "version": "0.1.0",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
@@ -569,10 +569,7 @@
                 }
               ]
             },
-            "description": "List registered datasets.",
-            "auth": {
-              "type": "noauth"
-            }
+            "description": "List registered datasets."
           },
           "event": [
             {
@@ -581,7 +578,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -628,7 +625,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 409, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 403, 409, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -669,10 +666,7 @@
                 }
               ]
             },
-            "description": "Fetch a dataset by slug and version.",
-            "auth": {
-              "type": "noauth"
-            }
+            "description": "Fetch a dataset by slug and version."
           },
           "event": [
             {
@@ -681,7 +675,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -713,10 +707,7 @@
                 }
               ]
             },
-            "description": "Fetch a dataset by id.",
-            "auth": {
-              "type": "noauth"
-            }
+            "description": "Fetch a dataset by id."
           },
           "event": [
             {
@@ -725,7 +716,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -786,10 +777,7 @@
                 }
               ]
             },
-            "description": "List registered model records.",
-            "auth": {
-              "type": "noauth"
-            }
+            "description": "List registered model records."
           },
           "event": [
             {
@@ -798,7 +786,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -830,10 +818,7 @@
                 }
               ]
             },
-            "description": "Fetch a model by id.",
-            "auth": {
-              "type": "noauth"
-            }
+            "description": "Fetch a model by id."
           },
           "event": [
             {
@@ -842,7 +827,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -898,7 +883,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -940,7 +925,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -1007,7 +992,7 @@
                 }
               ]
             },
-            "description": "List predictions newest-first. Requires ``X-API-Key``."
+            "description": "List predictions newest-first."
           },
           "event": [
             {
@@ -1016,7 +1001,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -1063,7 +1048,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -1111,7 +1096,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }
@@ -1143,7 +1128,7 @@
                 }
               ]
             },
-            "description": "Fetch one prediction by id. Requires ``X-API-Key``."
+            "description": "Fetch one prediction by id."
           },
           "event": [
             {
@@ -1152,7 +1137,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status is documented in the OpenAPI spec\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 404, 422, 429, 503]);",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 401, 403, 404, 422, 429, 503]);",
                   "});"
                 ]
               }

@@ -173,6 +173,17 @@ def test_missing_api_key_is_rejected(e2e_stack: E2EStack) -> None:
     assert response.json()["error"]["code"] == "unauthorized"
 
 
+def test_key_without_a_role_cannot_read_the_catalog(e2e_stack: E2EStack) -> None:
+    """The run's ``<hash>:<tier>`` keys serve inference, never the catalog."""
+    with e2e_stack.client() as inference:
+        response = inference.get(
+            e2e_stack.url("/api/v1/catalog/models"), timeout=REQUEST_TIMEOUT_S
+        )
+
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "forbidden"
+
+
 def test_low_tier_is_rate_limited_after_its_limit(e2e_stack: E2EStack) -> None:
     url = e2e_stack.url("/api/v1/models")
     with e2e_stack.client(tier=LIMITED_TIER) as limited:

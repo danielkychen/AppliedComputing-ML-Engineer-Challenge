@@ -14,6 +14,8 @@ from api.middleware.auth import hash_api_key
 from api.services.serving_settings import ENV_FORMAT_OVERRIDES
 from api.settings import (
     ENV_API_KEY,
+    ENV_API_KEY_DEFAULT_ROLE,
+    ENV_API_KEY_DEFAULT_TIER,
     ENV_API_KEYS,
     ENV_API_KEYS_FILE,
     ENV_CACHE_ENABLED,
@@ -24,6 +26,8 @@ from api.settings import (
     ENV_RATE_LIMIT_TIERS,
     ENV_RATE_LIMIT_WINDOW_SECONDS,
     ENV_REDIS_URL,
+    ApiKeyGrant,
+    ApiKeyRole,
     ApiSettings,
     load_api_settings,
 )
@@ -41,7 +45,8 @@ _API_ENV_VARS = (
     ENV_API_KEY,
     ENV_API_KEYS,
     ENV_API_KEYS_FILE,
-    "API_KEY_DEFAULT_TIER",
+    ENV_API_KEY_DEFAULT_TIER,
+    ENV_API_KEY_DEFAULT_ROLE,
     ENV_REDIS_URL,
     ENV_RATE_LIMIT_WINDOW_SECONDS,
     ENV_RATE_LIMIT_TIERS,
@@ -116,7 +121,7 @@ def test_settings_read_unchanged_env_names(
     assert settings.serving.intra_op_num_threads == 2
     assert settings.serving.format_overrides == {"yolov8n": "int8"}
     assert settings.upload_limits.max_image_bytes == 2048
-    assert settings.api_key_store[digest] == "pro"
+    assert settings.api_key_store[digest].tier == "pro"
     assert settings.rate_limit.redis_url == "redis://redis:6379/1"
     assert settings.rate_limit.window_seconds == 30
     assert settings.rate_limit.tier_limits["free"] == 2
@@ -131,7 +136,8 @@ def test_settings_read_unchanged_env_names(
         (ENV_MAX_IMAGE_BYTES, "0", "API_MAX_IMAGE_BYTES"),
         (ENV_RATE_LIMIT_WINDOW_SECONDS, "0", "RATE_LIMIT_WINDOW_SECONDS"),
         (ENV_RATE_LIMIT_TIERS, "gold:1", "gold"),
-        ("API_KEY_DEFAULT_TIER", "gold", "API_KEY_DEFAULT_TIER"),
+        (ENV_API_KEY_DEFAULT_TIER, "gold", "API_KEY_DEFAULT_TIER"),
+        (ENV_API_KEY_DEFAULT_ROLE, "root", "API_KEY_DEFAULT_ROLE.*'admin'"),
         (ENV_API_KEYS, "not-a-hash:free", "API_KEYS"),
         (ENV_CACHE_TTL_SECONDS, "0", "CACHE_TTL_SECONDS"),
         (ENV_CACHE_ENABLED, "maybe", "CACHE_ENABLED"),
@@ -142,6 +148,9 @@ def test_settings_read_unchanged_env_names(
         (ENV_RATE_LIMIT_TIERS, "free:0", "'free' must be positive"),
         (ENV_API_KEYS, "entry-without-tier", "Invalid API key entry"),
         (ENV_API_KEYS, f"{'a' * 64}:gold", "Unknown API key tier 'gold'"),
+        (ENV_API_KEYS, f"{'a' * 64}:free:root", "Unknown API key role 'root'"),
+        (ENV_API_KEYS, f"{'a' * 64}:free:", "Unknown API key role ''"),
+        (ENV_API_KEYS, f"{'a' * 64}:free:admin:x", "Invalid API key entry"),
     ],
 )
 def test_invalid_settings_raise_clear_error(
@@ -154,6 +163,43 @@ def test_invalid_settings_raise_clear_error(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=match):
         load_api_settings()
+
+
+@pytest.mark.parametrize(
+    ("entry", "role"),
+    [
+        ("free", ApiKeyRole.INFERENCE),
+        ("free:inference", ApiKeyRole.INFERENCE),
+        (" Free : ADMIN ", ApiKeyRole.ADMIN),
+    ],
+)
+def test_hashed_key_role_defaults_to_inference(
+    clear_api_env: None, monkeypatch: pytest.MonkeyPatch, entry: str, role: ApiKeyRole
+) -> None:
+    digest = hash_api_key("settings-key")
+    monkeypatch.setenv(ENV_API_KEYS, f"{digest}:{entry}")
+    assert load_api_settings().api_key_store == {digest: ApiKeyGrant("free", role)}
+
+
+@pytest.mark.parametrize(
+    ("value", "role"),
+    [
+        (None, ApiKeyRole.ADMIN),
+        ("", ApiKeyRole.ADMIN),
+        ("Inference", ApiKeyRole.INFERENCE),
+    ],
+)
+def test_legacy_key_role_defaults_to_admin(
+    clear_api_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str | None,
+    role: ApiKeyRole,
+) -> None:
+    monkeypatch.setenv(ENV_API_KEY, "legacy-secret")
+    if value is not None:
+        monkeypatch.setenv(ENV_API_KEY_DEFAULT_ROLE, value)
+    [grant] = load_api_settings().api_key_store.values()
+    assert grant == ApiKeyGrant("free", role)
 
 
 def test_settings_errors_do_not_show_the_api_key(
@@ -255,7 +301,7 @@ def test_lifespan_stores_settings_on_app_state(
 
     monkeypatch.setenv(ENV_MODELS_DIR, str(tmp_path / "empty-serving"))
     reset_engine()
-    with TestClient(app) as client:
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
         assert client.get("/health").status_code in {200, 503}
         stored = app.state.settings
         assert stored.serving.models_dir == tmp_path / "empty-serving"

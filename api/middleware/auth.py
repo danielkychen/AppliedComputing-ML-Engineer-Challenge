@@ -1,19 +1,24 @@
-"""API key authentication with SHA-256 hashes and tiers.
+"""API key authentication with SHA-256 hashes, tiers and roles.
 
 Keys are stored as SHA-256 hex digests mapped to a tier (``free``, ``pro``,
-or ``internal``). Sources, highest priority first when merging:
+or ``internal``), which sets the rate limit, and a role (``inference`` or
+``admin``), which sets the routes the key may call. Sources, highest priority
+first when merging:
 
-1. ``API_KEYS_FILE`` — one ``<sha256>:<tier>`` entry per line (``#`` comments
-   and blank lines allowed).
+1. ``API_KEYS_FILE`` — one ``<sha256>:<tier>[:<role>]`` entry per line (``#``
+   comments and blank lines allowed). The role defaults to ``inference``.
 2. ``API_KEYS`` — the same entries, comma- or newline-separated.
 3. ``API_KEY`` — a single plaintext key kept for backwards compatibility; it
-   is hashed at lookup time and assigned ``API_KEY_DEFAULT_TIER`` (default
-   ``free``) only when that hash is not already listed in 1 or 2.
+   is hashed when settings load and assigned ``API_KEY_DEFAULT_TIER`` (default
+   ``free``) and ``API_KEY_DEFAULT_ROLE`` (default ``admin``) only when that
+   hash is not already listed in 1 or 2.
 
-Clients still send the plaintext key in the ``X-API-Key`` header. Catalog
-writes, classify, detect and prediction-log reads return 503 when no key
-source is configured, and 401 when the header is missing or does not match a
-configured key. Dataset and model listings stay open.
+Clients send the plaintext key in the ``X-API-Key`` header. Inference and
+batch routes depend on :func:`require_api_key`; the catalog and the prediction
+log depend on :func:`require_admin`. Both answer 503 when no key source is
+configured and 401 when the header is missing or does not match a configured
+key. :func:`require_admin` also answers 403 when the key is not an admin key.
+Health and the serving model list stay open.
 
 Key sources are read once with the rest of the API settings. Changing a key
 file requires a process restart.
@@ -29,8 +34,9 @@ from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import APIKeyHeader
 
 from api.deps import get_settings
+from api.exceptions import Forbidden
 from api.openapi import API_KEY_DESCRIPTION, API_KEY_SCHEME_NAME
-from api.settings import ApiSettings, hash_api_key
+from api.settings import ApiKeyGrant, ApiKeyRole, ApiSettings, hash_api_key
 
 API_KEY_HEADER = "X-API-Key"
 
@@ -50,6 +56,7 @@ __all__ = [
     "ApiKeyIdentity",
     "api_key_header",
     "hash_api_key",
+    "require_admin",
     "require_api_key",
     "resolve_api_key",
 ]
@@ -62,21 +69,23 @@ class ApiKeyIdentity:
     Attributes:
         key_hash: SHA-256 hex digest of the presented plaintext key.
         tier: Rate-limit tier name (``free``, ``pro``, or ``internal``).
+        role: Routes the key may call.
     """
 
     key_hash: str
     tier: str
+    role: ApiKeyRole
 
 
 def resolve_api_key(
     raw_key: str | None,
-    store: Mapping[str, str],
+    store: Mapping[str, ApiKeyGrant],
 ) -> ApiKeyIdentity | None:
     """Resolve a plaintext header value to a hashed identity.
 
     Args:
         raw_key: Value from the ``X-API-Key`` header.
-        store: ``sha256_hex -> tier`` map from ``ApiSettings.api_key_store``.
+        store: ``sha256_hex -> grant`` map from ``ApiSettings.api_key_store``.
 
     Returns:
         ``ApiKeyIdentity`` when the key matches a configured hash, else
@@ -86,10 +95,10 @@ def resolve_api_key(
     if not provided:
         return None
     digest = hash_api_key(provided)
-    tier = store.get(digest)
-    if tier is None:
+    grant = store.get(digest)
+    if grant is None:
         return None
-    return ApiKeyIdentity(key_hash=digest, tier=tier)
+    return ApiKeyIdentity(key_hash=digest, tier=grant.tier, role=grant.role)
 
 
 def require_api_key(
@@ -102,6 +111,9 @@ def require_api_key(
         settings: API settings loaded at startup.
         x_api_key: Value from the ``X-API-Key`` header.
 
+    Returns:
+        The identity of the matching key.
+
     Raises:
         HTTPException: 503 when no keys are configured; 401 when the header
             is missing or does not match.
@@ -112,7 +124,7 @@ def require_api_key(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
                 "API_KEY is not configured; authenticated routes "
-                "(catalog writes, prediction reads, classify, detect) are disabled"
+                "(inference, batch, catalog, prediction log) are disabled"
             ),
         )
     identity = resolve_api_key(x_api_key, store)
@@ -121,4 +133,24 @@ def require_api_key(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing X-API-Key",
         )
+    return identity
+
+
+def require_admin(
+    identity: Annotated[ApiKeyIdentity, Depends(require_api_key)],
+) -> ApiKeyIdentity:
+    """Reject requests whose valid API key does not have the ``admin`` role.
+
+    Args:
+        identity: Key identity from :func:`require_api_key`, which has already
+            answered 401 or 503 for a request without a valid key.
+
+    Returns:
+        The identity of the admin key.
+
+    Raises:
+        Forbidden: The key has another role.
+    """
+    if identity.role is not ApiKeyRole.ADMIN:
+        raise Forbidden("This route needs an API key with the admin role")
     return identity

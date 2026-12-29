@@ -1,4 +1,7 @@
-"""Prediction log HTTP routes."""
+"""Prediction log HTTP routes.
+
+Every route needs an API key with the ``admin`` role.
+"""
 
 from __future__ import annotations
 
@@ -18,13 +21,11 @@ from fastapi import (
 from sqlmodel import Session
 
 from api.deps import get_db_session
-from api.middleware.auth import require_api_key
+from api.middleware.auth import require_admin
 from api.models import examples
 from api.models.schemas import PredictionBatchCreate, PredictionCreate
 from api.openapi import (
-    DATABASE_DISABLED,
-    KEYED_ERRORS,
-    VALIDATION_ERROR,
+    CATALOG_ERRORS,
     ErrorExample,
     error_responses,
     json_example,
@@ -40,10 +41,13 @@ from models.db.repositories.predictions import (
 )
 from models.db.tables.predictions import PredictionRead
 
-router = APIRouter(prefix="/predictions", tags=["predictions"])
+router = APIRouter(
+    prefix="/predictions",
+    tags=["predictions"],
+    dependencies=[Depends(require_admin)],
+)
 DbSession = Annotated[Session, Depends(get_db_session)]
 
-_ERRORS = (*KEYED_ERRORS, VALIDATION_ERROR, DATABASE_DISABLED)
 REFERENCE_NOT_FOUND = ErrorExample.http(
     status.HTTP_404_NOT_FOUND,
     summary="model_id or dataset_id is not in the catalog",
@@ -65,14 +69,13 @@ def _read(row: Any) -> PredictionRead:
     "",
     response_model=PredictionRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: {
             "model": PredictionRead,
             **json_example(examples.PREDICTION_READ, description=_REPLAYED),
         },
         status.HTTP_201_CREATED: json_example(examples.PREDICTION_READ),
-        **error_responses(*_ERRORS, REFERENCE_NOT_FOUND),
+        **error_responses(*CATALOG_ERRORS, REFERENCE_NOT_FOUND),
     },
 )
 def create_prediction(
@@ -118,7 +121,6 @@ def _batch_status(results: list[tuple[object, bool]]) -> int:
     "/batch",
     response_model=list[PredictionRead],
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: {
             "model": list[PredictionRead],
@@ -128,7 +130,7 @@ def _batch_status(results: list[tuple[object, bool]]) -> int:
             ),
         },
         status.HTTP_201_CREATED: json_example([examples.PREDICTION_READ]),
-        **error_responses(*_ERRORS, REFERENCE_NOT_FOUND),
+        **error_responses(*CATALOG_ERRORS, REFERENCE_NOT_FOUND),
     },
 )
 def create_predictions_batch(
@@ -171,10 +173,9 @@ def create_predictions_batch(
 @router.get(
     "",
     response_model=list[PredictionRead],
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: json_example([examples.PREDICTION_READ]),
-        **error_responses(*_ERRORS),
+        **error_responses(*CATALOG_ERRORS),
     },
 )
 def list_logged_predictions(
@@ -186,7 +187,7 @@ def list_logged_predictions(
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ) -> list[PredictionRead]:
-    """List predictions newest-first. Requires ``X-API-Key``."""
+    """List predictions newest-first."""
     try:
         rows = list_predictions(
             session,
@@ -208,17 +209,16 @@ def list_logged_predictions(
 @router.get(
     "/{prediction_id}",
     response_model=PredictionRead,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: json_example(examples.PREDICTION_READ),
-        **error_responses(*_ERRORS, PREDICTION_NOT_FOUND),
+        **error_responses(*CATALOG_ERRORS, PREDICTION_NOT_FOUND),
     },
 )
 def get_prediction(
     prediction_id: Annotated[uuid.UUID, Path(examples=[examples.PREDICTION_ID])],
     session: DbSession,
 ) -> PredictionRead:
-    """Fetch one prediction by id. Requires ``X-API-Key``."""
+    """Fetch one prediction by id."""
     try:
         row = get_prediction_by_id(session, prediction_id)
     except PredictionNotFoundError as exc:

@@ -41,12 +41,19 @@ openssl rand -hex 32 | tr -d '\n' > secrets/postgres_password
 openssl rand -hex 32 | tr -d '\n' > secrets/grafana_admin_password
 ```
 
-Choose an API key, keep it somewhere safe, and store only its hash:
+Choose an API key for your clients, keep it somewhere safe, and store only its hash:
 
 ```bash
 read -rs KEY
 printf '%s:internal\n' "$(printf %s "$KEY" | sha256sum | cut -d' ' -f1)" > secrets/api_keys
 chmod 644 secrets/*
+```
+
+This key can classify, detect, search and send batches. The catalog and the prediction log need a second key with the `admin` role. Add one if you use those routes, and don't give it to clients:
+
+```bash
+read -rs ADMIN_KEY
+printf '%s:internal:admin\n' "$(printf %s "$ADMIN_KEY" | sha256sum | cut -d' ' -f1)" >> secrets/api_keys
 ```
 
 **2. Set the options** in `.env`. For the three trained models and the similarity index, start with:
@@ -116,7 +123,7 @@ real_ip_header   X-Forwarded-For;
 
 Secrets reach the containers as files, never as environment variables:
 
-- **API keys:** the file holds hashes only. Restart `ml-api` after changing it.
+- **API keys:** the file holds hashes only, one `<sha256>:<tier>[:<role>]` per line. The role is `inference` (the default) or `admin`; see [key roles](api/README.md#authentication-roles-and-tiers). Restart `ml-api` after changing it.
 - **Postgres password:** used only when the database volume is first created. To change it later, run `ALTER ROLE` in Postgres as well as editing the file.
 - **Back up `secrets/` separately.** It isn't in git or in the database dump.
 
@@ -138,6 +145,15 @@ A worker gets 150 seconds to finish its current job before it stops (`stop_grace
 A new model version also needs its row in the production catalog. There is no command yet that copies one model across. Restoring a full dump again would replace the prediction history that production has recorded since.
 
 **New code:** run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run when the API starts, and a lock stops replicas from running them at the same time.
+
+**Upgrading from a version without key roles:** existing `<sha256>:<tier>` entries become `inference` keys. They keep working for classify, detect, similar and batch, but every `/api/v1/catalog/...` route, including reads that needed no key before, now answers them with 403. If you use a key for the catalog, add `:admin` to its line in `secrets/api_keys` before upgrading the code:
+
+```diff
+-<sha256>:internal
++<sha256>:internal:admin
+```
+
+Then run `make prod-up`. If you have already upgraded, change the line and run `prod restart ml-api`. The same applies to `API_KEYS` entries on a local stack; a plaintext `API_KEY` stays an admin key. Versions without key roles refuse to start with a three-part entry, so remove `:admin` again if you roll back to one.
 
 **Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`.
 

@@ -97,6 +97,13 @@ class InvalidRequest(APIError):
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
+class Forbidden(APIError):
+    """Raised when a valid API key lacks the role a route needs."""
+
+    code = "forbidden"
+    status_code = status.HTTP_403_FORBIDDEN
+
+
 class RateLimited(APIError):
     """Raised when a client exceeds its allowed request rate."""
 
