@@ -20,6 +20,9 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
 | `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
 | `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down` |
+| `make mlflow-up` / `make mlflow-down` | Start or stop the optional [MLflow server](ops/mlflow.md) (its data is kept) |
+| `make mlflow-db-upgrade` | Update the MLflow server's database schema after an MLflow upgrade |
+| `make mlflow-requirements` | Lock the MLflow server image's packages to the versions in `uv.lock` |
 | `make prod-bundles` | Replace the contents of the production bundles volume with your local serving bundles |
 | `make worker-image` | Build the `ml-api` image, then the worker image on top of it |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |

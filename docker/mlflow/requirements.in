@@ -1,0 +1,7 @@
+# Direct dependencies of the MLflow server image. `make mlflow-requirements`
+# locks them in requirements.txt, at the versions uv.lock has. Run it after
+# uv.lock changes the MLflow version: the server must match the client.
+mlflow
+# Drivers for the backend store (Postgres) and the artifact store (S3).
+psycopg[binary]
+boto3

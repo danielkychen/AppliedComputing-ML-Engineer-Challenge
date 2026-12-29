@@ -37,7 +37,9 @@ from models.mlflow_tracking.registry import (
 )
 from models.mlflow_tracking.settings import (
     ENV_ARTIFACT_ROOT,
+    ENV_CONFIG_PATH,
     ENV_EXPERIMENT_NAME,
+    ENV_REGISTRY_URI,
     ENV_TRACKING_URI,
     load_mlflow_settings,
 )
@@ -112,6 +114,81 @@ def test_env_overrides_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert settings.experiment_name == "env-name"
     assert str(tmp_path / "b.db") in settings.tracking_uri
     assert Path(settings.artifact_root) == (tmp_path / "b").resolve()
+
+
+@pytest.fixture
+def shipped_mlflow_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use ``configs/mlflow.yml`` without overrides from the environment."""
+    for name in (
+        ENV_TRACKING_URI,
+        ENV_ARTIFACT_ROOT,
+        ENV_CONFIG_PATH,
+        ENV_REGISTRY_URI,
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_local_store_keeps_its_default_artifact_root(shipped_mlflow_config: None):
+    settings = load_mlflow_settings(ensure_dirs=False)
+    root = Path(__file__).resolve().parents[2] / "models/mlflow/artifacts"
+    assert settings.tracking_uri.startswith("sqlite:///")
+    assert settings.artifact_root == str(root)
+    assert settings.artifact_root_uri == root.as_uri()
+
+
+@pytest.mark.parametrize("uri", ["http://localhost:5000", "HTTPS://mlflow.example"])
+def test_tracking_server_chooses_the_artifact_location(
+    uri: str, shipped_mlflow_config: None, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(ENV_TRACKING_URI, uri)
+    # Creating local directories must cope with the missing root too.
+    settings = load_mlflow_settings()
+    assert settings.artifact_root is None
+    assert settings.artifact_root_uri is None
+
+
+@pytest.mark.parametrize("source", ["env", "yaml"])
+@pytest.mark.parametrize("remote", [True, False])
+def test_explicit_artifact_root_wins(
+    source: str,
+    remote: bool,
+    shipped_mlflow_config: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    uri = "http://localhost:5000" if remote else f"sqlite:///{tmp_path / 't.db'}"
+    raw = {"tracking_uri": uri}
+    if source == "env":
+        monkeypatch.setenv(ENV_ARTIFACT_ROOT, "s3://bucket/runs")
+    else:
+        raw["artifact_root"] = "s3://bucket/runs"
+    config = tmp_path / "mlflow.yml"
+    config.write_text(yaml.dump(raw))
+    assert load_mlflow_settings(config).artifact_root_uri == "s3://bucket/runs"
+
+
+@pytest.mark.parametrize("explicit_root", [None, "s3://bucket/runs"])
+def test_configure_mlflow_passes_the_artifact_location(
+    explicit_root: str | None,
+    shipped_mlflow_config: None,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """``None`` makes the server use its own artifact store."""
+    from models.mlflow_tracking import client as client_mod
+
+    monkeypatch.setenv(ENV_TRACKING_URI, "http://localhost:5000")
+    if explicit_root:
+        monkeypatch.setenv(ENV_ARTIFACT_ROOT, explicit_root)
+    fake_client = MagicMock()
+    fake_client.get_experiment_by_name.return_value = None
+    monkeypatch.setattr(client_mod, "get_client", lambda _settings: fake_client)
+    for name in ("set_tracking_uri", "set_registry_uri", "set_experiment"):
+        monkeypatch.setattr(client_mod.mlflow, name, MagicMock())
+
+    settings = configure_mlflow()
+    fake_client.create_experiment.assert_called_once_with(
+        settings.experiment_name, artifact_location=explicit_root
+    )
 
 
 def test_configure_register_alias_and_download(mlflow_env: Path, tmp_path: Path):

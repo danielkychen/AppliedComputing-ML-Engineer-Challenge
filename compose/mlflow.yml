@@ -1,0 +1,182 @@
+# Optional MLflow server with its own Postgres and S3-compatible object store.
+#
+#   make mlflow-up
+#   export MLFLOW_TRACKING_URI=http://localhost:5000
+#
+# This is a separate stack, not a COMPOSE_EXTRAS override: it has its own
+# project name, and its service and volume names differ from those in
+# docker-compose.yml, so it can't touch the local or production stack. Relative
+# paths start at this file's directory. Settings are in
+# compose/mlflow.env.example, usage in docs/ops/mlflow.md.
+#
+# The server has no login, so it is published on 127.0.0.1 only. The database
+# and the object store have no host port. The server passes artifacts through,
+# so clients never need storage credentials.
+#
+# The default passwords are for local use. They only guard services that
+# nothing outside the `backend` network can reach.
+
+name: ml-mlflow
+
+x-service: &service
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: ${LOG_MAX_SIZE:-10m}
+      max-file: ${LOG_MAX_FILES:-5}
+
+services:
+  mlflow:
+    <<: *service
+    build:
+      context: ../docker/mlflow
+    environment:
+      # libpq reads PGPASSWORD, so the password needs no URL escaping.
+      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg://mlflow@mlflow-db:5432/mlflow
+      PGPASSWORD: ${MLFLOW_POSTGRES_PASSWORD:-mlflow}
+      MLFLOW_ARTIFACTS_DESTINATION: s3://mlflow
+      MLFLOW_S3_ENDPOINT_URL: http://mlflow-storage:8333
+      AWS_ACCESS_KEY_ID: mlflow
+      AWS_SECRET_ACCESS_KEY: ${MLFLOW_STORAGE_SECRET_KEY:-mlflow-local}
+      AWS_DEFAULT_REGION: us-east-1
+      MLFLOW_WORKERS: ${MLFLOW_WORKERS:-2}
+      # Blank keeps MLflow's own checks: the Host header must be localhost or a
+      # private address, and other origins can't send writes.
+      MLFLOW_SERVER_ALLOWED_HOSTS: ${MLFLOW_SERVER_ALLOWED_HOSTS:-}
+      MLFLOW_SERVER_CORS_ALLOWED_ORIGINS: ${MLFLOW_SERVER_CORS_ALLOWED_ORIGINS:-}
+      # Background jobs only serve MLflow's GenAI features.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      # Every artifact passes through a temporary file here. On disk, because
+      # tmpfs pages would count against the memory limit.
+      - mlflow-tmp:/tmp
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      mlflow-db:
+        condition: service_healthy
+      mlflow-storage:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4)
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # The first start creates the database schema.
+      start_period: 90s
+    deploy:
+      resources:
+        limits:
+          cpus: "${MLFLOW_CPUS:-1.0}"
+          memory: ${MLFLOW_MEMORY:-1536M}
+          pids: 256
+
+  mlflow-db:
+    <<: *service
+    image: postgres:16.16
+    # The image's own user. Starting as it needs no capabilities.
+    user: postgres
+    environment:
+      POSTGRES_USER: mlflow
+      POSTGRES_PASSWORD: ${MLFLOW_POSTGRES_PASSWORD:-mlflow}
+      POSTGRES_DB: mlflow
+    tmpfs:
+      - /var/run/postgresql:mode=1777
+      - /tmp
+    volumes:
+      - mlflow-db:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      # Over TCP: during first-time setup the server listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "mlflow", "-d", "mlflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${MLFLOW_DB_CPUS:-0.5}"
+          memory: ${MLFLOW_DB_MEMORY:-256M}
+          pids: 256
+
+  mlflow-storage:
+    <<: *service
+    image: chrislusf/seaweedfs:4.59
+    # The image's own `seaweed` user. Starting as it needs no capabilities.
+    user: "1000:1000"
+    # `mini` runs the S3 gateway and what it needs in one process, and creates
+    # the bucket. The interfaces nothing here uses are off or on loopback.
+    command:
+      - mini
+      - -dir=/data
+      - -ip=127.0.0.1
+      - -ip.bind=0.0.0.0
+      - -bucket=mlflow
+      - -admin.ui=false
+      - -admin.allowInsecureBind=false
+      - -webdav=false
+      - -mq.broker=false
+      - -vector=false
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
+      # More uploads at once wait their turn. Without a limit, a few large
+      # artifacts in parallel run this container out of memory.
+      - -s3.concurrentUploadLimitMB=64
+      - -master.telemetry=false
+    environment:
+      # The S3 gateway's only identity; requests without it are refused.
+      AWS_ACCESS_KEY_ID: mlflow
+      AWS_SECRET_ACCESS_KEY: ${MLFLOW_STORAGE_SECRET_KEY:-mlflow-local}
+    tmpfs:
+      - /tmp
+    volumes:
+      - mlflow-artifacts:/data
+    networks:
+      - backend
+    healthcheck:
+      # The S3 gateway answers and the bucket exists.
+      test:
+        - CMD-SHELL
+        - >-
+          wget -qO /dev/null http://127.0.0.1:8333/healthz
+          && wget -qO /dev/null http://127.0.0.1:8888/buckets/mlflow/
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${MLFLOW_STORAGE_CPUS:-0.5}"
+          memory: ${MLFLOW_STORAGE_MEMORY:-512M}
+          pids: 256
+
+networks:
+  # Holds the server's published port.
+  frontend:
+  # Database and object store traffic, with no route out.
+  backend:
+    internal: true
+
+volumes:
+  # Experiments, runs, metrics and the model registry.
+  mlflow-db:
+  # Artifact files.
+  mlflow-artifacts:
+  # Scratch space.
+  mlflow-tmp:
