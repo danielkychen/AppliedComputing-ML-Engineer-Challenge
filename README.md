@@ -10,7 +10,7 @@ Reviewing this against the brief? [How this answers the brief](#how-this-answers
 
 ## Quickstart
 
-Train small smoke versions of all three models, then serve one. You need [uv](https://docs.astral.sh/uv/) and Docker with Compose and Buildx.
+Train small smoke versions of all three models, then serve one. You need [uv](https://docs.astral.sh/uv/) and Docker with Compose and Buildx. To skip training, [use the trained models](#use-the-trained-models) instead.
 
 ```bash
 cp -n .env.example .env   # then set API_KEY in .env to any value
@@ -30,6 +30,55 @@ curl -s http://localhost:8000/api/v1/classify -H "X-API-Key: <your API_KEY>" \
 `make demo` downloads about 1.5 GB of datasets and runs the whole training pipeline with small settings. After the downloads, that took about 40 minutes on a two-core laptop. The smoke models are barely trained, so expect poor predictions.
 
 > **If you already have fully trained models in the catalog,** `make demo` gives its smoke models the `production_ready` alias instead. `make benchmarks` then stops and says how to restore the full versions.
+
+### Use the trained models
+
+The fully trained models are too large for the repository. Download [trained-models.zip](https://drive.google.com/file/d/1ymI263TgSe3He5FM65x96O5m1z9VBXvP/view?usp=sharing) (about 560 MB), which holds the [serving bundles](serving/README.md) for all three models, the similarity index and the model catalog. You need Docker with Compose and Buildx, and no training or datasets.
+
+Run these from the root of the repository, with the zip saved there. The restore needs an empty database. If you have already run `make demo`, `make db-init`, `make api-up` or any training job, follow [the steps for an existing catalog](#with-an-existing-catalog) instead.
+
+```bash
+cp -n .env.example .env   # then set API_KEY in .env to any value
+unzip trained-models.zip
+rm trained-models.zip
+
+make db-up
+docker compose exec -T postgres sh -c 'pg_restore --no-owner --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < serving/catalog.dump
+
+make api-up
+```
+
+The zip extracts into `serving/`:
+
+```text
+serving/
+├── catalog.dump
+└── models/
+    ├── efficientnet_b0_tiny_imagenet/2/
+    ├── efficientnet_b0_tiny_imagenet_similarity/1/
+    ├── resnet50_cifar100_head_only/3/
+    └── yolov8n_detection/2/
+```
+
+Restore the catalog before `make api-up`, which sets up the database tables when it starts. Without the catalog, classify, detect and batch return 404. Then try the API with the commands in [Using the API](#using-the-api).
+
+#### With an existing catalog
+
+These steps keep your current catalog and bundles. They extract the zip into its own folder and start a separate Compose project, `ml-trained`, with its own empty database on other ports.
+
+```bash
+cp -n .env.example .env   # then set API_KEY in .env to any value
+unzip trained-models.zip -d serving/trained
+rm trained-models.zip
+
+POSTGRES_PORT=5433 docker compose -p ml-trained up -d --wait postgres
+docker compose -p ml-trained exec -T postgres sh -c 'pg_restore --no-owner --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < serving/trained/serving/catalog.dump
+
+GATEWAY_PORT=8001 POSTGRES_PORT=5433 SERVING_MODELS_HOST_DIR=./serving/trained/serving/models \
+  docker compose -p ml-trained up -d --build --wait
+```
+
+The API is then at `http://localhost:8001`. To start it again later, repeat the last command. `docker compose -p ml-trained down` stops it and keeps its catalog.
 
 ## Architecture
 
@@ -86,7 +135,7 @@ This project answers the [ML Engineer Challenge](https://github.com/appliedcompu
 | **TensorRT** | Export code only, never built or measured: it needs an NVIDIA GPU | [Limitations](docs/technical_report.md#limitations) |
 | Validation, A/B tests, drift, regression checks | Done | [Validation](docs/technical_report.md#validation-drift-and-regression) |
 | Model cards | Done | [Model cards](docs/model_cards/) |
-| **Training scripts and model artifacts** | Scripts included; the trained model files are not | [Training guide](docs/training_guide.md) |
+| **Training scripts and model artifacts** | Scripts included; the trained serving bundles are a separate download | [Training guide](docs/training_guide.md), [trained models](#use-the-trained-models) |
 | **Part 2: API** | | |
 | All six endpoints, plus similarity search | Done | [Endpoints](docs/api/README.md#endpoints) |
 | Rate limits per tier, image validation, background jobs, model versions, fallbacks | Done | [API guide](docs/api/README.md) |
@@ -257,7 +306,7 @@ The brief left some points open. This project assumes that:
 
 ## Known limitations
 
-- **The fully trained models are not in this repository.** The quickstart trains small smoke versions instead. The scores above come from full runs, which the [training guide](docs/training_guide.md) shows how to repeat.
+- **The fully trained models are not in this repository.** Their serving bundles are a [separate download](#use-the-trained-models), and the quickstart trains small smoke versions instead. The training checkpoints and MLflow runs behind the scores above are not shared; the [training guide](docs/training_guide.md) shows how to repeat those runs.
 - **Accuracy is limited by short training.** The classifiers trained for two epochs, and YOLOv8n's score rests on 200 images.
 - **All measurements come from one laptop.** The best model format and the latency may differ on other CPUs.
 - **Scaling with replicas has not been measured.** The load test covers one API container.
