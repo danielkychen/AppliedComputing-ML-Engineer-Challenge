@@ -200,6 +200,16 @@ jobs:
             gateway.cache-from=type=gha,scope=gateway
             gateway.cache-to=type=gha,scope=gateway,mode=max
 
+      # Runs in the services' own containers, so the image versions, mounted
+      # files and variables are the ones Compose uses. Nginx is checked with
+      # and without the TLS override, since the override adds a file to it.
+      - name: Validate the Nginx and Caddy configs
+        run: |
+          docker compose run --rm --no-deps --build gateway nginx -t
+          tls="docker compose -f docker-compose.yml -f compose/tls.yml"
+          $tls run --rm --no-deps gateway nginx -t
+          $tls run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+
   e2e:
     name: End-to-end (Compose stack)
     needs: images

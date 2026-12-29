@@ -1,0 +1,35 @@
+# TLS proxy in front of the gateway (compose/tls.yml).
+#
+# Caddy obtains and renews the certificate for TLS_DOMAIN by itself: from
+# Let's Encrypt for a public name, or from its own local authority for
+# `localhost` and other internal names. It also redirects HTTP to HTTPS.
+{
+	# Changes arrive by recreating the container, so nothing needs the admin
+	# API or an autosaved copy of this file.
+	admin off
+	persist_config off
+
+	# The container has no trust store worth installing the local root into.
+	skip_install_trust
+}
+
+# The port is the published one, so that redirects and the HTTP/3 advert
+# (Alt-Svc) name a port that clients can reach.
+{$TLS_DOMAIN}:{$TLS_HTTPS_PORT} {
+	# No trusted_proxies: Caddy then discards the client's own X-Forwarded-*
+	# headers and writes the address and scheme it saw. The gateway relies on
+	# this for its per-IP limit.
+	reverse_proxy gateway:80 {
+		transport http {
+			# Below the gateway's 65s keepalive_timeout, so Caddy does not
+			# reuse a connection that Nginx is closing.
+			keepalive 60s
+		}
+	}
+}
+
+# Container health check only; not reachable from other containers.
+http://127.0.0.1:2019 {
+	bind 127.0.0.1
+	respond /health 200
+}
