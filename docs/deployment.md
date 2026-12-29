@@ -42,12 +42,19 @@ openssl rand -hex 32 | tr -d '\n' > secrets/app_db_password
 openssl rand -hex 32 | tr -d '\n' > secrets/grafana_admin_password
 ```
 
-Choose an API key, keep it somewhere safe, and store only its hash:
+Choose an API key for your clients, keep it somewhere safe, and store only its hash:
 
 ```bash
 read -rs KEY
 printf '%s:internal\n' "$(printf %s "$KEY" | sha256sum | cut -d' ' -f1)" > secrets/api_keys
 chmod 644 secrets/*
+```
+
+This key can classify, detect, search and send batches. The catalog and the prediction log need a second key with the `admin` role. Add one if you use those routes, and don't give it to clients:
+
+```bash
+read -rs ADMIN_KEY
+printf '%s:internal:admin\n' "$(printf %s "$ADMIN_KEY" | sha256sum | cut -d' ' -f1)" >> secrets/api_keys
 ```
 
 **2. Set the options** in `.env`. For the three trained models and the similarity index, start with:
@@ -129,7 +136,7 @@ The API also ignores the forwarded scheme until it trusts the gateway, so the li
 
 Secrets reach the containers as files, never as environment variables:
 
-- **API keys:** the file holds hashes only. Restart `ml-api` after changing it.
+- **API keys:** the file holds hashes only, one `<sha256>:<tier>[:<role>]` per line. The role is `inference` (the default) or `admin`; see [key roles](api/README.md#authentication-roles-and-tiers). Restart `ml-api` after changing it.
 - **Database owner's password** (`postgres_password`): used only when the database volume is first created. To change it later, run `ALTER ROLE` in Postgres as well as editing the file.
 - **App role's password** (`app_db_password`): applied on every `make prod-up`. To change it, edit the file, run `make prod-up`, then [restart the API replicas and the workers](#update-a-model-or-the-code) so they read the new one.
 - **Back up `secrets/` separately.** It isn't in git or in the database dump.
@@ -138,7 +145,7 @@ Secrets reach the containers as files, never as environment variables:
 
 | Role | Used by | Can |
 | --- | --- | --- |
-| Owner (`POSTGRES_USER`) | Postgres itself and the `migrate` container | Everything |
+| Owner (`POSTGRES_USER`) | Postgres itself, the `migrate` container and the catalog import in `make prod-transfer` | Everything |
 | App role (`POSTGRES_APP_USER`) | API and workers | Read the catalog tables it serves from, add datasets and predictions, and change a model's alias and status |
 
 The app role can't create or alter tables, or delete rows. The exact list is `APP_ROLE_GRANTS` in [`models/db/roles.py`](../models/db/roles.py), and every `migrate` run resets the role to it, so grants made by hand don't last.
@@ -147,10 +154,34 @@ If the schema isn't at the version the code needs, the API refuses to start and 
 
 ## Update a model or the code
 
-**New bundles:** bundles load at startup, so copy them and restart one replica at a time. Wait until `prod ps` shows the first as healthy before restarting the next.
+**One new model version:** this copies its bundle and its catalog rows from the local stack into production. `MODEL` and `VERSION` are the two folder names under `serving/models/`.
 
 ```bash
-make prod-bundles
+make prod-transfer MODEL=<name> VERSION=<version>
+```
+
+- **What it adds:** the model, with the datasets, files, training runs, jobs and evaluations behind it. Rows that production already has are reused, and predictions are neither copied nor changed.
+- **Alias:** if the model is `production_ready` or `challenger` in the training database, that alias moves to it in production too. `production_ready` needs a passing evaluation. A similarity bundle brings in its embedder's rows but leaves the aliases alone.
+- **Conflicts:** if production has different data for the same model or dataset version, the command names the difference and stops before it changes anything.
+- **Order:** the bundle is copied before the rows, so an alias never points at a missing bundle. The rows go in as one transaction. If that last step fails, run the command again before you restart the API.
+
+To only look at what would be copied, write the catalog rows to a file:
+
+```bash
+uv run python -m models.db.transfer export --bundle serving/models/<name>/<version> --output model.json
+```
+
+**Every bundle at once:** `make prod-bundles` replaces the whole volume with your local bundles. It doesn't touch the catalog.
+
+**Restart to load the change:** bundles load at startup, and neither command restarts anything. `make prod-transfer` ends by printing the short way, which restarts all replicas together:
+
+```bash
+prod restart ml-api worker
+```
+
+To avoid an interruption, restart one replica at a time. Wait until `prod ps` shows the first as healthy before restarting the next.
+
+```bash
 docker restart ml-prod-ml-api-1
 docker restart ml-prod-ml-api-2
 prod restart worker
@@ -159,8 +190,6 @@ prod restart worker
 In a test under steady traffic, restarting the API replicas this way lost none of 760 requests.
 
 A worker gets 150 seconds to finish its current job before it stops (`stop_grace_period`), so restarting it can take that long.
-
-A new model version also needs its row in the production catalog. There is no command yet that copies one model across. Restoring a full dump again would replace the prediction history that production has recorded since.
 
 **New code:** run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run once, in the `migrate` container, before the new API and worker containers start.
 
@@ -172,6 +201,15 @@ chmod 644 secrets/app_db_password
 ```
 
 The existing data stays in place. `migrate` creates the role in the database you already have, and the API and the workers switch to it.
+
+**Upgrading from a version without key roles:** existing `<sha256>:<tier>` entries become `inference` keys. They keep working for classify, detect, similar and batch, but every `/api/v1/catalog/...` route, including reads that needed no key before, now answers them with 403. If you use a key for the catalog, add `:admin` to its line in `secrets/api_keys` before upgrading the code:
+
+```diff
+-<sha256>:internal
++<sha256>:internal:admin
+```
+
+Then run `make prod-up`. If you have already upgraded, change the line and run `prod restart ml-api`. The same applies to `API_KEYS` entries on a local stack; a plaintext `API_KEY` stays an admin key. Versions without key roles refuse to start with a three-part entry, so remove `:admin` again if you roll back to one.
 
 **Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`.
 
@@ -257,13 +295,22 @@ Nothing here has been built or tested; it shows how the pieces carry over.
 | Bundles | `ml-serving-bundles` volume | Rebuild them, or copy `serving/models/` |
 | Secrets | `secrets/` | Keep a copy in a password manager |
 
-Dump the production database:
+For daily dumps, add the optional backup service to the stack:
+
+```bash
+COMPOSE_EXTRAS=backup make prod-up
+make backup-verify STACK=prod
+```
+
+It keeps the last 7 dumps, and the second command checks that the newest one can be restored. The dumps are in a volume **on the same host**, so they aren't an off-site backup until you also turn on the upload to object storage. [Scheduled backups](ops/backup.md) covers the upload, the settings and how to restore.
+
+To take a single dump without the service:
 
 ```bash
 prod exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/ml-backups/"ml-prod-$(date +%F).dump"
 ```
 
-To restore, start with an empty database volume and use the `pg_restore` command from step 4 of [Deploy](#deploy), then run `make prod-up`. The dump holds the app role's permissions but not the role itself, so `--no-acl` skips them and `migrate` sets them again. Test a restore before you need one.
+**A restore replaces the data in the database.** Test one before you need it.
 
 ## Monitoring
 
@@ -292,5 +339,5 @@ Start the stack with `COMPOSE_PROFILES=monitoring`. Prometheus scrapes every API
 ## Known limits
 
 - The full production stack has been run with the real models, but not load-tested. The measured numbers come from one API replica.
-- There is no rolling update, and no command to copy a single model into the production catalog.
+- There is no rolling update.
 - Redis, Postgres and the gateway each run as a single copy.

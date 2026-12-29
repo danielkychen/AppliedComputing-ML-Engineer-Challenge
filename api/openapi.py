@@ -24,6 +24,7 @@ from api.exceptions import (
     APIError,
     BatchUnavailable,
     ErrorResponse,
+    Forbidden,
     InvalidImage,
     InvalidRequest,
     JobNotFound,
@@ -41,18 +42,20 @@ API_DESCRIPTION = """\
 Image classification, object detection and image similarity search on ONNX
 Runtime, with batch jobs, model versions, a model catalog and a prediction log.
 
-* **Auth:** send `X-API-Key` on routes marked with a lock. Listing models,
-  datasets and catalog models, and the health check, need no key.
+* **Auth:** send `X-API-Key` on routes marked with a lock. The catalog and the
+  prediction log need a key with the `admin` role. The serving model list and
+  the health check need no key.
 * **Errors:** every error has the body
   `{"error": {"code", "message", "request_id"}}`.
-* **Guide:** `docs/api/README.md` covers tiers and rate limits, the batch
+* **Guide:** `docs/api/README.md` covers key roles, tiers and rate limits, the batch
   flow, caching, fallbacks and model versions, with `curl` examples.
 """
 
 API_KEY_SCHEME_NAME = "ApiKey"
 API_KEY_DESCRIPTION = (
     "Plaintext API key. The server stores SHA-256 hashes, each with a tier "
-    "(free, pro or internal) that sets the rate limit."
+    "(free, pro or internal) that sets the rate limit and a role (inference "
+    "or admin) that sets the routes it may call."
 )
 
 # Tag order sets the section order in /docs and the folder order in Postman.
@@ -73,9 +76,15 @@ TAGS_METADATA: list[dict[str, str]] = [
             "on the Celery worker."
         ),
     },
-    {"name": "datasets", "description": "Datasets in the operational catalog."},
-    {"name": "catalog models", "description": "Model records in the catalog."},
-    {"name": "predictions", "description": "The prediction log."},
+    {
+        "name": "datasets",
+        "description": "Datasets in the operational catalog. Needs an admin key.",
+    },
+    {
+        "name": "catalog models",
+        "description": "Model records in the catalog. Needs an admin key.",
+    },
+    {"name": "predictions", "description": "The prediction log. Needs an admin key."},
     {
         "name": "monitoring",
         "description": (
@@ -164,13 +173,18 @@ UNAUTHORIZED = ErrorExample.http(
     summary="X-API-Key is missing or unknown",
     message="Invalid or missing X-API-Key",
 )
+FORBIDDEN = ErrorExample.of(
+    Forbidden,
+    summary="The key is valid but does not have the admin role",
+    message="This route needs an API key with the admin role",
+)
 API_KEYS_NOT_CONFIGURED = ErrorExample.http(
     status.HTTP_503_SERVICE_UNAVAILABLE,
     name="api_keys_not_configured",
     summary="The server has no API keys configured",
     message=(
         "API_KEY is not configured; authenticated routes "
-        "(catalog writes, prediction reads, classify, detect) are disabled"
+        "(inference, batch, catalog, prediction log) are disabled"
     ),
 )
 RATE_LIMITED = ErrorExample.of(
@@ -294,6 +308,13 @@ KEYED_ERRORS: tuple[ErrorExample, ...] = (
     UNAUTHORIZED,
     RATE_LIMITED,
     API_KEYS_NOT_CONFIGURED,
+)
+# Errors every catalog and prediction-log route can return.
+CATALOG_ERRORS: tuple[ErrorExample, ...] = (
+    *KEYED_ERRORS,
+    FORBIDDEN,
+    VALIDATION_ERROR,
+    DATABASE_DISABLED,
 )
 INFERENCE_ERRORS: tuple[ErrorExample, ...] = (
     *KEYED_ERRORS,

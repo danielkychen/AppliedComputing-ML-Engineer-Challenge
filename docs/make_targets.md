@@ -19,11 +19,14 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
 | `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
 | `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
-| `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down` |
+| `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down`; [`backup`](ops/backup.md) adds scheduled dumps |
+| `make backup-now` | Dump the catalog database into the `backups` volume (`STACK=prod` for production; the [backup service](ops/backup.md) must be running) |
+| `make backup-verify` | Restore the newest dump into a scratch database, check it and drop it (`STACK=prod` for production) |
 | `make mlflow-up` / `make mlflow-down` | Start or stop the optional [MLflow server](ops/mlflow.md) (its data is kept) |
 | `make mlflow-db-upgrade` | Update the MLflow server's database schema after an MLflow upgrade |
 | `make mlflow-requirements` | Lock the MLflow server image's packages to the versions in `uv.lock` |
 | `make prod-bundles` | Replace the contents of the production bundles volume with your local serving bundles |
+| `make prod-transfer MODEL=... VERSION=...` | Copy one model version into production: its bundle and its catalog rows ([details](deployment.md#update-a-model-or-the-code)) |
 | `make worker-image` | Build the `ml-api` image, then the worker image on top of it |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
 | `make tests` | Run the unit pytest suite with coverage for `models` and `api` |

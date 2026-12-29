@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Self
@@ -44,6 +45,7 @@ ENV_API_KEY = "API_KEY"
 ENV_API_KEYS = "API_KEYS"
 ENV_API_KEYS_FILE = "API_KEYS_FILE"
 ENV_API_KEY_DEFAULT_TIER = "API_KEY_DEFAULT_TIER"
+ENV_API_KEY_DEFAULT_ROLE = "API_KEY_DEFAULT_ROLE"
 ENV_REDIS_URL = "REDIS_URL"
 ENV_RATE_LIMIT_WINDOW_SECONDS = "RATE_LIMIT_WINDOW_SECONDS"
 ENV_RATE_LIMIT_TIERS = "RATE_LIMIT_TIERS"
@@ -61,6 +63,31 @@ DEFAULT_TIER_LIMITS: dict[str, int] = {
 DEFAULT_CACHE_TTL_SECONDS = 3600
 
 
+class ApiKeyRole(StrEnum):
+    """What an API key may call.
+
+    Attributes:
+        INFERENCE: Classify, detect, similarity search and batch jobs.
+        ADMIN: Everything, including the catalog and the prediction log.
+    """
+
+    INFERENCE = "inference"
+    ADMIN = "admin"
+
+
+@dataclass(frozen=True)
+class ApiKeyGrant:
+    """What a configured API key is given.
+
+    Attributes:
+        tier: Rate-limit tier name (``free``, ``pro``, or ``internal``).
+        role: Routes the key may call.
+    """
+
+    tier: str
+    role: ApiKeyRole
+
+
 def hash_api_key(raw_key: str) -> str:
     """Return the SHA-256 hex digest of a plaintext API key.
 
@@ -73,25 +100,29 @@ def hash_api_key(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
-def parse_key_entry(entry: str, *, source: str) -> tuple[str, str]:
-    """Parse a single ``<sha256>:<tier>`` mapping.
+def parse_key_entry(entry: str, *, source: str) -> tuple[str, ApiKeyGrant]:
+    """Parse a single ``<sha256>:<tier>[:<role>]`` mapping.
+
+    An entry without a role is an ``inference`` key.
 
     Args:
         entry: One key mapping string.
         source: Label used in validation errors.
 
     Returns:
-        ``(sha256_hex, tier)``.
+        ``(sha256_hex, grant)``.
 
     Raises:
-        ValueError: When the entry shape or tier is invalid.
+        ValueError: When the entry shape, tier or role is invalid.
     """
-    text = entry.strip()
-    if not text or ":" not in text:
-        raise ValueError(f"Invalid API key entry in {source}: {entry!r}")
-    digest, _, tier = text.partition(":")
-    digest = digest.strip().lower()
-    tier = tier.strip().lower()
+    fields = [field.strip().lower() for field in entry.split(":")]
+    if len(fields) not in (2, 3):
+        raise ValueError(
+            f"Invalid API key entry in {source}: {entry!r}; "
+            "expected <sha256>:<tier>[:<role>]"
+        )
+    digest, tier = fields[:2]
+    role = fields[2] if len(fields) == 3 else ApiKeyRole.INFERENCE
     if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
         raise ValueError(
             f"API key hash in {source} must be a 64-char SHA-256 hex digest"
@@ -101,27 +132,32 @@ def parse_key_entry(entry: str, *, source: str) -> tuple[str, str]:
             f"Unknown API key tier {tier!r} in {source}; "
             f"expected one of {sorted(KNOWN_TIERS)}"
         )
-    return digest, tier
+    if role not in ApiKeyRole:
+        raise ValueError(
+            f"Unknown API key role {role!r} in {source}; "
+            f"expected one of {[known.value for known in ApiKeyRole]}"
+        )
+    return digest, ApiKeyGrant(tier=tier, role=ApiKeyRole(role))
 
 
-def parse_key_entries(text: str, *, source: str) -> dict[str, str]:
-    """Parse ``hash:tier`` entries from a multi-line or comma-separated blob.
+def parse_key_entries(text: str, *, source: str) -> dict[str, ApiKeyGrant]:
+    """Parse ``hash:tier[:role]`` entries from a multi-line or comma-separated blob.
 
     Args:
         text: Raw ``API_KEYS`` value or key-file contents.
         source: Label used in validation errors.
 
     Returns:
-        Mapping of key hashes to tier names.
+        Mapping of key hashes to their tier and role.
     """
-    mapping: dict[str, str] = {}
+    mapping: dict[str, ApiKeyGrant] = {}
     normalized = text.replace(",", "\n")
     for line_no, raw_line in enumerate(normalized.splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        digest, tier = parse_key_entry(line, source=f"{source}:{line_no}")
-        mapping[digest] = tier
+        digest, grant = parse_key_entry(line, source=f"{source}:{line_no}")
+        mapping[digest] = grant
     return mapping
 
 
@@ -171,9 +207,9 @@ def build_api_key_store(
     api_key: str | None,
     api_keys: str | None,
     api_keys_file: str | None,
-    default_tier: str,
-) -> dict[str, str]:
-    """Build the ``sha256_hex -> tier`` map from configured key sources.
+    default_grant: ApiKeyGrant,
+) -> dict[str, ApiKeyGrant]:
+    """Build the ``sha256_hex -> grant`` map from configured key sources.
 
     File entries override ``API_KEYS``. The legacy plaintext ``API_KEY``
     fills a hash only when that digest is not already listed.
@@ -182,16 +218,16 @@ def build_api_key_store(
         api_key: Optional legacy plaintext key.
         api_keys: Optional hashed key blob.
         api_keys_file: Optional path to a hashed key file.
-        default_tier: Tier assigned to the legacy key.
+        default_grant: Tier and role assigned to the legacy key.
 
     Returns:
-        Mapping of key hashes to tier names.
+        Mapping of key hashes to their tier and role.
 
     Raises:
         ValueError: A configured entry is malformed.
         FileNotFoundError: ``API_KEYS_FILE`` is set but missing.
     """
-    mapping: dict[str, str] = {}
+    mapping: dict[str, ApiKeyGrant] = {}
     if api_keys and api_keys.strip():
         mapping.update(parse_key_entries(api_keys, source=ENV_API_KEYS))
     file_path = (api_keys_file or "").strip()
@@ -202,7 +238,7 @@ def build_api_key_store(
         mapping.update(parse_key_entries(path.read_text(), source=str(path)))
     legacy = (api_key or "").strip()
     if legacy:
-        mapping.setdefault(hash_api_key(legacy), default_tier)
+        mapping.setdefault(hash_api_key(legacy), default_grant)
     return mapping
 
 
@@ -295,6 +331,7 @@ class ApiSettings(BaseSettings):
     api_keys: str = ""
     api_keys_file: str = ""
     api_key_default_tier: str = DEFAULT_TIER
+    api_key_default_role: ApiKeyRole = ApiKeyRole.ADMIN
 
     redis_url: str = DEFAULT_REDIS_URL
     rate_limit_window_seconds: PositiveInt = 60
@@ -310,7 +347,7 @@ class ApiSettings(BaseSettings):
 
     _format_overrides: dict[str, str] = PrivateAttr(default_factory=dict)
     _version_pins: dict[str, str] = PrivateAttr(default_factory=dict)
-    _api_key_store: dict[str, str] = PrivateAttr(default_factory=dict)
+    _api_key_store: dict[str, ApiKeyGrant] = PrivateAttr(default_factory=dict)
     _tier_limits: dict[str, int] = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="before")
@@ -341,6 +378,11 @@ class ApiSettings(BaseSettings):
             raise ValueError(f"unknown tier; expected one of {sorted(KNOWN_TIERS)}")
         return tier
 
+    @field_validator("api_key_default_role", mode="before")
+    @classmethod
+    def _default_role(cls, value: Any) -> str:
+        return str(value).lower()
+
     @model_validator(mode="after")
     def _parse_derived(self) -> Self:
         """Parse overrides, key sources and tier limits after field validation."""
@@ -353,7 +395,9 @@ class ApiSettings(BaseSettings):
             api_key=self.api_key,
             api_keys=self.api_keys,
             api_keys_file=self.api_keys_file,
-            default_tier=self.api_key_default_tier,
+            default_grant=ApiKeyGrant(
+                tier=self.api_key_default_tier, role=self.api_key_default_role
+            ),
         )
         return self
 
@@ -417,8 +461,8 @@ class ApiSettings(BaseSettings):
         )
 
     @property
-    def api_key_store(self) -> Mapping[str, str]:
-        """Return the loaded ``sha256_hex -> tier`` key map."""
+    def api_key_store(self) -> Mapping[str, ApiKeyGrant]:
+        """Return the loaded ``sha256_hex -> grant`` key map."""
         return MappingProxyType(self._api_key_store)
 
     @property

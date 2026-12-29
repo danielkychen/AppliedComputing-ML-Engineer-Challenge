@@ -540,7 +540,7 @@ def test_api_disabled_when_database_disabled(
 
     from api.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"X-API-Key": "test-api-key"}) as client:
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["database"] == "disabled"

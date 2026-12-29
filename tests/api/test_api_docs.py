@@ -127,18 +127,17 @@ def test_keyed_routes_declare_the_api_key_scheme(spec: dict[str, Any]) -> None:
     }
     assert ("post", "/api/v1/classify") in keyed
     assert ("post", "/api/v1/similar") in keyed
-    assert ("get", "/api/v1/catalog/predictions") in keyed
-    # Listings and health stay open by design.
-    for open_route in [
-        ("get", "/api/v1/models"),
-        ("get", "/api/v1/health"),
-        ("get", "/api/v1/catalog/datasets"),
-        ("get", "/api/v1/catalog/models"),
-    ]:
+    # The serving model list and health stay open by design.
+    for open_route in [("get", "/api/v1/models"), ("get", "/api/v1/health")]:
         assert open_route not in keyed
-    # A keyed route still answers 401 without a key and documents it.
-    for method, path in keyed:
-        assert "401" in spec["paths"][path][method]["responses"]
+    # A keyed route still answers 401 without a key and documents it. Only
+    # catalog routes, all of them keyed, also document the 403 for the role.
+    for method, path, op in _operations(spec):
+        in_catalog = path.startswith("/api/v1/catalog/")
+        assert (method, path) in keyed or not in_catalog
+        if (method, path) in keyed:
+            assert "401" in op["responses"]
+            assert ("403" in op["responses"]) == in_catalog, (method, path)
 
 
 @pytest.mark.parametrize(
