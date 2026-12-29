@@ -28,9 +28,10 @@ services:
     tmpfs:
       - /tmp:size=1m
     volumes:
-      # Dumps, not a live data directory. A new volume takes its owner from the
-      # image, and this is the image's one volume path that the postgres user
-      # owns, so nothing has to start as root to chown it.
+      # Dumps, not a live data directory. While a volume is empty, Docker gives
+      # it the owner of the image's directory at the mount path, even if another
+      # container mounted it first. The postgres user owns this directory, so
+      # nothing has to start as root to chown it.
       - backups:/var/lib/postgresql/data
     configs:
       - source: backup-script

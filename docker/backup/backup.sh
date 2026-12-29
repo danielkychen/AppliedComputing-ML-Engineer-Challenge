@@ -10,7 +10,7 @@
 # from libpq's own PG* variables. POSTGRES_PASSWORD_FILE names a file with the
 # password (production); without it, libpq reads PGPASSWORD (local stack).
 set -euo pipefail
-shopt -s inherit_errexit nullglob
+shopt -s inherit_errexit
 umask 077
 
 # Fixed on purpose: `verify` drops this database, so its name must never come
@@ -86,17 +86,24 @@ take_lock() {
   flock 9
 }
 
-# Prints finished dumps, oldest first: their names sort by time.
+# Prints finished dumps, oldest first. A dump from the future was written
+# before the clock was set back, so it is older than any dump since then.
 list_dumps() {
-  local dumps=("$BACKUP_DIR"/catalog-????????T??????Z.dump)
-  ((${#dumps[@]} == 0)) || printf '%s\n' "${dumps[@]}"
+  local now
+  now=$(date +%s.%N)
+  find "$BACKUP_DIR" -maxdepth 1 -name 'catalog-????????T??????Z.dump' \
+    -printf '%T@ %p\n' |
+    awk -v now="$now" '{ print ($1 <= now), $0 }' |
+    sort -k1,1n -k2,2n |
+    cut -d ' ' -f 3-
 }
 
 newest_dump() {
   list_dumps | tail -n 1
 }
 
-# Prints the age of the newest dump in seconds, or nothing without a dump.
+# Prints the age of the newest dump in seconds, or nothing without a dump. The
+# age is negative only if every dump is from the future.
 newest_dump_age() {
   local dump
   dump=$(newest_dump)
@@ -115,7 +122,7 @@ require_tables() {
 delete_old_dumps() {
   local new_dump=$1 dump
   list_dumps | head -n "-$BACKUP_KEEP" | while IFS= read -r dump; do
-    # After the clock moves back, the new dump's name can sort first.
+    # The clock may have moved back while the new dump was being written.
     [[ $dump != "$new_dump" ]] || continue
     rm -f -- "$dump"
     log "deleted old dump ${dump##*/}"
@@ -170,10 +177,8 @@ verify_dump() {
 seconds_until_due() {
   local age
   age=$(newest_dump_age)
-  if [[ -z $age ]] || ((age >= BACKUP_INTERVAL_SECONDS)); then
+  if [[ -z $age ]] || ((age < 0 || age >= BACKUP_INTERVAL_SECONDS)); then
     echo 0
-  elif ((age < 0)); then # The clock moved back.
-    echo "$BACKUP_INTERVAL_SECONDS"
   else
     echo $((BACKUP_INTERVAL_SECONDS - age))
   fi
@@ -209,6 +214,7 @@ check_health() {
   local age
   age=$(newest_dump_age)
   [[ -n $age ]] || die "there is no dump yet"
+  ((age >= 0)) || die "every dump is from the future: the clock was set back"
   ((age <= BACKUP_INTERVAL_SECONDS * 3 / 2)) || die "the newest dump is $age s old"
 }
 

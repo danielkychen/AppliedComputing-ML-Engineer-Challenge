@@ -204,7 +204,11 @@ _STUBS = {
     "pg_dump": """\
 env >"$STUB_LOG.env"
 [[ -z ${PGPASSFILE:-} ]] || cp "$PGPASSFILE" "$STUB_LOG.pgpass"
-for arg in "$@"; do [[ $arg != --file=* ]] || echo archive >"${arg#--file=}"; done
+for arg in "$@"; do
+  [[ $arg == --file=* ]] || continue
+  echo archive >"${arg#--file=}"
+  touch --date="${DUMP_DATE:-now}" "${arg#--file=}"
+done
 [[ -z ${!fail:-} ]] || { echo "pg_dump: error: no connection" >&2; exit 1; }
 """,
     "pg_restore": """\
@@ -406,12 +410,45 @@ def test_now_keeps_only_the_newest_dumps(runner: ScriptRunner) -> None:
     assert {"notes.txt", "catalog-by-hand.dump"} <= set(runner.names())
 
 
-def test_new_dump_survives_a_clock_that_moved_back(runner: ScriptRunner) -> None:
-    runner.env["BACKUP_KEEP"] = "1"
-    runner.add_dump("29990101T000000Z")
+def test_dumps_from_before_a_clock_change_count_as_the_oldest(
+    runner: ScriptRunner,
+) -> None:
+    """A dump dated in the future must not outlive or hide the ones after it."""
+    future = runner.add_dump("29990101T000000Z", age_seconds=-90000)
+    older = runner.add_dump("20260101T000000Z", age_seconds=7200)
+    newer = runner.add_dump("20260102T000000Z", age_seconds=5000)
+    assert runner.run("verify").returncode == 0
+    assert runner.calls("pg_restore")[0][2].endswith(str(newer))
+
     result = runner.run("now")
     assert result.returncode == 0, result.stderr
-    assert any((runner.dumps / n).read_text() == "archive\n" for n in runner.names())
+    assert not future.exists()
+    assert not older.exists()
+    assert newer.exists()
+    assert len(runner.names()) == 2
+
+
+def test_schedule_resumes_when_every_dump_is_from_the_future(
+    runner: ScriptRunner,
+) -> None:
+    runner.add_dump("29990101T000000Z", age_seconds=-90000)
+    result = runner.run("health")
+    assert result.returncode != 0
+    assert "from the future" in result.stderr
+    runner.run_schedule(lambda: bool(runner.calls("sleep")))
+    assert len(runner.calls("pg_dump")) == 1
+    assert runner.run("health").returncode == 0
+
+
+def test_new_dump_survives_a_clock_that_moves_back_meanwhile(
+    runner: ScriptRunner,
+) -> None:
+    runner.env |= {"BACKUP_KEEP": "1", "DUMP_DATE": "+1 day"}
+    runner.add_dump("20260101T000000Z", age_seconds=60)
+    result = runner.run("now")
+    assert result.returncode == 0, result.stderr
+    contents = [(runner.dumps / name).read_text() for name in runner.names()]
+    assert "archive\n" in contents
 
 
 @pytest.mark.parametrize("failure", ["pg_dump", "list", "no tables"])
