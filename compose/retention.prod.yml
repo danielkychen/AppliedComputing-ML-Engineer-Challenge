@@ -1,0 +1,12 @@
+# Production settings for compose/retention.yml. The Makefile adds this file
+# after it on the production stack only, because the `postgres_password` secret
+# exists only there (docker-compose.prod.yml).
+
+services:
+  retention:
+    restart: always
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}@postgres:5432/${POSTGRES_DB:-mlops}
+      DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password

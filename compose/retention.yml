@@ -1,0 +1,73 @@
+# Optional override: deletes predictions older than PREDICTION_RETENTION_DAYS
+# from the catalog database, once a day (docs/ops/retention.md).
+#
+#   COMPOSE_EXTRAS=retention make prod-up   # production, with compose/retention.prod.yml
+#   COMPOSE_EXTRAS=retention make api-up    # local stack: read the warning below
+#
+# WARNING: the local stack shares its database with the Part 1 training
+# catalog, prediction history included. PREDICTION_RETENTION_DAYS therefore has
+# no default, and the service refuses to start without it.
+#
+# On its own this file fits the local stack, whose password is an environment
+# value. compose/retention.prod.yml swaps it for the production secret.
+#
+# The service follows the production rules on both stacks: no bind mounts, a
+# read-only root, no capabilities, rotated logs and resource limits.
+
+services:
+  retention:
+    restart: unless-stopped
+    # The same image as ml-api, so the command matches the schema.
+    build:
+      context: .
+      dockerfile: docker/ml-api/Dockerfile
+    init: true
+    entrypoint: ["bash", "/usr/local/bin/retention.sh"]
+    command: ["schedule"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=1m
+    configs:
+      - source: retention-script
+        target: /usr/local/bin/retention.sh
+    environment:
+      # The database owner: the role that the API uses in production can't
+      # delete rows.
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}:${POSTGRES_PASSWORD:-mlops}@postgres:5432/${POSTGRES_DB:-mlops}
+      # Blank when unset, which the script refuses. Failing here instead would
+      # also stop `make prod-down`.
+      PREDICTION_RETENTION_DAYS: ${PREDICTION_RETENTION_DAYS:-}
+      PREDICTION_RETENTION_INTERVAL_SECONDS: ${PREDICTION_RETENTION_INTERVAL_SECONDS:-86400}
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Healthy only once the schema exists, so the first run finds its table.
+      ml-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "/usr/local/bin/retention.sh", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # The first run, which may have years of rows to delete.
+      start_period: 2m
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-10m}
+        max-file: ${LOG_MAX_FILES:-5}
+    deploy:
+      resources:
+        limits:
+          cpus: "${RETENTION_CPUS:-0.25}"
+          memory: ${RETENTION_MEMORY:-256M}
+          pids: 64
+
+configs:
+  retention-script:
+    file: ./docker/retention/retention.sh

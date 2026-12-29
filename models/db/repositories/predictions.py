@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy import delete, func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -15,6 +16,9 @@ from models.db.tables.predictions import (
     Prediction,
     PredictionCreate,
 )
+
+# Rows that one transaction of ``delete_predictions_before`` removes.
+DELETE_BATCH_SIZE = 5000
 
 
 class PredictionNotFoundError(LookupError):
@@ -260,3 +264,81 @@ def list_predictions(
         .limit(limit)
     )
     return list(session.exec(statement).all())
+
+
+def _utc_cutoff(cutoff: datetime) -> datetime:
+    """Return ``cutoff`` in UTC; SQLite compares the stored UTC time as text."""
+    if cutoff.tzinfo is None:
+        raise ValueError(f"cutoff needs a time zone: {cutoff.isoformat()}")
+    return cutoff.astimezone(UTC)
+
+
+def count_predictions_before(session: Session, cutoff: datetime) -> int:
+    """Count the predictions that ``delete_predictions_before`` would delete.
+
+    Args:
+        session: Open SQLModel session.
+        cutoff: Time with a time zone.
+
+    Returns:
+        Number of predictions created before ``cutoff``.
+
+    Raises:
+        ValueError: ``cutoff`` has no time zone.
+    """
+    return session.exec(
+        select(func.count())
+        .select_from(Prediction)
+        .where(col(Prediction.created_at) < _utc_cutoff(cutoff))
+    ).one()
+
+
+def delete_predictions_before(
+    session: Session,
+    cutoff: datetime,
+    *,
+    batch_size: int = DELETE_BATCH_SIZE,
+) -> int:
+    """Delete the predictions created before ``cutoff``, for good.
+
+    Each batch commits on its own, so row locks stay short and an interrupted
+    run keeps its progress; run it again to delete the rest. Rows that another
+    transaction has locked are left to it, so two runs can overlap.
+
+    Needs the database owner: the app role may not delete (``APP_ROLE_GRANTS``).
+
+    Args:
+        session: Open SQLModel session, with nothing pending.
+        cutoff: Time with a time zone. A prediction made exactly then stays.
+        batch_size: Most rows to delete in one transaction.
+
+    Returns:
+        Number of predictions deleted.
+
+    Raises:
+        ValueError: ``cutoff`` has no time zone, or ``batch_size`` is below 1.
+    """
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be at least 1, not {batch_size}")
+    # A CTE, because Postgres may run a plain subquery with LIMIT repeatedly.
+    batch = (
+        select(Prediction.id)
+        .where(col(Prediction.created_at) < _utc_cutoff(cutoff))
+        .limit(batch_size)
+        .with_for_update(skip_locked=True)
+        .cte("batch")
+    )
+    # Counted from the returned ids: SQLite has no rowcount for a CTE's DELETE.
+    statement = (
+        delete(Prediction)
+        .where(col(Prediction.id).in_(select(batch.c.id)))
+        .returning(col(Prediction.id))
+        .execution_options(synchronize_session=False)
+    )
+    total = 0
+    while True:
+        deleted = len(session.exec(statement).all())
+        session.commit()
+        total += deleted
+        if deleted < batch_size:
+            return total

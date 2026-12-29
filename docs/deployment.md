@@ -138,7 +138,7 @@ Secrets reach the containers as files, never as environment variables:
 
 | Role | Used by | Can |
 | --- | --- | --- |
-| Owner (`POSTGRES_USER`) | Postgres itself and the `migrate` container | Everything |
+| Owner (`POSTGRES_USER`) | Postgres itself, the `migrate` container and the optional [`retention` service](ops/retention.md) | Everything |
 | App role (`POSTGRES_APP_USER`) | API and workers | Read the catalog tables it serves from, add datasets and predictions, and change a model's alias and status |
 
 The app role can't create or alter tables, or delete rows. The exact list is `APP_ROLE_GRANTS` in [`models/db/roles.py`](../models/db/roles.py), and every `migrate` run resets the role to it, so grants made by hand don't last.
@@ -264,6 +264,16 @@ prod exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~
 ```
 
 To restore, start with an empty database volume and use the `pg_restore` command from step 4 of [Deploy](#deploy), then run `make prod-up`. The dump holds the app role's permissions but not the role itself, so `--no-acl` skips them and `migrate` sets them again. Test a restore before you need one.
+
+## Prediction history
+
+Every request adds a row to the `predictions` table, which grows without limit. The optional retention service deletes predictions older than a number of days you choose, once a day. Set `PREDICTION_RETENTION_DAYS` in `.env`, then:
+
+```bash
+COMPOSE_EXTRAS=retention make prod-up
+```
+
+**Deleted predictions are gone**, except from dumps taken before. [Prediction retention](ops/retention.md) shows how to count the rows first, and covers the settings, dumps and disk space.
 
 ## Monitoring
 
