@@ -127,7 +127,7 @@ Secrets reach the containers as files, never as environment variables:
 
 | Role | Used by | Can |
 | --- | --- | --- |
-| Owner (`POSTGRES_USER`) | Postgres itself and the `migrate` container | Everything |
+| Owner (`POSTGRES_USER`) | Postgres itself, the `migrate` container and the catalog import in `make prod-transfer` | Everything |
 | App role (`POSTGRES_APP_USER`) | API and workers | Read the catalog tables it serves from, add datasets and predictions, and change a model's alias and status |
 
 The app role can't create or alter tables, or delete rows. The exact list is `APP_ROLE_GRANTS` in [`models/db/roles.py`](../models/db/roles.py), and every `migrate` run resets the role to it, so grants made by hand don't last.
