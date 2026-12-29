@@ -37,6 +37,7 @@ x-app-env: &app-env
   API_KEY: ${API_KEY:-}
   API_KEYS: ${API_KEYS:-}
   API_KEY_DEFAULT_TIER: ${API_KEY_DEFAULT_TIER:-}
+  API_KEY_DEFAULT_ROLE: ${API_KEY_DEFAULT_ROLE:-}
   # Redis: rate limits, cache, batch job store and Celery.
   # Blank Celery URLs fall back to REDIS_URL.
   REDIS_URL: ${STACK_REDIS_URL:-redis://redis:6379/0}
