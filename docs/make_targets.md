@@ -18,6 +18,7 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make api-down` | Stop the Compose stack except Postgres |
 | `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
 | `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
+| `make secrets` | Create the missing production secret files in `SECRETS_DIR` and print new API keys once ([details](deployment.md#deploy)) |
 | `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
 | `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down`; [`backup`](ops/backup.md) adds scheduled dumps, [`retention`](ops/retention.md) deletes old predictions |
 | `make backup-now` | Dump the catalog database into the `backups` volume (`STACK=prod` for production; the [backup service](ops/backup.md) must be running) |
