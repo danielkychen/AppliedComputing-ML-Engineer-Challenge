@@ -80,12 +80,6 @@ prod exec -T postgres sh -c 'pg_restore --no-owner --no-acl --exit-on-error -U "
 make prod-up
 ```
 
-This builds the images on the host. To run the images that CI has already built and scanned, use [published images](ops/images.md) instead:
-
-```bash
-COMPOSE_EXTRAS=images IMAGE_TAG=<commit SHA> make prod-up
-```
-
 **6. Check it.** `status` should be `ok`, and the second command should list every model.
 
 ```bash
@@ -168,7 +162,7 @@ A worker gets 150 seconds to finish its current job before it stops (`stop_grace
 
 A new model version also needs its row in the production catalog. There is no command yet that copies one model across. Restoring a full dump again would replace the prediction history that production has recorded since.
 
-**New code:** run `make prod-up` again. It rebuilds the images, or pulls them if you use [published images](ops/images.md) and set a new `IMAGE_TAG`, and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run once, in the `migrate` container, before the new API and worker containers start.
+**New code:** run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run once, in the `migrate` container, before the new API and worker containers start.
 
 **From a version without the app role:** create its password before running `make prod-up`. Without the file, `make prod-up` fails and leaves the running containers as they are.
 
@@ -179,7 +173,7 @@ chmod 644 secrets/app_db_password
 
 The existing data stays in place. `migrate` creates the role in the database you already have, and the API and the workers switch to it.
 
-**Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`. With published images, set `IMAGE_TAG` to the earlier commit. The database schema doesn't roll back: [Roll back](ops/images.md#roll-back) explains when that matters.
+**Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`.
 
 ## Scaling the API
 

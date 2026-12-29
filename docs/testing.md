@@ -50,3 +50,19 @@ make ci
 ```
 
 That suite loads every shipped job YAML under `configs/`, asserts unknown keys fail, checks transform golden hashes, and runs the CPU train smoke. A deliberately unknown YAML key or a silent transform-recipe edit fails CI.
+
+## Image scan
+
+CI builds the `ml-api`, `worker` and `gateway` images on every PR and scans them with [Trivy](https://trivy.dev). The job fails if an image contains a secret, or a HIGH or CRITICAL vulnerability that already has a fix. The images are only built and scanned, never published, so every host builds its own.
+
+A new vulnerability can turn CI red without a change in this repository. The job log lists each finding and the version that fixes it:
+
+| Where | Fix |
+| --- | --- |
+| Alpine packages in `gateway` | Re-run the job: CI installs the current updates each time. If that isn't enough, raise the Nginx version in `docker/gateway/Dockerfile` |
+| Debian packages in `ml-api` and `worker` | Re-run the job once `python:3.12-slim-bookworm` has been rebuilt |
+| Python packages | `uv lock --upgrade-package <name>`, then `make requirements` |
+
+If a finding can't be fixed yet and doesn't affect this project, add it to a [`.trivyignore.yaml`](https://trivy.dev/latest/docs/configuration/filtering/#trivyignoreyaml) with a reason (`statement`) and an expiry date (`expired_at`), and pass that file to the scan steps with `trivyignores`. There are no exceptions today.
+
+Docker reuses its layers on your own machine, so run `docker compose build --pull --no-cache gateway` to get the latest Alpine updates there.

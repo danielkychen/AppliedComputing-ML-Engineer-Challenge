@@ -175,6 +175,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    env:
+      # For every Trivy step: fail on a HIGH or CRITICAL vulnerability that has
+      # a fix, or on a secret in the image.
+      TRIVY_SEVERITY: HIGH,CRITICAL
+      TRIVY_IGNORE_UNFIXED: "true"
+      TRIVY_SCANNERS: vuln,secret
+      TRIVY_EXIT_CODE: "1"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -184,21 +192,30 @@ jobs:
 
       # Bake reads the services' build sections from docker-compose.yml, so
       # the contexts, Dockerfiles and the worker's FROM ml-api come from the
-      # same file Compose uses. Build only: nothing is pushed or loaded.
+      # same file Compose uses. Nothing is pushed: each image is written to
+      # images/<name> as an OCI layout, a directory for the scans below.
+      # Provenance is off so that a layout holds the image and nothing else.
       # `source: .` builds the checkout, so .dockerignore applies as it does
       # for Compose and the cached layers match the e2e job's build.
       # The layer cache lives in the Actions cache, one scope per image;
       # worker is ml-api plus its command, so it needs no scope of its own.
+      # The gateway is built without reading the cache, so that its
+      # `apk upgrade` always installs the current security fixes.
       - name: Build images
+        id: build
         uses: docker/bake-action@v7
         with:
           source: .
           files: docker-compose.yml
+          provenance: false
           set: |
             ml-api.cache-from=type=gha,scope=ml-api
             ml-api.cache-to=type=gha,scope=ml-api,mode=max
-            gateway.cache-from=type=gha,scope=gateway
+            gateway.no-cache=true
             gateway.cache-to=type=gha,scope=gateway,mode=max
+            ml-api.output=type=oci,tar=false,dest=images/ml-api
+            worker.output=type=oci,tar=false,dest=images/worker
+            gateway.output=type=oci,tar=false,dest=images/gateway
 
       # Runs in the services' own containers, so the image versions, mounted
       # files and variables are the ones Compose uses. Nginx is checked with
@@ -209,6 +226,27 @@ jobs:
           tls="docker compose -f docker-compose.yml -f compose/tls.yml"
           $tls run --rm --no-deps gateway nginx -t
           $tls run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+
+      # Every image is scanned even if an earlier step fails, so one run lists
+      # all findings. docs/testing.md says how to fix them. The action is
+      # pinned to a commit, because a tag can be moved to other code.
+      - name: Scan ml-api
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: images/ml-api
+
+      - name: Scan worker
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: images/worker
+
+      - name: Scan gateway
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: images/gateway
 
   e2e:
     name: End-to-end (Compose stack)
