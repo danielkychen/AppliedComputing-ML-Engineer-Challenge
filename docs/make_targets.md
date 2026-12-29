@@ -26,6 +26,8 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make mlflow-up` / `make mlflow-down` | Start or stop the optional [MLflow server](ops/mlflow.md) (its data is kept) |
 | `make mlflow-db-upgrade` | Update the MLflow server's database schema after an MLflow upgrade |
 | `make mlflow-requirements` | Lock the MLflow server image's packages to the versions in `uv.lock` |
+| `make vault-up` / `make vault-down` | Start and unseal, or stop, the optional [OpenBao vault](ops/vault.md) |
+| `make vault-seed` | Store the production secrets in OpenBao, or generate them, and render them into `SECRETS_DIR` |
 | `make prod-bundles` | Replace the contents of the production bundles volume with your local serving bundles |
 | `make prod-transfer MODEL=... VERSION=...` | Copy one model version into production: its bundle and its catalog rows ([details](deployment.md#update-a-model-or-the-code)) |
 | `make worker-image` | Build the `ml-api` image, then the worker image on top of it |

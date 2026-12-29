@@ -1,0 +1,7 @@
+# Production settings for compose/vault.yml, added by the Makefile. As for
+# every production service, a container stopped by hand returns when the host
+# reboots. OpenBao comes back sealed; `make vault-up` unseals it again.
+
+services:
+  vault:
+    restart: always

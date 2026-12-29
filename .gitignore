@@ -293,3 +293,5 @@ temp/
 
 # Docker secrets for docker-compose.prod.yml
 /secrets/
+# OpenBao unseal key and root token for compose/vault.yml
+/.vault/

@@ -31,3 +31,5 @@ agent-transcripts
 terminals
 # Serving bundles are mounted at run time, never baked into the image.
 serving
+# OpenBao unseal key and root token.
+.vault
