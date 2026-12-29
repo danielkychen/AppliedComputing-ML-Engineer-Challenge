@@ -510,6 +510,7 @@ class ApiSettings(BaseSettings):
                 setattr(self, name, with_redis_password(url, password))
 
     def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
+        """Return the fields to show, with the passwords in URLs masked."""
         for name, value in super().__repr_args__():
             yield name, _mask_url_password(value) if name in _URL_FIELDS else value
 
