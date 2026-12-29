@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -23,26 +24,25 @@ ENV_CONFIG_PATH = "MLFLOW_CONFIG_PATH"
 
 @dataclass(frozen=True)
 class MlflowSettings:
-    """Resolved MLflow connection and artifact locations."""
+    """Resolved MLflow connection and artifact locations.
+
+    ``artifact_root`` is ``None`` when the tracking server chooses where new
+    experiments store artifacts.
+    """
 
     tracking_uri: str
-    artifact_root: str
+    artifact_root: str | None
     experiment_name: str
     registry_uri: str
     config_path: Path | None = None
 
     @property
-    def artifact_root_path(self) -> Path:
-        """Local filesystem path for the artifact root (when file-based)."""
-        return Path(self.artifact_root).expanduser().resolve()
-
-    @property
-    def artifact_root_uri(self) -> str:
+    def artifact_root_uri(self) -> str | None:
         """URI form of ``artifact_root`` suitable for experiment creation."""
         root = self.artifact_root
-        if "://" in root:
+        if root is None or "://" in root:
             return root
-        return self.artifact_root_path.as_uri()
+        return Path(root).expanduser().resolve().as_uri()
 
 
 def _repo_root() -> Path:
@@ -89,11 +89,34 @@ def ensure_local_store_dirs(settings: MlflowSettings) -> None:
     parent = _sqlite_parent_dir(settings.tracking_uri)
     if parent is not None:
         parent.mkdir(parents=True, exist_ok=True)
-    if "://" not in settings.artifact_root:
+    if settings.artifact_root is not None and "://" not in settings.artifact_root:
         path = Path(settings.artifact_root)
         if not path.is_absolute():
             path = _repo_root() / path
         path.mkdir(parents=True, exist_ok=True)
+
+
+def _resolve_artifact_root(
+    configured: str | None, *, tracking_uri: str, base: Path
+) -> str | None:
+    """Return the artifact root to use for new experiments.
+
+    Args:
+        configured: Root from the environment or YAML, if either sets one.
+        tracking_uri: Resolved tracking URI.
+        base: Directory that relative paths start from.
+
+    Returns:
+        ``configured`` when set. Otherwise ``None`` for an HTTP(S) tracking
+        server, which then stores artifacts itself, and the local default for
+        any other store. Local paths are absolute.
+    """
+    if not configured and urlsplit(tracking_uri).scheme in {"http", "https"}:
+        return None
+    root = str(configured or _DEFAULT_ARTIFACT_ROOT)
+    if "://" in root or Path(root).is_absolute():
+        return root
+    return str((base / root).resolve())
 
 
 def load_mlflow_settings(
@@ -136,15 +159,11 @@ def load_mlflow_settings(
         base=root,
     )
 
-    artifact_root = str(
-        os.environ.get(ENV_ARTIFACT_ROOT)
-        or raw.get("artifact_root")
-        or _DEFAULT_ARTIFACT_ROOT
+    artifact_root = _resolve_artifact_root(
+        os.environ.get(ENV_ARTIFACT_ROOT) or raw.get("artifact_root"),
+        tracking_uri=tracking_uri,
+        base=root,
     )
-    if "://" not in artifact_root:
-        art_path = Path(artifact_root)
-        if not art_path.is_absolute():
-            artifact_root = str((root / art_path).resolve())
 
     experiment_name = str(
         os.environ.get(ENV_EXPERIMENT_NAME)

@@ -2,7 +2,11 @@
 # TLS termination is a production step (see nginx.conf and docs/deployment.md).
 
 # 1.27.3+ is required for upstream `server ... resolve` (OSS).
-FROM nginx:1.27.5-alpine
+FROM nginx:1.30.9-alpine
+
+# Security fixes released since the base image was built. Nginx itself is
+# pinned by the base image, so its version doesn't change.
+RUN apk upgrade --no-cache
 
 # Replace the default config with the gateway config (http-level maps/logs).
 RUN rm -f /etc/nginx/conf.d/default.conf

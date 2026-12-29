@@ -2,20 +2,27 @@
 
 ``python -m models.db`` applies Alembic migrations to head, and so does
 ``python -m models.db migrate``, which can also create the restricted role that
-the API and the worker connect as.
+the API and the worker connect as. ``python -m models.db prune-predictions``
+deletes old rows from the prediction log.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy.engine import make_url
 
 from models.db.migrate import current_head_revision
+from models.db.repositories.predictions import (
+    count_predictions_before,
+    delete_predictions_before,
+)
 from models.db.roles import sync_app_role
-from models.db.session import init_db, reset_engine
+from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import (
     DatabaseSettings,
     load_database_settings,
@@ -23,6 +30,7 @@ from models.db.settings import (
 )
 
 _APP_PASSWORD_OPTION = "--app-password-file"
+_MAX_RETENTION_DAYS = 36_500
 
 
 def _safe_url(url: str) -> str:
@@ -48,6 +56,34 @@ def _cmd_migrate(settings: DatabaseSettings, args: argparse.Namespace) -> int:
     return 0
 
 
+def _retention_days(value: str) -> int:
+    """Parse ``--days``.
+
+    Stricter than ``int()``, which also takes signs, spaces, underscores and
+    non-ASCII digits: a typo here would delete the wrong rows.
+    """
+    if re.fullmatch(r"[1-9][0-9]*", value) and int(value) <= _MAX_RETENTION_DAYS:
+        return int(value)
+    raise argparse.ArgumentTypeError(
+        f"must be a whole number from 1 to {_MAX_RETENTION_DAYS}, not {value!r}"
+    )
+
+
+def _cmd_prune_predictions(settings: DatabaseSettings, args: argparse.Namespace) -> int:
+    """Delete, or with ``--dry-run`` count, predictions older than ``--days``."""
+    cutoff = datetime.now(UTC) - timedelta(days=args.days)
+    with get_session(settings) as session:
+        if args.dry_run:
+            action, count = "Would delete", count_predictions_before(session, cutoff)
+        else:
+            action, count = "Deleted", delete_predictions_before(session, cutoff)
+    print(
+        f"{action} {count} predictions made before "
+        f"{cutoff.isoformat(timespec='seconds')} at {_safe_url(settings.url)}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the parser; without a subcommand it runs ``migrate``."""
     parser = argparse.ArgumentParser(
@@ -62,7 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to configs/database.yml",
     )
-    parser.set_defaults(func=_cmd_migrate, app_role=None, app_password_file=None)
+    parser.set_defaults(
+        func=_cmd_migrate, task="init", app_role=None, app_password_file=None
+    )
     commands = parser.add_subparsers(title="commands")
 
     migrate = commands.add_parser(
@@ -80,6 +118,27 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="File with the app role's password (required with --app-role)",
     )
+
+    prune = commands.add_parser(
+        "prune-predictions",
+        help="Delete old rows from the prediction log",
+        description=(
+            "Delete the predictions made more than --days days ago, as the "
+            "database owner. They can't be recovered, except from a backup."
+        ),
+    )
+    prune.add_argument(
+        "--days",
+        type=_retention_days,
+        required=True,
+        help="Days of predictions to keep; there is no default",
+    )
+    prune.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Only count the rows that would be deleted",
+    )
+    prune.set_defaults(func=_cmd_prune_predictions, task="prune-predictions")
     return parser
 
 
@@ -92,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = load_database_settings(args.config)
     if not settings.enabled:
-        print("database.enabled is false; skipping init", file=sys.stderr)
+        print(f"database.enabled is false; skipping {args.task}", file=sys.stderr)
         return 0
     return int(args.func(settings, args))
 

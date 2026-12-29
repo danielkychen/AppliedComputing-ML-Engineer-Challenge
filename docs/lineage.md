@@ -153,4 +153,4 @@ Defaults live in [`configs/mlflow.yml`](../configs/mlflow.yml):
 - Artifact root: `models/mlflow/artifacts`
 - Experiment name: `appliedcomputing-ml`
 
-Override with `MLFLOW_TRACKING_URI`, `MLFLOW_ARTIFACT_ROOT`, `MLFLOW_EXPERIMENT_NAME` or `MLFLOW_CONFIG_PATH`. The helpers live in `models/mlflow_tracking/`, and `models/mlflow/` is gitignored.
+Override with `MLFLOW_TRACKING_URI`, `MLFLOW_ARTIFACT_ROOT`, `MLFLOW_EXPERIMENT_NAME` or `MLFLOW_CONFIG_PATH`. The helpers live in `models/mlflow_tracking/`, and `models/mlflow/` is gitignored. To log to a shared server instead of these files, see [MLflow server](ops/mlflow.md).
