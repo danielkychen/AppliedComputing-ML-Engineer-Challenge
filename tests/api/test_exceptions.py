@@ -189,7 +189,10 @@ def test_main_app_errors_use_canonical_shape(catalog_db: Path) -> None:
     with TestClient(app, raise_server_exceptions=False) as main_client:
         response = main_client.get(
             "/api/v1/catalog/datasets/not-a-uuid",
-            headers={"X-Request-ID": "main-validation"},
+            headers={
+                "X-API-Key": "test-api-key",
+                "X-Request-ID": "main-validation",
+            },
         )
     reset_engine()
     assert response.status_code == 422

@@ -53,8 +53,9 @@ uv run python -m models.dataset_cli register \
   --slug my_cifar --format cifar100 --root datasets/cifar-100-python \
   --num-classes 100 --json
 
-curl -s http://127.0.0.1:8000/api/v1/catalog/datasets | jq .
-curl -s 'http://127.0.0.1:8000/api/v1/catalog/datasets/by-slug/cifar100?version=1' | jq .
+curl -s http://127.0.0.1:8000/api/v1/catalog/datasets -H "X-API-Key: ${API_KEY}" | jq .
+curl -s 'http://127.0.0.1:8000/api/v1/catalog/datasets/by-slug/cifar100?version=1' \
+  -H "X-API-Key: ${API_KEY}" | jq .
 ```
 
 Dataset rows are append-only versions, and `root_uri` is stored as an absolute path. Registering the same slug with identical bytes returns the existing `dataset_id`. Changed content keeps a requested free `version`, otherwise allocates N+1 and a new UUID; `make dataset-list` is the source for that id. Updates, deletes, and Postgres `TRUNCATE` are rejected. Resolve and train recompute `content_hash` and fail if the registered root changed on disk; Ultralytics `*.cache` files are not part of the hash. Seed requires dataset roots to exist (`make download_all_datasets` first); `--allow-missing` skips absent defaults so a later seed after download can pin version 1 to the real bytes. CIFAR-100 seed creates separate `cifar100` (train) and `cifar100_test` (val) rows.
@@ -76,7 +77,7 @@ After `make train`, a `model_records` row is inserted with an absolute `artifact
 ```bash
 make model-list
 uv run python -m models.model_cli promote --id <uuid> --alias production_ready
-curl -s http://127.0.0.1:8000/api/v1/catalog/models | jq .
+curl -s http://127.0.0.1:8000/api/v1/catalog/models -H "X-API-Key: ${API_KEY}" | jq .
 ```
 
 Validate and A/B tests both move `production_ready` through the same check. An A/B test with `promote: true` also clears `challenger` when the challenger wins. Drift and regression never move aliases.
@@ -126,7 +127,7 @@ Known limits always include CPU-dependent INT8 results and TensorRT skipped with
 
 ## Prediction log
 
-The API logs classify and detect results to the `predictions` table, keyed by catalog `model_id`. A retry with the same `idempotency_key` or `request_id` for the same model returns the existing row. Classify and detect store both as hashes scoped to the caller's API key ([Retries](api/README.md#retries)); rows logged through the catalog route keep them as sent. Other code can call `models.db.predictions.log_prediction` without HTTP. The routes need an API key:
+The API logs classify and detect results to the `predictions` table, keyed by catalog `model_id`. A retry with the same `idempotency_key` or `request_id` for the same model returns the existing row. Classify and detect store both as hashes scoped to the caller's API key ([Retries](api/README.md#retries)); rows logged through the catalog route keep them as sent. Other code can call `models.db.predictions.log_prediction` without HTTP. The routes need an API key with the `admin` role, as the rest of the catalog API does:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/v1/catalog/predictions \

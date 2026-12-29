@@ -9,6 +9,7 @@ from typing import Any
 from sqlmodel import Session, col, select
 
 from models.db.tables.job_runs import JOB_RUN_STAGES, JOB_RUN_STATUSES, JobRun
+from models.db.tables.models import ModelRecord
 
 _ERROR_LIMIT = 16384
 
@@ -177,6 +178,60 @@ def list_job_runs(
         statement.order_by(col(JobRun.created_at).desc()).offset(offset).limit(limit)
     )
     return list(session.exec(statement).all())
+
+
+def job_matches_model(run: JobRun, model: ModelRecord) -> bool:
+    """Return True when a later-job row belongs to ``model``.
+
+    Jobs link to their model through ``model_id``, or only through the weights
+    their resolved config names: a resolved checkpoint, a similarity embedder,
+    an MLflow URI, or a registry name with a version.
+
+    Args:
+        run: Later-job row.
+        model: Catalog model.
+
+    Returns:
+        Whether ``run`` used or produced ``model``.
+    """
+    if run.model_id is not None and str(run.model_id) == str(model.id):
+        return True
+    resolved = run.resolved_config or {}
+    weights = resolved.get("weights_resolution")
+    weight_model_id = ""
+    if isinstance(weights, dict):
+        weight_model_id = str(weights.get("model_id") or "")
+    if weight_model_id == str(model.id):
+        return True
+    embedder = resolved.get("embedder")
+    if isinstance(embedder, dict) and embedder.get("model_id") == str(model.id):
+        return True
+    model_cfg = resolved.get("model") if isinstance(resolved.get("model"), dict) else {}
+    weight_uri = ""
+    if isinstance(weights, dict):
+        weight_uri = str(weights.get("model_uri") or "")
+    uri_candidates = {
+        str(model_cfg.get("mlflow_model_uri") or ""),
+        weight_uri,
+    }
+    concrete_uri = ""
+    if model.name and model.registry_version:
+        concrete_uri = f"models:/{model.name}/{model.registry_version}"
+    if model.mlflow_model_uri and model.mlflow_model_uri in uri_candidates:
+        return True
+    if concrete_uri and concrete_uri in uri_candidates:
+        return True
+    cfg_name = str(model_cfg.get("mlflow_model_name") or "")
+    cfg_version = str(model_cfg.get("mlflow_model_version") or "")
+    if cfg_name and cfg_name == model.name:
+        # Name-only optimize configs are common. Do not treat them as a match
+        # for a versioned catalog row, or a newer run can overwrite this bundle.
+        if cfg_version and model.registry_version:
+            return cfg_version == str(model.registry_version)
+        if not model.registry_version and not cfg_version:
+            return True
+        return False
+    return False
 
 
 def update_job_run_resolved(
