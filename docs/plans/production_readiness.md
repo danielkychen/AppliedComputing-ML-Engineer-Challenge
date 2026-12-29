@@ -35,6 +35,7 @@ Parts 1–4 are done (`docs/plans/part1_remediation.md` and `docs/plans/parts2_4
 - **Hardening every production deploy needs goes in `docker-compose.prod.yml`.** The local `docker-compose.yml` changes only where it has to.
 - **Optional infrastructure lives in `compose/<name>.yml`** and is switched on with `COMPOSE_EXTRAS=<name>[,<name>]`.
 - **Secrets stay files.** The app already reads `API_KEYS_FILE` and `DATABASE_PASSWORD_FILE`; K4 adds `REDIS_PASSWORD_FILE` in the same style. A vault or Kubernetes only has to put files at those paths.
+- **Images are never published.** CI builds and scans them, and whoever runs the project builds them locally. Decided on 2026-12-29; it replaces the original K11, which pushed them to GHCR.
 - **No new Alembic revisions.** The head stays `0004_job_runs_similarity`, so parallel PRs don't compete for the next revision.
 - **Don't put plan labels such as `K3` in code comments or user-facing docs.**
 
@@ -55,10 +56,10 @@ Parts 1–4 are done (`docs/plans/part1_remediation.md` and `docs/plans/parts2_4
 | K8 | Optional TLS with Caddy | M | K0 |
 | K9 | Alertmanager | M | K0 |
 | K10 | Scheduled backups | M | K0 |
-| K11 | Image releases and scanning | M | K0 |
+| K11 | Image scanning | M | K0 |
 | K12 | Optional MLflow server | M | K0 |
 | K13 | OpenBao vault | M | K5 |
-| K14 | Helm chart | M | K1, K3, K4, K11 |
+| K14 | Helm chart | M | K1, K3, K4 |
 | K15 | Check the API key before reading an upload | S | K1, K2 |
 
 ### Lanes for parallel agents
@@ -68,7 +69,7 @@ Parts 1–4 are done (`docs/plans/part1_remediation.md` and `docs/plans/parts2_4
 | 0 | K0 | Merge before anything else starts. |
 | 1 | K1–K12 | All can start together. Run about four at a time; start with K1, K3, K6 and K2. |
 | 2 | K13, K15 | K13 after K5. K15 after K1 and K2. |
-| 3 | K14 | After K1, K3, K4 and K11. |
+| 3 | K14 | After K1, K3 and K4. |
 
 ### Keeping parallel PRs from colliding
 
@@ -88,7 +89,6 @@ Expected overlaps, resolved by rebasing whichever PR merges second:
 - K3, K4 and K9 change `docker-compose.prod.yml` and `tests/api/test_compose_prod.py`.
 - K8, K9 and K14 change `.github/workflows/ci.yml`.
 - K6 and K7 run with the database owner. Once K3 has merged, they must use the owner credentials rather than the app role's.
-- K11's override must also cover the `migrate` service from K3.
 
 ## Phase K0 — Setup
 
@@ -266,18 +266,17 @@ Expected overlaps, resolved by rebasing whichever PR merges second:
 
 **Done when:** a scheduled dump is written and `make backup-verify` restores it.
 
-### K11 · Image releases and scanning
+### K11 · Image scanning
 
-**Why:** production builds images on the host, and nothing scans them.
+**Why:** nothing scans the images that production builds on the host.
 
 **Change:**
 
-- Add `.github/workflows/release.yml`, which builds `ml-api`, `worker` and `gateway` on pushes to `main` and on version tags, scans them with Trivy, and pushes them to GHCR tagged with the commit SHA and version.
-- Add `compose/images.yml`, which sets `image:` for those services from `IMAGE_REGISTRY` and `IMAGE_TAG` and removes `build:`.
+- In the `images` job of `.github/workflows/ci.yml`, scan the `ml-api`, `worker` and `gateway` images with Trivy after building them. Nothing is pushed to a registry.
 
-**Tests:** Compose rendering for the override. Run the workflow on a branch without pushing.
+**Tests:** the job runs on the pull request.
 
-**Done when:** `COMPOSE_EXTRAS=images IMAGE_TAG=<sha> make prod-up` pulls and runs published images.
+**Done when:** CI fails if an image holds a secret, or a high or critical vulnerability that already has a fix.
 
 ### K12 · Optional MLflow server
 

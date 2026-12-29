@@ -253,7 +253,7 @@ To train the models yourself, see the [training guide](docs/training_guide.md).
 
 The production stack runs with its own hardened settings:
 
-- **Secrets** are files that `make secrets` creates, never environment variables.
+- **Secrets** are files that `make secrets` creates, never environment variables. An optional [OpenBao vault](docs/ops/vault.md) can store them.
 - **Database:** a one-shot `migrate` container updates the schema, and the API and workers then connect as a [restricted role](docs/deployment.md#database-roles).
 - **Redis** requires a password.
 - **New models** reach production one at a time with `make prod-transfer`, which [copies the bundle and its catalog rows](docs/deployment.md#update-a-model-or-the-code).
@@ -295,7 +295,7 @@ GitHub Actions runs the first three on every pull request, with lint, image buil
 ├── benchmarks/         # Committed benchmark, sweep and drift calibration results
 ├── reports/part1/      # Committed validation, A/B, drift and regression results
 ├── docker/             # Images for the gateway, API and worker, and scripts for optional services
-├── compose/            # Optional services: HTTPS, backups, retention, MLflow server
+├── compose/            # Optional services: HTTPS, backups, retention, vault, MLflow server
 ├── deploy/helm/ml-api/ # Helm chart for Kubernetes
 ├── mk/                 # Make targets for optional features
 ├── monitoring/         # Prometheus, Alertmanager and Grafana configuration
@@ -336,6 +336,7 @@ The brief left some points open. This project assumes that:
 - **Accuracy is limited by short training.** The classifiers trained for two epochs, and YOLOv8n's score rests on 200 images.
 - **All measurements come from one laptop.** The best model format and the latency may differ on other CPUs.
 - **Scaling with replicas has not been measured.** The load test covers one API container.
+- **The Helm chart hasn't run on a real cluster.** CI only lints and renders it.
 - **Alerts go to a log by default.** To notify someone, [give Alertmanager a Slack or webhook URL](docs/deployment.md#alerts).
 - **On the Compose stack, Redis, Postgres and the gateway run as single copies**, so losing the host stops the service.
 
@@ -345,6 +346,6 @@ The brief left some points open. This project assumes that:
 2. Train for longer, with several seeds and more of COCO.
 3. Load-test several API replicas on a machine with more cores.
 4. Add rolling updates to the Compose stack.
-5. Add monitoring, backups and retention to the Helm chart, and scale its workers on the queue length.
+5. Run the Helm chart on a real cluster, add monitoring, backups and retention to it, and scale its workers on the queue length.
 
 The technical report lists more [limitations](docs/technical_report.md#limitations) and [next steps](docs/technical_report.md#next-steps).
