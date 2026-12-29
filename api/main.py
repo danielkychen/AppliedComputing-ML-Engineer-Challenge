@@ -34,6 +34,7 @@ from api.services.redis_pool import create_redis_pool
 from api.settings import load_api_settings
 from api.utils.logging import setup_logging
 from api.utils.validators import configure_pillow_limits
+from models.db.migrate import require_schema_at_head
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
 
@@ -49,7 +50,10 @@ async def lifespan(app: FastAPI):
     app.state.settings = api_settings
     if database_settings.enabled:
         reset_engine()
-        init_db(database_settings)
+        if database_settings.migrate_on_startup:
+            init_db(database_settings)
+        else:
+            require_schema_at_head(database_settings)
     configure_pillow_limits(api_settings.upload_limits)
     service = ModelService(api_settings.serving)
     service.load_all(api_settings.serving)

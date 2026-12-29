@@ -6,6 +6,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
@@ -16,6 +17,11 @@ from models.db.settings import DatabaseSettings, load_database_settings
 # Postgres advisory lock key that serialises migrations. Each Uvicorn worker
 # runs the API lifespan, so several processes may upgrade the catalog at once.
 MIGRATION_LOCK_KEY = 0x6D6C5F6D6967  # "ml_mig"
+MIGRATE_COMMAND = "python -m models.db migrate"
+
+
+class SchemaRevisionError(RuntimeError):
+    """Raised when the catalog schema is not at the revision the code expects."""
 
 
 def _repo_root() -> Path:
@@ -31,7 +37,9 @@ def alembic_config(
     cfg.set_main_option("script_location", str(root / "alembic"))
     cfg.set_main_option("prepend_sys_path", str(root))
     cfg_settings = settings if settings is not None else load_database_settings()
-    cfg.set_main_option("sqlalchemy.url", cfg_settings.url)
+    # The config file format treats "%" as interpolation, and a password with
+    # special characters is percent-encoded in the URL.
+    cfg.set_main_option("sqlalchemy.url", cfg_settings.url.replace("%", "%%"))
     return cfg
 
 
@@ -42,6 +50,39 @@ def current_head_revision() -> str:
     if len(heads) != 1:
         raise RuntimeError(f"Expected a single Alembic head, got {heads!r}")
     return heads[0]
+
+
+def require_schema_at_head(
+    settings: DatabaseSettings | None = None,
+    *,
+    engine: Engine | None = None,
+) -> str:
+    """Check that the catalog schema is at ``head`` without changing it.
+
+    Only reads ``alembic_version``, so it works for a role that cannot
+    migrate.
+
+    Args:
+        settings: Optional catalog settings (URL / enabled).
+        engine: Explicit engine; defaults to ``get_engine(settings)``.
+
+    Returns:
+        Head revision identifier.
+
+    Raises:
+        SchemaRevisionError: The schema is unmigrated, or at another revision.
+    """
+    eng = engine if engine is not None else get_engine(settings)
+    with eng.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_heads()
+    expected = current_head_revision()
+    if current != (expected,):
+        raise SchemaRevisionError(
+            f"Catalog schema is at revision {', '.join(current) or 'none'}, but "
+            f"this version of the code needs {expected}. Run `{MIGRATE_COMMAND}` "
+            "with the database owner's credentials, then start again."
+        )
+    return expected
 
 
 def upgrade_head(
