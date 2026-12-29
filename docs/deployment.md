@@ -295,13 +295,22 @@ Nothing here has been built or tested; it shows how the pieces carry over.
 | Bundles | `ml-serving-bundles` volume | Rebuild them, or copy `serving/models/` |
 | Secrets | `secrets/` | Keep a copy in a password manager |
 
-Dump the production database:
+For daily dumps, add the optional backup service to the stack:
+
+```bash
+COMPOSE_EXTRAS=backup make prod-up
+make backup-verify STACK=prod
+```
+
+It keeps the last 7 dumps, and the second command checks that the newest one can be restored. The dumps are in a volume **on the same host**, so they aren't an off-site backup until you also turn on the upload to object storage. [Scheduled backups](ops/backup.md) covers the upload, the settings and how to restore.
+
+To take a single dump without the service:
 
 ```bash
 prod exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/ml-backups/"ml-prod-$(date +%F).dump"
 ```
 
-To restore, start with an empty database volume and use the `pg_restore` command from step 4 of [Deploy](#deploy), then run `make prod-up`. The dump holds the app role's permissions but not the role itself, so `--no-acl` skips them and `migrate` sets them again. Test a restore before you need one.
+**A restore replaces the data in the database.** Test one before you need it.
 
 ## Monitoring
 

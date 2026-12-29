@@ -361,16 +361,18 @@ def test_compose_targets_without_extras(target: str, command: str) -> None:
 def test_compose_extras_extend_both_stacks(extras: str) -> None:
     variable = f"COMPOSE_EXTRAS={extras}"
     files = "-f compose/tls.yml -f compose/backup.yml"
+    # compose/backup.prod.yml exists, so production gets it as well.
+    prod_files = f"{files} -f compose/backup.prod.yml"
     local = f"docker compose -f docker-compose.yml {files}"
     assert _make_dry_run("api-up", variable) == f"{local} up -d --build --wait"
     assert f"{local} stop" in _make_dry_run("api-down", variable)
     assert (
         _make_dry_run("prod-up", variable)
-        == f"{_PROD_COMMAND} {files} up -d --build --wait"
+        == f"{_PROD_COMMAND} {prod_files} up -d --build --wait"
     )
     assert (
         _make_dry_run("prod-down", variable)
-        == f"{_PROD_COMMAND} {files} --profile monitoring down"
+        == f"{_PROD_COMMAND} {prod_files} --profile monitoring down"
     )
 
 

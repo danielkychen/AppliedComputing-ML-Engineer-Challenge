@@ -1,0 +1,72 @@
+# Optional override: copies the dumps from compose/backup.yml to S3-compatible
+# object storage with rclone (docs/ops/backup.md).
+#
+#   COMPOSE_EXTRAS=backup,backup-upload make prod-up
+#
+# This is a separate service because the production `backend` network has no
+# route out and the postgres image has no rclone. It sits on `frontend`, so it
+# can reach storage but not the database. It has no database password and can
+# only read the dumps.
+#
+# It is a separate file, not a profile, so that the COMPOSE_EXTRAS that starts
+# it also stops it: `make prod-down` selects the monitoring profile only.
+
+services:
+  backup-upload:
+    restart: unless-stopped
+    image: rclone/rclone:1.75.2
+    # The dumps are readable only by the postgres image's user.
+    user: "999:999"
+    init: true
+    entrypoint: ["sh", "/usr/local/bin/upload.sh"]
+    command: ["schedule"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=1m
+    volumes:
+      - backups:/backups:ro
+    configs:
+      - source: backup-upload-script
+        target: /usr/local/bin/upload.sh
+    secrets:
+      - rclone_conf
+    environment:
+      RCLONE_CONFIG: /run/secrets/rclone_conf
+      RCLONE_CACHE_DIR: /tmp
+      BACKUP_DIR: /backups
+      BACKUP_UPLOAD_DEST: ${BACKUP_UPLOAD_DEST:-}
+      BACKUP_UPLOAD_INTERVAL_SECONDS: ${BACKUP_UPLOAD_INTERVAL_SECONDS:-3600}
+    networks:
+      - frontend
+    healthcheck:
+      test: ["CMD", "sh", "/usr/local/bin/upload.sh", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # The first upload, which may copy several dumps.
+      start_period: 5m
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-10m}
+        max-file: ${LOG_MAX_FILES:-5}
+    deploy:
+      resources:
+        limits:
+          cpus: "${BACKUP_UPLOAD_CPUS:-0.25}"
+          memory: ${BACKUP_UPLOAD_MEMORY:-128M}
+          pids: 64
+
+volumes:
+  backups:
+
+secrets:
+  rclone_conf:
+    file: ${SECRETS_DIR:-./secrets}/rclone_conf
+
+configs:
+  backup-upload-script:
+    file: ./docker/backup/upload.sh

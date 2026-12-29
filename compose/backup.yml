@@ -1,0 +1,84 @@
+# Optional override: scheduled dumps of the catalog database into the `backups`
+# volume (docs/ops/backup.md).
+#
+#   COMPOSE_EXTRAS=backup make api-up    # local stack
+#   COMPOSE_EXTRAS=backup make prod-up   # production, with compose/backup.prod.yml
+#
+# On its own this file fits the local stack, whose password is an environment
+# value. compose/backup.prod.yml swaps it for the production secret.
+#
+# The service follows the production rules on both stacks: no bind mounts, a
+# read-only root, no capabilities, rotated logs and resource limits. It never
+# runs as root. It has no route out of the production stack, so
+# compose/backup-upload.yml copies dumps off the host separately.
+
+services:
+  backup:
+    restart: unless-stopped
+    # Keep on the server's major version: pg_dump refuses a newer server.
+    image: postgres:16
+    user: postgres
+    init: true
+    entrypoint: ["bash", "/usr/local/bin/backup.sh"]
+    command: ["schedule"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=1m
+    volumes:
+      # Dumps, not a live data directory. While a volume is empty, Docker gives
+      # it the owner of the image's directory at the mount path, even if another
+      # container mounted it first. The postgres user owns this directory, so
+      # nothing has to start as root to chown it.
+      - backups:/var/lib/postgresql/data
+    configs:
+      - source: backup-script
+        target: /usr/local/bin/backup.sh
+    environment:
+      # libpq's own variables. The role is the database owner, which can read
+      # every table and create the scratch database for restore checks.
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-mlops}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-mlops}
+      PGDATABASE: ${POSTGRES_DB:-mlops}
+      PGCONNECT_TIMEOUT: "10"
+      BACKUP_DIR: /var/lib/postgresql/data
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Healthy only once the schema exists, so the first dump isn't refused
+      # for having no tables.
+      ml-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "/usr/local/bin/backup.sh", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # The first dump of a new volume.
+      start_period: 2m
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-10m}
+        max-file: ${LOG_MAX_FILES:-5}
+    deploy:
+      resources:
+        limits:
+          cpus: "${BACKUP_CPUS:-0.5}"
+          memory: ${BACKUP_MEMORY:-256M}
+          pids: 64
+
+volumes:
+  backups:
+
+configs:
+  backup-script:
+    file: ./docker/backup/backup.sh

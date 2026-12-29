@@ -1,0 +1,12 @@
+# Production settings for compose/backup.yml. The Makefile adds this file after
+# it on the production stack only, because the `postgres_password` secret
+# exists only there (docker-compose.prod.yml).
+
+services:
+  backup:
+    restart: always
+    environment:
+      PGPASSWORD: !reset null
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password

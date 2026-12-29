@@ -113,13 +113,20 @@ def render_compose_extra(
 
     Args:
         name: Override name or path.
-        prod: Apply the production override before this one.
+        prod: Apply the production override before this one, and the override's
+            own ``<name>.prod.yml`` after it if there is one, as the Makefile
+            does.
         profiles: Compose profiles to enable.
 
     Returns:
         The model that ``docker compose config`` prints.
     """
-    files = [COMPOSE_FILE, *([PROD_COMPOSE_FILE] if prod else []), compose_extra(name)]
+    override = compose_extra(name)
+    files = [COMPOSE_FILE, override]
+    if prod:
+        own_prod_file = override.with_suffix(".prod.yml")
+        files = [COMPOSE_FILE, PROD_COMPOSE_FILE, override]
+        files += [own_prod_file] if own_prod_file.exists() else []
     args = ["--env-file", str(ENV_EXAMPLE)]
     for file in files:
         args += ["-f", str(file)]
