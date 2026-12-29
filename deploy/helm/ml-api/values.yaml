@@ -154,13 +154,14 @@ api:
   # Addresses whose X-Forwarded-* headers the API trusts. Blank uses the
   # private ranges while ingress.enabled is true, and Uvicorn's default otherwise.
   forwardedAllowIps: ""
+  # One API container peaked at about 1,200 MiB with the similarity index.
   resources:
     requests:
       cpu: 500m
-      memory: 1Gi
+      memory: 1536Mi
     limits:
       cpu: 750m
-      memory: 1Gi
+      memory: 1536Mi
   tmpSizeLimit: 256Mi
   autoscaling:
     enabled: true

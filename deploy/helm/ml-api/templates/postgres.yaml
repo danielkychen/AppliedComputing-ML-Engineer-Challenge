@@ -78,10 +78,16 @@ spec:
               command: [/bin/sh, -c, 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
             periodSeconds: 5
             timeoutSeconds: 3
+          # First-time setup can keep the port closed for a while, so give it
+          # up to five minutes before the liveness check starts.
+          startupProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 5
+            failureThreshold: 60
           livenessProbe:
             tcpSocket:
               port: postgres
-            initialDelaySeconds: 30
             periodSeconds: 10
           resources:
             {{- toYaml $pg.resources | nindent 12 }}

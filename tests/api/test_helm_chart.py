@@ -249,6 +249,21 @@ def test_minimal_install() -> None:
         assert "volumeClaimTemplates" not in manifests[("StatefulSet", name)]["spec"]
 
 
+@pytest.mark.parametrize("values", COMBINATIONS, ids=lambda path: path.stem)
+def test_api_memory_fits_the_measured_peak(values: Path) -> None:
+    """The limit leaves room above the 1,200 MiB peak of the load test."""
+    container = _pod(_render(values)[("Deployment", "ml-api-api")])["containers"][0]
+    limit = container["resources"]["limits"]["memory"]
+    assert limit.endswith("Mi") and int(limit.removesuffix("Mi")) >= 1536
+
+
+def test_postgres_has_time_for_first_setup() -> None:
+    container = _pod(_render(KIND)[("StatefulSet", "ml-api-postgres")])["containers"][0]
+    startup = container["startupProbe"]
+    assert startup["tcpSocket"]["port"] == "postgres"
+    assert startup["periodSeconds"] * startup["failureThreshold"] >= 300
+
+
 def test_config_values_are_strings() -> None:
     manifests = _render(
         EXTERNAL,

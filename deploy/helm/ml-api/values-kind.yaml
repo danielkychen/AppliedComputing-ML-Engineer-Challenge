@@ -28,7 +28,6 @@ api:
       memory: 1Gi
     limits:
       cpu: "1"
-      memory: 1536Mi
 
 worker:
   replicas: 1
