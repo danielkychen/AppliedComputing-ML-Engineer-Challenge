@@ -1,0 +1,42 @@
+{{- $ingress := .Values.ingress }}
+{{- if $ingress.enabled }}
+{{- $fullname := include "ml-api.fullname" . }}
+{{- $host := required "ingress.host is required" $ingress.host }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "ml-api.labels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with $ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with $ingress.tlsSecretName }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ . | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          {{- range required "ingress.paths is required" $ingress.paths }}
+          {{- $prefix := trimSuffix "/" . }}
+          {{- if or (eq . "/") (hasPrefix (printf "%s/" $prefix) "/api/v1/metrics/") (hasPrefix "/api/v1/metrics" .) }}
+          {{- fail (printf "ingress.paths entry %q would expose /api/v1/metrics" .) }}
+          {{- end }}
+          - path: {{ . | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}
+                port:
+                  name: http
+          {{- end }}
+{{- end }}

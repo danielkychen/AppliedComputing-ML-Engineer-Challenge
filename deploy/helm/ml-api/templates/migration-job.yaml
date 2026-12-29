@@ -1,0 +1,90 @@
+{{- $migration := .Values.migration }}
+{{- if $migration.enabled }}
+{{- $fullname := include "ml-api.fullname" . }}
+{{- $db := .Values.database }}
+{{- $ids := dict "root" . "component" "migrate" }}
+{{- $image := include "ml-api.image" (dict "root" . "image" .Values.api.image) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-migrate
+  labels:
+    {{- include "ml-api.labels" $ids | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $migration.backoffLimit }}
+  activeDeadlineSeconds: {{ $migration.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "ml-api.selectorLabels" $ids | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with include "ml-api.imagePullSecrets" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- include "ml-api.podSecurityContext" 10001 | nindent 6 }}
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - python
+            - -c
+            - |
+              import os, socket, time
+              address = (os.environ["POSTGRES_HOST"], int(os.environ["POSTGRES_PORT"]))
+              while True:
+                  try:
+                      socket.create_connection(address, timeout=3).close()
+                      break
+                  except OSError:
+                      time.sleep(2)
+          env:
+            - name: POSTGRES_HOST
+              value: {{ include "ml-api.databaseHost" . | quote }}
+            - name: POSTGRES_PORT
+              value: {{ include "ml-api.databasePort" . | quote }}
+          {{- include "ml-api.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml $migration.resources | nindent 12 }}
+      containers:
+        - name: migrate
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [python, -m, models.db]
+          args:
+            - migrate
+            - --app-role
+            - {{ $db.appUser | quote }}
+            - --app-password-file
+            - /run/secrets/app_db_password
+          # Set here, because the ConfigMap doesn't exist yet on install and
+          # still holds the old values during an upgrade's hooks.
+          env:
+            - name: DATABASE_URL
+              value: {{ include "ml-api.databaseUrl" (dict "root" . "user" $db.owner) | quote }}
+            - name: DATABASE_PASSWORD_FILE
+              value: /run/secrets/postgres_password
+            - name: DATABASE_ENABLED
+              value: "true"
+            - name: DATABASE_LOAD_DOTENV
+              value: "false"
+          {{- include "ml-api.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml $migration.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "ml-api.secretsMount" . | nindent 12 }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- include "ml-api.secretsVolume" (dict "root" . "files" (dict "postgres_password" "postgresPassword" "app_db_password" "appDbPassword")) | nindent 8 }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- end }}

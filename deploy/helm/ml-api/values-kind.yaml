@@ -1,0 +1,43 @@
+# Values for a local kind cluster. `make k8s-local` uses this file.
+
+image:
+  pullPolicy: Never
+
+postgres:
+  enabled: true
+  persistence:
+    size: 1Gi
+
+redis:
+  enabled: true
+  persistence:
+    size: 512Mi
+
+bundles:
+  source: volume
+  volume:
+    claimName: ml-serving-bundles
+
+api:
+  replicas: 1
+  autoscaling:
+    enabled: false
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: "1"
+
+worker:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+
+ingress:
+  enabled: false

@@ -20,7 +20,8 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
 | `make secrets` | Create the missing production secret files in `SECRETS_DIR` and print new API keys once ([details](deployment.md#deploy)) |
 | `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
-| `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down`; [`backup`](ops/backup.md) adds scheduled dumps, [`retention`](ops/retention.md) deletes old predictions |
+| `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down`; [`tls`](ops/tls.md) adds HTTPS, [`backup`](ops/backup.md) adds scheduled dumps, [`backup-upload`](ops/backup.md#off-site-copies) copies them off the host, [`retention`](ops/retention.md) deletes old predictions |
+| `make k8s-local` | Bring the [Helm chart](deployment.md#try-it-on-kind) up on a local kind cluster (`K8S_CLUSTER`, `K8S_CATALOG_DUMP`) |
 | `make backup-now` | Dump the catalog database into the `backups` volume (`STACK=prod` for production; the [backup service](ops/backup.md) must be running) |
 | `make backup-verify` | Restore the newest dump into a scratch database, check it and drop it (`STACK=prod` for production) |
 | `make mlflow-up` / `make mlflow-down` | Start or stop the optional [MLflow server](ops/mlflow.md) (its data is kept) |

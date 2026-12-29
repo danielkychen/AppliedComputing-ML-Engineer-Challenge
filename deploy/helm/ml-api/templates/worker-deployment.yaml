@@ -1,0 +1,52 @@
+{{- if .Values.worker.enabled }}
+{{- $fullname := include "ml-api.fullname" . }}
+{{- $worker := .Values.worker }}
+{{- $ids := dict "root" . "component" "worker" }}
+{{- $pod := dict "root" . "component" $worker }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "ml-api.labels" $ids | nindent 4 }}
+spec:
+  replicas: {{ $worker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ml-api.selectorLabels" $ids | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ml-api.selectorLabels" $ids | nindent 8 }}
+      annotations:
+        {{- include "ml-api.appAnnotations" $pod | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: {{ $worker.terminationGracePeriodSeconds }}
+      {{- include "ml-api.appPod" $pod | nindent 6 }}
+      containers:
+        - name: worker
+          image: {{ include "ml-api.image" (dict "root" . "image" $worker.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "ml-api.containerSecurityContext" . | nindent 10 }}
+          envFrom:
+            - configMapRef:
+                name: {{ $fullname }}
+          # The image's health check. Readiness only: it goes through Redis,
+          # so a Redis outage shouldn't restart the workers.
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - celery -A api.worker inspect ping --destination "celery@${HOSTNAME}" --timeout 5 || exit 1
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml $worker.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "ml-api.appMounts" . | nindent 12 }}
+      volumes:
+        {{- include "ml-api.appVolumes" $pod | nindent 8 }}
+{{- end }}
