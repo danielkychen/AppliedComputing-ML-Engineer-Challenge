@@ -18,6 +18,8 @@ batch routes depend on :func:`require_api_key`; the catalog and the prediction
 log depend on :func:`require_admin`. Both answer 503 when no key source is
 configured and 401 when the header is missing or does not match a configured
 key. :func:`require_admin` also answers 403 when the key is not an admin key.
+Upload routes use :class:`ApiKeyFirstRoute`, which checks the key before the
+request body is read.
 Health and the serving model list stay open.
 
 Key sources are read once with the rest of the API settings. Changing a key
@@ -26,11 +28,12 @@ file requires a process restart.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import Depends, HTTPException, Security, status
+from fastapi import Depends, HTTPException, Request, Response, Security, status
+from fastapi.routing import APIRoute
 from fastapi.security import APIKeyHeader
 
 from api.deps import get_settings
@@ -53,6 +56,7 @@ api_key_header = APIKeyHeader(
 
 __all__ = [
     "API_KEY_HEADER",
+    "ApiKeyFirstRoute",
     "ApiKeyIdentity",
     "api_key_header",
     "hash_api_key",
@@ -118,6 +122,15 @@ def require_api_key(
         HTTPException: 503 when no keys are configured; 401 when the header
             is missing or does not match.
     """
+    return _authenticate(settings, x_api_key)
+
+
+def _authenticate(settings: ApiSettings, x_api_key: str | None) -> ApiKeyIdentity:
+    """Return the identity of ``x_api_key``, or raise 503 or 401.
+
+    Keep this free of side effects: an upload runs it twice, once before the
+    body is read and once as the route's dependency.
+    """
     store = settings.api_key_store
     if not store:
         raise HTTPException(
@@ -154,3 +167,34 @@ def require_admin(
     if identity.role is not ApiKeyRole.ADMIN:
         raise Forbidden("This route needs an API key with the admin role")
     return identity
+
+
+class ApiKeyFirstRoute(APIRoute):
+    """Route that checks ``X-API-Key`` before FastAPI reads the request body.
+
+    FastAPI parses a body before it runs dependencies, so without this an
+    upload from a caller with no valid key would be read in full first. The
+    check raises the same 401 and 503 as :func:`require_api_key`, which still
+    runs as the route's dependency and declares the OpenAPI security scheme.
+    Routes without a body are left as they are.
+
+    ``get_settings`` overrides apply here too. When ``require_api_key`` or
+    ``api_key_header`` is overridden, the early check is skipped and FastAPI
+    resolves the override as usual.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Return the route handler with the key check in front of it."""
+        handler = super().get_route_handler()
+        if self.body_field is None:
+            return handler
+
+        async def check_key_first(request: Request) -> Response:
+            # ``self.dependency_overrides_provider`` is unset on routes of an
+            # included router, so read the overrides from the serving app.
+            overrides = getattr(request.app, "dependency_overrides", {})
+            if require_api_key not in overrides and api_key_header not in overrides:
+                _authenticate(get_settings(request), await api_key_header(request))
+            return await handler(request)
+
+        return check_key_first

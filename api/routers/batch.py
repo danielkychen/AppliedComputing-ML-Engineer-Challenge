@@ -40,7 +40,7 @@ from api.deps import (
     get_settings,
 )
 from api.exceptions import BatchUnavailable, InvalidImage, JobNotFound
-from api.middleware.auth import ApiKeyIdentity, require_api_key
+from api.middleware.auth import ApiKeyFirstRoute, ApiKeyIdentity, require_api_key
 from api.models import examples
 from api.models.batch import BatchJobResponse
 from api.models.forms import (
@@ -88,7 +88,7 @@ from api.utils.validators import (
 )
 from api.worker import run_batch_job
 
-router = APIRouter(tags=["batch"])
+router = APIRouter(tags=["batch"], route_class=ApiKeyFirstRoute)
 Caller = Annotated[ApiKeyIdentity, Depends(require_api_key)]
 DbSession = Annotated[Session, Depends(get_db_session)]
 ServingRegistry = Annotated[ModelService, Depends(get_model_service)]

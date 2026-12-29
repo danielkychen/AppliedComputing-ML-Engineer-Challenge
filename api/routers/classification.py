@@ -13,7 +13,7 @@ from api.deps import (
     get_result_cache,
     get_settings,
 )
-from api.middleware.auth import ApiKeyIdentity, require_api_key
+from api.middleware.auth import ApiKeyFirstRoute, ApiKeyIdentity, require_api_key
 from api.models import examples
 from api.models.forms import (
     ClassifierNameField,
@@ -36,7 +36,7 @@ from api.services.model_service import ModelService
 from api.settings import ApiSettings
 from api.utils.image_processing import read_image_upload
 
-router = APIRouter(tags=["inference"])
+router = APIRouter(tags=["inference"], route_class=ApiKeyFirstRoute)
 Caller = Annotated[ApiKeyIdentity, Depends(require_api_key)]
 DbSession = Annotated[Session, Depends(get_db_session)]
 ServingRegistry = Annotated[ModelService, Depends(get_model_service)]
