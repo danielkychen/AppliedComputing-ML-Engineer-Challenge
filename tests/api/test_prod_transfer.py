@@ -189,9 +189,22 @@ def test_transfer_checks_copies_then_imports(stack: Stack) -> None:
 def test_transfer_replaces_the_same_version(stack: Stack) -> None:
     _write_bundle(stack.volume / "net" / "2", "old")
     (stack.volume / "net" / "2" / "stale.onnx").write_text("old")
-    # Left behind by a copy that was interrupted.
+    # Left behind by runs that stopped during the copy and after the swap.
     _write_bundle(stack.volume / ".incoming", "partial")
-    _write_bundle(stack.volume / ".previous", "older")
+    _write_bundle(stack.volume / ".previous" / "net" / "2", "older")
+    assert stack.make("MODEL=net", "VERSION=2").returncode == 0
+    assert _files(stack.volume) == {
+        "net/1/metadata.json": "serving",
+        "net/2/metadata.json": "new",
+        "other/1/metadata.json": "other",
+    }
+
+
+def test_transfer_restores_a_bundle_from_an_interrupted_swap(stack: Stack) -> None:
+    # Another model's transfer stopped between moving the old bundle out and
+    # moving the new one in.
+    (stack.volume / ".previous" / "other").mkdir(parents=True)
+    (stack.volume / "other" / "1").rename(stack.volume / ".previous" / "other" / "1")
     assert stack.make("MODEL=net", "VERSION=2").returncode == 0
     assert _files(stack.volume) == {
         "net/1/metadata.json": "serving",

@@ -13,13 +13,18 @@ TRANSFER_IMPORT := $(COMPOSE_PROD) run --rm --no-deps -T --entrypoint python $(T
 # Like BUNDLES_REPLACE, but for /bundles/<name>/<version> only ($$1 and $$2).
 # The copy goes to a staging directory first, so a failed copy leaves the
 # current bundle in place; the swap itself is two renames within one volume.
+# The replaced bundle waits in .previous/<name>/<version>, so the next run, for
+# any model, first puts back a bundle that an interrupted swap left there.
 # Only the two fixed work directories are ever deleted.
-BUNDLE_REPLACE := set -e; target="/bundles/$$1/$$2"; \
-	rm -rf /bundles/.incoming; mkdir /bundles/.incoming; \
-	cp -a /src/. /bundles/.incoming/; \
-	rm -rf /bundles/.previous; mkdir -p "/bundles/$$1"; \
-	if [ -e "$$target" ]; then mv "$$target" /bundles/.previous; fi; \
-	mv /bundles/.incoming "$$target"; rm -rf /bundles/.previous
+BUNDLE_REPLACE := set -e; mkdir -p /bundles/.previous; cd /bundles/.previous; \
+	for old in */*; do \
+		if [ -d "$$old" ] && [ ! -e "/bundles/$$old" ]; then mv "$$old" "/bundles/$$old"; fi; \
+	done; \
+	cd /; rm -rf /bundles/.previous /bundles/.incoming; \
+	mkdir /bundles/.incoming; cp -a /src/. /bundles/.incoming/; \
+	mkdir -p "/bundles/$$1" "/bundles/.previous/$$1"; \
+	if [ -e "/bundles/$$1/$$2" ]; then mv "/bundles/$$1/$$2" "/bundles/.previous/$$1/$$2"; fi; \
+	mv /bundles/.incoming "/bundles/$$1/$$2"; rm -rf /bundles/.previous
 
 # MODEL and VERSION are read from the environment, where make puts variables
 # from its command line, so the shell never parses their values. Both become
