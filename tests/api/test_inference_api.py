@@ -11,6 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from api.middleware.auth import hash_api_key
+from api.services.inference_service import client_scoped_key
+from api.settings import ENV_API_KEYS
 from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
@@ -19,6 +22,9 @@ from tests.api.bundle_fixtures import (
     solid_jpeg,
     write_bundle,
 )
+
+CLIENT_HASH = hash_api_key("test-api-key")
+OTHER_API_KEY = "other-api-key"
 
 
 @pytest.fixture
@@ -105,7 +111,10 @@ def test_classify_returns_prediction_and_logs_row(
     with get_session() as session:
         rows = list_predictions(session, model_id=model_id)
     assert len(rows) == 1
-    assert rows[0].idempotency_key == "classify-1"
+    assert body["request_id"] == "req-classify-1"
+    # The log keeps only the client-scoped form of both values.
+    assert rows[0].idempotency_key == client_scoped_key(CLIENT_HASH, "classify-1")
+    assert rows[0].request_id == client_scoped_key(CLIENT_HASH, "req-classify-1")
     assert rows[0].prediction["task"] == "classify"
 
 
@@ -246,7 +255,7 @@ def test_detect_returns_prediction_and_logs_row(
     with get_session() as session:
         rows = list_predictions(session, model_id=model_id)
     assert len(rows) == 1
-    assert rows[0].idempotency_key == "detect-1"
+    assert rows[0].idempotency_key == client_scoped_key(CLIENT_HASH, "detect-1")
 
 
 def test_detect_rejects_classifier(
@@ -316,12 +325,107 @@ def test_classify_idempotency_replay_returns_stored_row(
     assert second_body["prediction"] == first_body["prediction"]
     assert second_body["confidence"] == first_body["confidence"]
     assert second_body["latency_ms"] == first_body["latency_ms"]
-    assert second_body["request_id"] == first_body["request_id"]
+    assert second_body["request_id"] == first_body["request_id"] == "req-replay-1"
 
     with get_session() as session:
         rows = list_predictions(session, model_id=model_id)
     assert len(rows) == 1
     assert rows[0].id == uuid.UUID(first_body["prediction_id"])
+
+
+@pytest.mark.parametrize("field", ["idempotency_key", "request_id"])
+@pytest.mark.parametrize(
+    ("route", "model"),
+    [("classify", "tiny_classifier"), ("detect", "tiny_yolo")],
+)
+def test_clients_with_the_same_retry_key_get_their_own_result(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    route: str,
+    model: str,
+    field: str,
+) -> None:
+    """Neither client replays the other; each still replays its own request."""
+    monkeypatch.setenv(ENV_API_KEYS, f"{hash_api_key(OTHER_API_KEY)}:free")
+    api_client: TestClient = request.getfixturevalue("api_client")
+
+    def send(api_key: str) -> dict:
+        response = api_client.post(
+            f"/api/v1/{route}",
+            files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
+            data={"model": model, field: "shared-value"},
+            headers={"X-API-Key": api_key},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first, other = send("test-api-key"), send(OTHER_API_KEY)
+    assert first["prediction_id"] != other["prediction_id"]
+    assert send("test-api-key")["prediction_id"] == first["prediction_id"]
+    assert send(OTHER_API_KEY)["prediction_id"] == other["prediction_id"]
+
+    expected = "shared-value" if field == "request_id" else None
+    assert first["request_id"] == other["request_id"] == expected
+    with get_session() as session:
+        assert len(list_predictions(session)) == 2
+
+
+def test_lost_insert_race_returns_the_clients_request_id(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry that misses the lookup but finds the row on insert still replays."""
+
+    def send() -> dict:
+        response = api_client.post(
+            "/api/v1/classify",
+            files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
+            data={"model": "tiny_classifier", "request_id": "req-race-1"},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = send()
+    monkeypatch.setattr(
+        "api.services.inference_service.lookup_idempotent_inference",
+        lambda *_args, **_kwargs: None,
+    )
+    second = send()
+    assert second["prediction_id"] == first["prediction_id"]
+    assert second["request_id"] == "req-race-1"
+
+
+def test_logged_request_is_found_by_correlation_id_not_request_id(
+    api_client: TestClient,
+) -> None:
+    response = api_client.post(
+        "/api/v1/classify",
+        files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
+        data={"model": "tiny_classifier", "request_id": "req-form-1"},
+        headers={"X-Request-ID": "req-header-1"},
+    )
+    assert response.status_code == 200, response.text
+
+    def logged(**params: str) -> list[str]:
+        listing = api_client.get("/api/v1/catalog/predictions", params=params)
+        assert listing.status_code == 200, listing.text
+        return [row["id"] for row in listing.json()]
+
+    assert logged(correlation_id="req-header-1") == [response.json()["prediction_id"]]
+    assert logged(request_id="req-form-1") == []
+
+
+def test_client_scoped_key_separates_client_from_value() -> None:
+    scoped = client_scoped_key("ab", "c")
+    assert scoped is not None
+    assert len(scoped) <= 128
+    assert scoped != client_scoped_key("a", "bc")
+    assert len(client_scoped_key("ab", "x" * 5000) or "") == len(scoped)
+    # Padding is ignored and blank means absent, as in the prediction log.
+    assert client_scoped_key("ab", " c ") == scoped
+    assert client_scoped_key("ab", "  ") is None
+    assert client_scoped_key("ab", None) is None
+    assert client_scoped_key(None, "batch:job:0") == "batch:job:0"
 
 
 def test_classify_requires_api_key(

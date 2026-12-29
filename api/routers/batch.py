@@ -40,7 +40,7 @@ from api.deps import (
     get_settings,
 )
 from api.exceptions import BatchUnavailable, InvalidImage, JobNotFound
-from api.middleware.auth import require_api_key
+from api.middleware.auth import ApiKeyIdentity, require_api_key
 from api.models import examples
 from api.models.batch import BatchJobResponse
 from api.models.forms import (
@@ -89,6 +89,7 @@ from api.utils.validators import (
 from api.worker import run_batch_job
 
 router = APIRouter(tags=["batch"])
+Caller = Annotated[ApiKeyIdentity, Depends(require_api_key)]
 DbSession = Annotated[Session, Depends(get_db_session)]
 ServingRegistry = Annotated[ModelService, Depends(get_model_service)]
 ApiSettingsDep = Annotated[ApiSettings, Depends(get_settings)]
@@ -210,7 +211,6 @@ def collect_batch_inputs(
     "/batch",
     response_model=BatchJobResponse,
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: json_example(
             examples.BATCH_INLINE_RESPONSE,
@@ -241,6 +241,7 @@ def collect_batch_inputs(
 def submit_batch(
     request: Request,
     response: Response,
+    caller: Caller,
     session: DbSession,
     service: ServingRegistry,
     settings: ApiSettingsDep,
@@ -319,7 +320,9 @@ def submit_batch(
         )
 
     try:
-        job = store.create_job(job_id=job_id, spec=spec, inputs=inputs)
+        job = store.create_job(
+            job_id=job_id, owner=caller.key_hash, spec=spec, inputs=inputs
+        )
     except redis.RedisError as exc:
         raise BatchUnavailable("Batch job store is unavailable") from exc
     try:
@@ -346,7 +349,6 @@ def submit_batch(
     "/batch/{job_id}",
     name="get_batch",
     response_model=BatchJobResponse,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: json_example(examples.BATCH_RUNNING_RESPONSE),
         **error_responses(
@@ -359,15 +361,17 @@ def get_batch(
         str,
         Path(description="Job id from POST /api/v1/batch", examples=[examples.JOB_ID]),
     ],
+    caller: Caller,
     store: BatchStore,
 ) -> BatchJobResponse:
     """Return a queued batch job's status, progress and results.
 
-    Results stay in Redis for ``BATCH_RESULT_TTL_SECONDS``; after that the job
-    returns 404.
+    Only the API key that submitted the job can read it; with any other key the
+    job returns 404, like an unknown id. Results stay in Redis for
+    ``BATCH_RESULT_TTL_SECONDS``; after that the job returns 404.
     """
     try:
-        job = store.get_job(job_id)
+        job = store.get_owned_job(job_id, owner=caller.key_hash)
     except redis.RedisError as exc:
         raise BatchUnavailable("Batch job store is unavailable") from exc
     if job is None:

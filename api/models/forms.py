@@ -74,8 +74,9 @@ RequestIdField = Annotated[
     str | None,
     Form(
         description=(
-            "Client request id stored on the prediction row; a retry with the "
-            "same id replays the stored prediction"
+            "Client request id; a retry with the same id and API key replays the "
+            "stored prediction. To find the row in the prediction log, send an "
+            "X-Request-ID header and filter on correlation_id"
         )
     ),
 ]
@@ -83,8 +84,8 @@ IdempotencyKeyField = Annotated[
     str | None,
     Form(
         description=(
-            "A retry with the same key replays the stored prediction instead of "
-            "running inference again"
+            "A retry with the same idempotency key and API key replays the stored "
+            "prediction instead of running inference again"
         )
     ),
 ]

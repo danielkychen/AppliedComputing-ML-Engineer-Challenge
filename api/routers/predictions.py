@@ -180,8 +180,22 @@ def create_predictions_batch(
 def list_logged_predictions(
     session: DbSession,
     model_id: uuid.UUID | None = Query(default=None),
-    request_id: str | None = Query(default=None),
-    correlation_id: str | None = Query(default=None),
+    request_id: str | None = Query(
+        default=None,
+        description=(
+            "Stored request id. Matches rows logged through this catalog route. "
+            "Classify and detect store a hash of the request_id they receive, so "
+            "it does not match the value sent to them; use correlation_id for "
+            "those rows"
+        ),
+    ),
+    correlation_id: str | None = Query(
+        default=None,
+        description=(
+            "X-Request-ID header of the classify, detect or batch request that "
+            "logged the row"
+        ),
+    ),
     source: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),

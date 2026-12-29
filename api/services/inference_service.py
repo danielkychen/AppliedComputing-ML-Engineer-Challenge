@@ -20,7 +20,11 @@ from api.models.responses import (
     response_from_bundle,
     response_from_replay,
 )
-from api.services.cache_service import InferenceCacheRequest, run_with_cache
+from api.services.cache_service import (
+    InferenceCacheRequest,
+    run_with_cache,
+    sha256_json,
+)
 from api.services.fallback import run_with_fallback, serving_format
 from api.services.model_service import (
     AmbiguousBundleRequest,
@@ -432,6 +436,28 @@ def _rollback_quietly(session: Session) -> None:
         logger.debug("Rollback after a catalog error also failed", exc_info=True)
 
 
+def client_scoped_key(client: str | None, value: str | None) -> str | None:
+    """Return the form of a retry key that is stored and matched in the log.
+
+    Clients pick their own ``request_id`` and ``idempotency_key``, so two of
+    them can pick the same one. Hashing the client together with the value
+    keeps their rows apart, and also keeps a client from naming a key the
+    server generated. The digest always fits the 128-character columns.
+
+    Args:
+        client: Hash of the caller's API key, or ``None`` for a key the server
+            generated, which is already unique and is stored as it is.
+        value: ``request_id`` or ``idempotency_key`` as received.
+
+    Returns:
+        The key to store, or ``None`` when ``value`` is missing or blank.
+    """
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return None
+    return cleaned if client is None else sha256_json([client, cleaned])
+
+
 def lookup_idempotent_inference(
     session: Session,
     *,
@@ -440,6 +466,8 @@ def lookup_idempotent_inference(
     idempotency_key: str | None,
 ) -> tuple[Prediction, ModelRecord] | None:
     """Return ``(prediction, catalog row)`` when a retry should short-circuit.
+
+    Both keys are in their stored form (see :func:`client_scoped_key`).
 
     Best effort: when the catalog is unreachable the lookup is skipped,
     and the request runs inference again rather than failing.
@@ -480,6 +508,8 @@ def log_inference_prediction(
 ) -> tuple[Prediction | None, bool]:
     """Persist an inference result; ``created`` is False on idempotent replay.
 
+    ``request_id`` and ``idempotency_key`` are in their stored form (see
+    :func:`client_scoped_key`).
     ``job_id`` and ``source="batch"`` tag rows written by batch jobs.
     The correlation id comes from :func:`get_request_id`; the batch worker
     sets it from the request that submitted the job.
@@ -502,9 +532,9 @@ def log_inference_prediction(
         model_id=catalog.id,
         model_name=bundle.name,
         artifact_uri=str(session_wrap.path),
-        request_id=(request_id or "").strip() or None,
+        request_id=request_id,
         correlation_id=get_request_id(),
-        idempotency_key=(idempotency_key or "").strip() or None,
+        idempotency_key=idempotency_key,
         job_id=job_id,
         prediction=prediction,
         confidence=confidence,
@@ -722,6 +752,7 @@ def run_inference(
     model_id: str | None,
     name: str | None,
     version: str | None,
+    client: str | None,
     request_id: str | None,
     idempotency_key: str | None,
     run: InferenceRunner,
@@ -741,7 +772,11 @@ def run_inference(
         model_id: Optional catalog id from ``metadata.json``.
         name: Optional bundle name.
         version: Optional bundle version.
-        request_id: Optional client request id for idempotent replay.
+        client: Hash of the caller's API key. ``request_id`` and
+            ``idempotency_key`` only match this client's earlier requests.
+            ``None`` when the server generated the keys (batch images).
+        request_id: Optional client request id for idempotent replay. The
+            response returns it as sent, not in its stored form.
         idempotency_key: Optional idempotency key.
         run: Task-specific runner (``run_classify`` or ``run_detect``).
         job_id: Batch job id stored on the prediction row.
@@ -762,18 +797,20 @@ def run_inference(
     if request is not None:
         set_access_log_fields(request, bundle)
     catalog = require_catalog_for_bundle(session, bundle)
+    request_id = (request_id or "").strip() or None
+    stored_request_id = client_scoped_key(client, request_id)
+    stored_idempotency_key = client_scoped_key(client, idempotency_key)
     replay = None
-    has_retry_key = (request_id or "").strip() or (idempotency_key or "").strip()
-    if catalog is not None and has_retry_key:
+    if catalog is not None and (stored_request_id or stored_idempotency_key):
         replay = lookup_idempotent_inference(
             session,
             model_id=str(catalog.id),
-            request_id=request_id,
-            idempotency_key=idempotency_key,
+            request_id=stored_request_id,
+            idempotency_key=stored_idempotency_key,
         )
     if replay is not None:
         row, catalog = replay
-        return response_from_replay(row=row, catalog=catalog)
+        return response_from_replay(row=row, request_id=request_id, catalog=catalog)
 
     (prediction, confidence, latency_ms), cached = run_with_cache(
         cache, bundle, lambda: run(bundle, image)
@@ -787,20 +824,20 @@ def run_inference(
         prediction=prediction,
         confidence=confidence,
         latency_ms=latency_ms,
-        request_id=request_id,
-        idempotency_key=idempotency_key,
+        request_id=stored_request_id,
+        idempotency_key=stored_idempotency_key,
         job_id=job_id,
         source=source,
     )
     if not created:
-        return response_from_replay(row=row, catalog=catalog)
+        return response_from_replay(row=row, request_id=request_id, catalog=catalog)
     return response_from_bundle(
         bundle=bundle,
         prediction=prediction,
         confidence=confidence,
         latency_ms=latency_ms,
         prediction_id=row.id if row is not None else None,
-        request_id=row.request_id if row is not None else request_id,
+        request_id=request_id,
         alias=catalog.alias if catalog is not None else None,
         cached=cached,
     )
