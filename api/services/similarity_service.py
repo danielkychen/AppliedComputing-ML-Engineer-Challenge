@@ -1,4 +1,4 @@
-"""Image similarity search over a loaded F5 index (G14).
+"""Image similarity search over a loaded similarity index.
 
 A query runs the shared inference steps: :func:`preprocess_image` with the
 index's ``preprocessing`` block, the embedder graph through
@@ -43,7 +43,7 @@ def run_similar(bundle: SimilarityBundle, image: Image.Image, *, k: int) -> RunR
         format that answered.
 
     Raises:
-        ModelUnavailable: No embedder format can serve (G5).
+        ModelUnavailable: No embedder format can serve.
     """
     prepared = preprocess_image(bundle, image)
     run = run_with_fallback(bundle, prepared.tensor)
@@ -104,7 +104,7 @@ def find_similar(
             loaded.
         version: Optional bundle version.
         k: Neighbours to return.
-        cache: Optional result cache bound to this upload (G10).
+        cache: Optional result cache bound to this upload.
 
     Returns:
         The nearest catalog images, most similar first.

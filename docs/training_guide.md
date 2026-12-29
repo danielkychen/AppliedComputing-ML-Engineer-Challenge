@@ -171,7 +171,7 @@ Optimize **requires** an MLflow model reference: `model.mlflow_model_uri` or `mo
   - TensorRT engines: GPU latency via `trtexec --loadEngine` (`latency_ms_gpu`) when TensorRT tooling is present
   - When `benchmark.batch_sizes` lists more than one size, each PyTorch / ONNX entry keeps the first size at the top level and stores the rest under `batches`
 
-Optional `export.output` (default `logits`) picks what a classifier graph outputs. `embeddings` stops it at the penultimate layer (`backbone.avgpool`, 1280-d for EfficientNet-B0) through `torchvision`'s feature extractor, so every format, the PyTorch baseline and the INT8 calibration use the embedder; the ONNX output is named `embeddings`. YOLO configs reject it. `configs/optimize/efficientnet_b0_tiny_imagenet_embedder.yml` is the F5 similarity embedder.
+Optional `export.output` (default `logits`) picks what a classifier graph outputs. `embeddings` stops it at the penultimate layer (`backbone.avgpool`, 1280-d for EfficientNet-B0) through `torchvision`'s feature extractor, so every format, the PyTorch baseline and the INT8 calibration use the embedder; the ONNX output is named `embeddings`. YOLO configs reject it. `configs/optimize/efficientnet_b0_tiny_imagenet_embedder.yml` is the similarity embedder.
 
 Optional `benchmark:` YAML keys (defaults shown): `warmup: 10`, `runs: 100`, `intra_op_threads: 0` (`0` uses one thread per physical core, set explicitly: ONNX Runtime's own default pins its workers to cores, and the calling thread can end up sharing one), `batch_sizes: [1]`. Production optimize configs set `batch_sizes: [1, 8]`. Sessions always set `graph_optimization_level` to `ORT_ENABLE_ALL`. YOLO ONNX export uses a dynamic batch axis when more than one batch size is requested.
 

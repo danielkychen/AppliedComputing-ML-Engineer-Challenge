@@ -1,4 +1,4 @@
-"""Redis result and model-list cache (G10)."""
+"""Redis result and model-list cache."""
 
 from __future__ import annotations
 
@@ -321,7 +321,7 @@ def test_degraded_result_is_not_cached(
     result_cache: ResultCache,
     redis_server: fakeredis.FakeServer,
 ) -> None:
-    """A G5 FP32 fallback must not be stored under the INT8 key."""
+    """An FP32 fallback must not be stored under the INT8 key."""
     from api.main import app
 
     name = "cache_degraded"
@@ -490,7 +490,7 @@ def test_unreachable_redis_through_the_real_lifespan(
     assert response.json()["cached"] is False
     assert models.status_code == 200
     assert models.json()["cached"] is False
-    # G5's health check pings Redis through the same shared pool.
+    # The health check pings Redis through the same shared pool.
     assert health.json()["redis"] == "unreachable"
 
 

@@ -1,4 +1,4 @@
-"""Run ONNX sessions with the INT8 → FP32 fallback and circuit breakers (G5).
+"""Run ONNX sessions with the INT8 → FP32 fallback and circuit breakers.
 
 Each model version tries the formats of :meth:`LoadedBundle.fallback_chain`
 in order: its default format, then FP32 if the default is INT8. A format is

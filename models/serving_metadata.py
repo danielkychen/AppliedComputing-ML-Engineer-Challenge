@@ -4,7 +4,7 @@ The API image ships ``api/`` and ``models/db`` only (plus this module and the
 similarity index module), so the schema check must not import PyTorch, MLflow,
 or the rest of ``models.*``. ``models.serving_bundle`` and ``api.services``
 both validate through here; :func:`validate_preprocessing` also checks the
-``preprocessing`` block of a similarity index (G14).
+``preprocessing`` block of a similarity index.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def validate_preprocessing(payload: dict[str, Any], *, source: str) -> None:
     """Check the ``input_size``, ``resize`` and ``normalize`` serving terms.
 
     Serving bundles hold them at the top of ``metadata.json``; similarity
-    indexes (F5) hold the same terms in the ``preprocessing`` block of
+    indexes hold the same terms in the ``preprocessing`` block of
     ``index.json``. Both feed the API's preprocessing.
 
     Args:

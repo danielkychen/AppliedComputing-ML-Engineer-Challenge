@@ -1,10 +1,10 @@
-# F5 image similarity search: index Tiny ImageNet train_fit with EfficientNet-B0
+# Image similarity search: index Tiny ImageNet train_fit with EfficientNet-B0
 # penultimate-layer embeddings and query it with the official val split.
 #
 #   make similarity CONFIG=configs/similarity/efficientnet_b0_tiny_imagenet.yml \
-#     MODEL_URI=models:/efficientnet_b0_tiny_imagenet/<E3 version>
+#     MODEL_URI=models:/efficientnet_b0_tiny_imagenet/<version>
 #
-# Writes <output_dir>/index/ (the serving artifact G14 loads),
+# Writes <output_dir>/index/ (the serving artifact the API loads),
 # similarity_metrics.json (recall@k and mAP@k for FP32 and INT8 embeddings)
 # and model_card.md.
 experiment:

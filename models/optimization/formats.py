@@ -27,7 +27,7 @@ ENGINE_FORMATS = frozenset({ENGINE_FP16, ENGINE_INT8})
 INT8_FORMATS = frozenset({ONNX_INT8, ENGINE_INT8})
 
 # ``export.output``: what a classifier graph outputs. Class logits, or the
-# penultimate-layer embeddings (F5 similarity search). Classifier consumers
+# penultimate-layer embeddings (similarity search). Classifier consumers
 # (validate, regression, serving bundles) must skip embedder exports.
 EXPORT_OUTPUT_LOGITS = "logits"
 EXPORT_OUTPUT_EMBEDDINGS = "embeddings"

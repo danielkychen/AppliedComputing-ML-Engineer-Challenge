@@ -1,4 +1,4 @@
-"""Example payloads for the OpenAPI docs (G13).
+"""Example payloads for the OpenAPI docs.
 
 One module holds every request and response example, so ``/docs``,
 ``docs/api/openapi.json`` and the Postman collection show the same ids and
@@ -7,7 +7,7 @@ routes reference them through ``responses=`` or ``Body(openapi_examples=...)``.
 ``tests/api/test_api_docs.py`` validates each example against its model, so
 an example cannot drift from the schema it documents.
 
-Error examples are built from the G7 exception classes in :mod:`api.openapi`.
+Error examples are built from the exception classes in :mod:`api.openapi`.
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ DETECT_RESPONSE: Final[dict[str, Any]] = {
     "cached": False,
 }
 
-# G5: the INT8 graph failed, so FP32 answered and the response says so.
+# The INT8 graph failed, so FP32 answered and the response says so.
 DETECT_DEGRADED_RESPONSE: Final[dict[str, Any]] = {
     **DETECT_RESPONSE,
     "variant": "fp32",
@@ -104,7 +104,7 @@ DETECT_DEGRADED_RESPONSE: Final[dict[str, Any]] = {
     "prediction": {**DETECT_RESPONSE["prediction"], "format": "fp32", "degraded": True},
 }
 
-# G14: the k nearest catalog images; image ids are paths under the dataset root.
+# The k nearest catalog images; image ids are paths under the dataset root.
 SIMILAR_RESPONSE: Final[dict[str, Any]] = {
     "model_name": SIMILARITY_NAME,
     "version": "1",

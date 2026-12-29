@@ -10,7 +10,7 @@
 
 ## Intended use
 
-Return the Tiny ImageNet training images most similar to a query image. The API serves the index at `POST /api/v1/similar` (Parts 2-4 plan, G14). Similarity is learnt from class labels, so neighbours share semantics (the same class), not exact near-duplicate structure.
+Return the Tiny ImageNet training images most similar to a query image. The API serves the index at `POST /api/v1/similar`. Similarity is learnt from class labels, so neighbours share semantics (the same class), not exact near-duplicate structure.
 
 ## Data
 
@@ -33,7 +33,7 @@ Relevance is the class label: a gallery image is relevant when it has the query'
 
 ## Limitations
 
-- INT8 embeddings lose accuracy on x86 CPUs without VNNI (AVX2 only), where ONNX Runtime's u8s8 kernels can saturate. With the same INT8 settings the EfficientNet-B0 classifier fell from 0.494 to 0.281 top-1 in the B4 sweep (`benchmarks/quant_sweep_efficientnet_b0_tiny_imagenet.md`). The gap was accepted; the metrics table reports it for embeddings.
+- INT8 embeddings lose accuracy on x86 CPUs without VNNI (AVX2 only), where ONNX Runtime's u8s8 kernels can saturate. With the same INT8 settings the EfficientNet-B0 classifier fell from 0.494 to 0.281 top-1 in the INT8 sweep (`benchmarks/quant_sweep_efficientnet_b0_tiny_imagenet.md`). The gap was accepted; the metrics table reports it for embeddings.
 - Class labels as relevance undercount visually similar images from other classes and overcount dissimilar images of the same class.
 - Brute-force search is linear in the gallery size; fine for the ~90k-image `train_fit` split, not for millions of images.
 - Rebuild the index whenever the embedder checkpoint changes: embeddings from different checkpoints are not comparable.

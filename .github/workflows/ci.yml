@@ -61,7 +61,7 @@ jobs:
     timeout-minutes: 10
 
     env:
-      # Keep in step with the prometheus image I4 pins in docker-compose.yml.
+      # Keep in step with the prometheus image pinned in docker-compose.yml.
       PROMETHEUS_IMAGE: prom/prometheus:v3.5.0
 
     steps:

@@ -1,4 +1,4 @@
-"""Redis cache for inference results and the serving model list (G10).
+"""Redis cache for inference results and the serving model list.
 
 **Results.** The key is the SHA-256 of the uploaded bytes plus the bundle's
 model name, version and format and the request options (``top_k`` for
@@ -10,7 +10,7 @@ The value is the prediction payload, its confidence and the latency of the
 inference that produced it. A hit skips inference; the route still logs a
 prediction row and says ``"cached": true``. The format in the key is the
 version's default format, and only results served in that format are stored:
-a degraded G5 fallback (FP32 after INT8 failed) is never cached.
+a degraded fallback (FP32 after INT8 failed) is never cached.
 
 **Model list.** ``GET /api/v1/models`` is cached under a fingerprint of the
 loaded bundles (``metadata.json``, loaded formats, default format, version
@@ -23,7 +23,7 @@ counts go to ``cache_requests_total`` only for lookups Redis answered.
 
 The client is redis-py asyncio on the pool shared with the rate limiter. The
 sync inference path reaches it through ``anyio.from_thread``; outside an
-AnyIO worker thread (for example a G11 Celery batch task) caching is skipped.
+AnyIO worker thread (for example a Celery batch task) caching is skipped.
 """
 
 from __future__ import annotations
@@ -145,7 +145,7 @@ def _decode_run_result(value: Any) -> RunResult | None:
 def _cacheable(prediction: dict[str, Any], bundle: LoadedBundle) -> bool:
     """Return whether a fresh result may be stored under the bundle's key.
 
-    G5 answers from FP32 when INT8 fails and marks the payload ``degraded``.
+    The API answers from FP32 when INT8 fails and marks the payload ``degraded``.
     Storing that under the INT8 key would serve an FP32 result as INT8 on
     every later hit, so only non-degraded results in the default format are
     stored.
@@ -177,7 +177,7 @@ class ResultCache:
         ttl_seconds: Expiry for every cached entry, in seconds.
         enabled: Whether the cache reads and writes Redis at all.
         redis_available: ``False`` while Redis is failing. The lifespan
-            stores the cache on ``app.state.result_cache`` so G5's health
+            stores the cache on ``app.state.result_cache`` so the health
             check can report this.
     """
 

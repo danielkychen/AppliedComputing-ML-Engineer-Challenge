@@ -1,4 +1,4 @@
-"""In-memory Pillow fixtures for G12 upload validation."""
+"""In-memory Pillow fixtures for upload validation."""
 
 from __future__ import annotations
 

@@ -93,7 +93,7 @@ class RequestLoggingMiddleware:
             # Starlette's ServerErrorMiddleware sits outside this stack and
             # would send a 500 through the original ``send``, dropping the
             # correlation header. Emit the canonical JSON 500 here while the
-            # id is still set (this also runs before G7's Exception handler).
+            # id is still set (this also runs before the Exception handler).
             logging.getLogger("api").exception("unhandled request error")
             if response_started:
                 raise

@@ -1,4 +1,4 @@
-# Grafana datasource provisioning (I5). I4 mounts monitoring/grafana/provisioning
+# Grafana datasource provisioning. Compose mounts monitoring/grafana/provisioning
 # at /etc/grafana/provisioning.
 apiVersion: 1
 

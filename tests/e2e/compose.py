@@ -1,4 +1,4 @@
-"""A thin ``docker compose`` wrapper for the end-to-end tests (H4).
+"""A thin ``docker compose`` wrapper for the end-to-end tests.
 
 The tests drive the Compose CLI through ``subprocess`` rather than a Python
 Docker client, so they exercise exactly the commands a person runs and add no

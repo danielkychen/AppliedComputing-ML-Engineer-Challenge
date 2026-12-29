@@ -28,7 +28,7 @@ class ServingSettings:
         version_pins: Per-model default version. Models without a pin serve
             their newest loaded version by default.
         breaker: Circuit-breaker thresholds for each model version and
-            format (G5).
+            format.
     """
 
     models_dir: Path

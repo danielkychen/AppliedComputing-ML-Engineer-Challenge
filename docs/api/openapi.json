@@ -662,7 +662,7 @@
                     }
                   },
                   "fallback": {
-                    "summary": "INT8 failed, so FP32 answered (G5)",
+                    "summary": "INT8 failed, so FP32 answered",
                     "value": {
                       "model_id": "0a9b8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d",
                       "model_name": "yolov8n_detection",
@@ -4467,7 +4467,7 @@
             }
           },
           "403": {
-            "description": "Sent by the gateway (I3): the path is blocked from outside; Prometheus scrapes ml-api directly inside the Compose network"
+            "description": "Sent by the gateway: the path is blocked from outside; Prometheus scrapes ml-api directly inside the Compose network"
           }
         }
       }
@@ -5671,7 +5671,7 @@
           "default_format"
         ],
         "title": "ModelHealthInfo",
-        "description": "Serving status of one model version in the health payload (G5)."
+        "description": "Serving status of one model version in the health payload."
       },
       "ModelInfo": {
         "properties": {
@@ -6579,7 +6579,7 @@
           "neighbors"
         ],
         "title": "SimilarityResponse",
-        "description": "JSON body returned by ``POST /api/v1/similar`` (G14).",
+        "description": "JSON body returned by ``POST /api/v1/similar``.",
         "examples": [
           {
             "cached": false,

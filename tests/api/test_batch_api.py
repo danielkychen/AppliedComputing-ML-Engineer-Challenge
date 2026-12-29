@@ -1,4 +1,4 @@
-"""Batch jobs: ``POST /api/v1/batch``, ``GET /api/v1/batch/{id}`` and the worker (G11).
+"""Batch jobs: ``POST /api/v1/batch``, ``GET /api/v1/batch/{id}`` and the worker.
 
 Celery runs in eager mode and Redis is fakeredis, so no broker or Redis
 server is needed.
@@ -121,7 +121,7 @@ def make_client(
     """Return a factory that starts the app with extra environment settings."""
     from api.main import app
 
-    # Own tier limits give these tests their own limiter and quota (R4).
+    # Own tier limits give these tests their own limiter and quota.
     monkeypatch.setenv("RATE_LIMIT_TIERS", "free:100000,pro:100000,internal:100000")
 
     clients: list[TestClient] = []
@@ -603,7 +603,7 @@ def test_batch_uses_pinned_version_and_model_field(
     serving_bundles: dict,
     make_client: ClientFactory,
 ) -> None:
-    """``model`` and ``version`` resolve like /classify, honouring G4 pins."""
+    """``model`` and ``version`` resolve like /classify, honouring version pins."""
     write_bundle(
         tmp_path / "serving" / "models",
         name="tiny_classifier",
@@ -644,7 +644,7 @@ def test_batch_uses_pinned_version_and_model_field(
 
 
 def test_batch_requests_use_tier_rate_limits(make_client: ClientFactory) -> None:
-    """R4's limiter counts batch calls and records rejections by tier."""
+    """The rate limiter counts batch calls and records rejections by tier."""
     client = make_client(
         RATE_LIMIT_TIERS="free:2,pro:2,internal:2",
         RATE_LIMIT_WINDOW_SECONDS="3599",
@@ -833,7 +833,7 @@ def test_crash_after_commit_does_not_duplicate_rows(
 
 
 class _FailingOrtSession:
-    """Stand-in ONNX Runtime session whose ``run`` always raises (G5)."""
+    """Stand-in ONNX Runtime session whose ``run`` always raises."""
 
     def run(self, *_args: object, **_kwargs: object) -> list[object]:
         raise RuntimeError("simulated ONNX Runtime failure")
@@ -848,7 +848,7 @@ def _break_classifier(service) -> None:
 def test_unavailable_model_fails_items_not_the_inline_job(
     client: TestClient,
 ) -> None:
-    """G5: a model with no format left fails each item with model_unavailable."""
+    """A model with no format left fails each item with model_unavailable."""
     _break_classifier(client.app.state.model_service)
 
     response = client.post(
@@ -872,7 +872,7 @@ def test_unavailable_model_fails_items_not_the_inline_job(
 def test_unavailable_model_fails_items_not_the_worker_job(
     client: TestClient,
 ) -> None:
-    """G5: on the worker, an open breaker is a per-item failure too."""
+    """On the worker, an open breaker is a per-item failure too."""
     from api.worker import get_worker_resources
 
     _break_classifier(get_worker_resources().service)

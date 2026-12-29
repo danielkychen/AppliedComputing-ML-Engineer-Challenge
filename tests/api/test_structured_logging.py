@@ -1,4 +1,4 @@
-"""G6: structured JSON logs and X-Request-ID correlation."""
+"""Structured JSON logs and X-Request-ID correlation."""
 
 from __future__ import annotations
 

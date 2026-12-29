@@ -1,4 +1,4 @@
-"""Run the H3 Locust load test headless, once per cache phase.
+"""Run the Locust load test headless, once per cache phase.
 
 ``make load-test`` calls this script. For each phase it runs
 ``tests/performance/locustfile.py`` with a fixed user count and duration and

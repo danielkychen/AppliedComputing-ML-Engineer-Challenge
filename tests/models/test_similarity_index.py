@@ -1,4 +1,4 @@
-"""F5 similarity index and retrieval metrics (NumPy / scikit-learn only)."""
+"""Similarity index and retrieval metrics (NumPy / scikit-learn only)."""
 
 from __future__ import annotations
 
@@ -203,7 +203,7 @@ def test_load_rejects_unknown_format_and_mismatched_files(tmp_path: Path) -> Non
 
 
 def test_index_module_loads_without_torch(tmp_path: Path) -> None:
-    """G14 serves the index from the API: loading it must not import torch."""
+    """The API serves the index: loading it must not import torch."""
     _toy_index().save(tmp_path / "index")
     code = (
         "import sys\n"

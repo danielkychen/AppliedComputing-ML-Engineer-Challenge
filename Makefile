@@ -45,7 +45,7 @@ docstrings: ## Check docstring coverage (interrogate)
 
 COVERAGE_INCLUDE := 'models/*,api/*'
 # Minimum line coverage for each gate. coverage.py's ``fail_under`` is one
-# number for the whole report, so the api/ gate (H5) is a second report on
+# number for the whole report, so the api/ gate is a second report on
 # the same data, filtered with --include.
 COVERAGE_MIN := 90
 API_COVERAGE_MIN := 90
@@ -183,7 +183,7 @@ job-list: ## List catalog later-job runs (optimize/validate/A-B/drift/regression
 api-dev: ## Run catalog API locally (uvicorn; expects Postgres on DATABASE_URL)
 	uv run uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
 
-# G13: docs/api/openapi.json comes from app.openapi(); the Postman collection
+# docs/api/openapi.json comes from app.openapi(); the Postman collection
 # comes from that file. tests/api/test_api_docs.py fails when either is stale.
 openapi: ## Write docs/api/openapi.json from the FastAPI app
 	uv run python -m scripts.export_openapi
@@ -191,7 +191,7 @@ openapi: ## Write docs/api/openapi.json from the FastAPI app
 postman: openapi ## Refresh openapi.json, then write docs/api/postman_collection.json from it
 	uv run python -m scripts.export_postman
 
-# Services of the API stack (I4). Postgres is left out of api-down because
+# Services of the API stack. Postgres is left out of api-down because
 # Part 1 training shares it; db-down stops it.
 API_STACK_SERVICES := gateway ml-api worker redis prometheus grafana
 
@@ -201,7 +201,7 @@ api-up: ## Build and start the Compose stack (gateway, ml-api, worker, redis, po
 api-down: ## Stop the Compose API stack (Postgres left running; use db-down to stop it)
 	docker compose stop $(API_STACK_SERVICES)
 
-# Production stack (I6): docker-compose.prod.yml over docker-compose.yml, as
+# Production stack: docker-compose.prod.yml over docker-compose.yml, as
 # the separate Compose project `ml-prod`. Secrets are read from SECRETS_DIR
 # (see .env.example). The project is passed with -p, which beats a
 # COMPOSE_PROJECT_NAME in the shell or .env (that would beat the file's own
@@ -247,7 +247,7 @@ worker-image: ## Build the ml-api image, then the Celery worker image on top of 
 	docker build -f docker/ml-api/Dockerfile -t ml-api .
 	docker build -f docker/worker/Dockerfile -t worker .
 
-# --- H3: load tests and memory profiling (results under benchmarks/load/) ---
+# --- Load tests and memory profiling (results under benchmarks/load/) ---
 LOAD_USERS ?= 4
 LOAD_DURATION ?= 60s
 LOAD_SPAWN_RATE ?= $(LOAD_USERS)

@@ -1,6 +1,6 @@
-# worker image: the Celery batch worker (G11) behind /api/v1/batch.
+# worker image: the Celery batch worker behind /api/v1/batch.
 #
-# Same base as ml-api: this image starts from the ml-api image (I1), so it
+# Same base as ml-api: this image starts from the ml-api image, so it
 # reuses that build's builder stage and uv cache mount, the venv synced from the
 # locked ``serve`` group (which includes celery), the non-root user and the
 # copied api/ and models/ files. Nothing is installed or copied here; only the

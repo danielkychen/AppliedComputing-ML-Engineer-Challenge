@@ -1021,7 +1021,7 @@ def test_export_unknown_version(tmp_path: Path, catalog_db: Path, monkeypatch):
 
 
 def test_find_job_run_skips_embedder_optimize_rows(monkeypatch):
-    """A newer F5 embedder export must not become the classifier bundle."""
+    """A newer similarity embedder export must not become the classifier bundle."""
     from types import SimpleNamespace
 
     from models import serving_bundle

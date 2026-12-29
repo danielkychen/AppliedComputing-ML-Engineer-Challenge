@@ -15,7 +15,7 @@ sequence over every model and then ends the run.
 The cache effect is measured two ways and written to ``LOAD_CACHE_SUMMARY``
 when the run stops:
 
-* client side, by counting results whose ``cached`` field (G10) is true
+* client side, by counting results whose ``cached`` field is true
   (batch items count one each);
 * server side, from the ``cache_requests_total`` counter scraped from
   ``/api/v1/metrics`` at start and stop.

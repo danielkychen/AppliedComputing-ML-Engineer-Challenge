@@ -182,7 +182,7 @@ def test_shipped_model_cards_cover_three_architectures(tmp_path: Path) -> None:
         "yolov8n_detection",
     }
     written = write_shipped_model_cards(output_dir=tmp_path / "cards")
-    # Three train starter cards plus the F5 similarity card.
+    # Three train starter cards plus the similarity card.
     assert [item.name for item in written] == [
         *SHIPPED_TRAIN_CONFIGS,
         *SHIPPED_SIMILARITY_CONFIGS,
@@ -499,7 +499,7 @@ def test_detector_card_reports_map_and_selection_split() -> None:
     assert "- **checkpoint selected on:** its `val` images" in text
     assert "slightly optimistic" in text
     assert "800 to train on and 200 to evaluate" in text
-    # YOLOv8n has a drift config, but D2 calibrated the classifiers only.
+    # YOLOv8n has a drift config, but only the classifiers were calibrated.
     assert "configs/drift/yolov8n.yml" in text
     assert "have not been measured" in text
 
@@ -555,8 +555,8 @@ def test_committed_cards_have_results_and_no_placeholders(name: str) -> None:
 def test_shipped_similarity_card_starter_and_committed_card(tmp_path: Path) -> None:
     """The starter card renders without metrics, and docs/model_cards/ ships one.
 
-    The committed card is not compared to the starter render: step 7b of the
-    human checklist commits it again with the real metrics filled in.
+    The committed card is not compared to the starter render:
+    a full run commits it again with the real metrics filled in.
     """
     written = write_shipped_model_cards(output_dir=tmp_path / "cards")
     by_name = {item.name: item.path for item in written}

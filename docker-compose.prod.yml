@@ -1,4 +1,4 @@
-# Production override (I6) for the I4 stack in docker-compose.yml.
+# Production override for the stack in docker-compose.yml.
 #
 #   make prod-bundles   # copy serving/models into the bundles volume
 #   make prod-up        # docker compose -f docker-compose.yml -f docker-compose.prod.yml up
@@ -10,15 +10,15 @@
 # - Replicas: two ml-api and two worker containers (ML_API_REPLICAS,
 #   WORKER_REPLICAS), no container_name. nginx resolves `ml-api` to every
 #   replica through Docker DNS (upstream `resolve`, re-read every 10 s), and
-#   all replicas share rate limits through Redis (R4). Prometheus finds each
+#   all replicas share rate limits through Redis. Prometheus finds each
 #   replica with dns_sd_configs in monitoring/prometheus/prometheus.yml.
 # - Only the gateway is published. Postgres and Grafana lose their host
 #   ports, and the `backend` network becomes internal (no route out). Reach
 #   Grafana through an SSH tunnel or a local override that publishes it on
-#   127.0.0.1; the deployment guide (I8) covers exposing it.
+#   127.0.0.1; the deployment guide covers exposing it.
 # - No bind mounts. Bundles come from the external named volume
 #   SERVING_BUNDLES_VOLUME, read-only, rather than being baked into the image:
-#   the ml-api image stays model-free as I1 decided, a model release does not
+#   the ml-api image stays model-free, a model release does not
 #   need an image rebuild, every replica on the host reads one copy, and
 #   `docker compose down -v` cannot delete it. Prometheus and Grafana read
 #   their files as Compose `configs`.

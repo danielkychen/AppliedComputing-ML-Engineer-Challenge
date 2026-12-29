@@ -1,4 +1,4 @@
-"""Prometheus scrape endpoint and metric helper labels (G8)."""
+"""Prometheus scrape endpoint and metric helper labels."""
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def test_metrics_endpoint_is_open_without_api_key(
 def test_metrics_after_classify_include_request_and_inference_series(
     api_client: TestClient,
 ) -> None:
-    """Classify traffic is counted; inference helper labels match the plan."""
+    """Classify traffic is counted; inference helper labels are exported."""
     response = api_client.post(
         "/api/v1/classify",
         files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
@@ -97,7 +97,7 @@ def test_metrics_after_classify_include_request_and_inference_series(
     assert response.status_code == 200, response.text
     body = response.json()
 
-    # G3 will call this from the ONNX path; exercise the helper with the
+    # The ONNX path calls this; exercise the helper with the
     # labels that scrape/Grafana expect after a classify.
     observe_inference_duration(
         model=body["model_name"],

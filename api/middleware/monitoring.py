@@ -1,8 +1,8 @@
 """Prometheus metrics middleware, registry helpers and scrape endpoint.
 
 Defines the HTTP request series plus the inference, fallback, cache,
-rate-limit and batch-queue series later PRs (G3, G5, G9, G10, G11) will
-increment. Helpers below are the stable call sites those PRs should use.
+rate-limit and batch-queue series. Other modules record them through the
+helpers below.
 
 When ``PROMETHEUS_MULTIPROC_DIR`` is set (several Uvicorn workers), the
 scrape handler merges per-process metric files via
@@ -56,7 +56,7 @@ HTTP_REQUEST_DURATION_SECONDS = Histogram(
     labelnames=("method", "route", "status"),
 )
 
-# Inference latency (G3): model / version / export format.
+# Inference latency: model / version / export format.
 INFERENCE_DURATION_SECONDS = Histogram(
     "inference_duration_seconds",
     "Model inference latency in seconds.",
@@ -76,14 +76,14 @@ INFERENCE_DURATION_SECONDS = Histogram(
     ),
 )
 
-# Fallback when a preferred format fails (G5).
+# Fallback when a preferred format fails.
 FALLBACK_TOTAL = Counter(
     "model_fallback_total",
     "Count of inference fallbacks to an alternate format.",
     labelnames=("model", "version", "from_format", "to_format"),
 )
 
-# Circuit breaker per model version and format (G5): 1 while open or
+# Circuit breaker per model version and format: 1 while open or
 # half-open, 0 once a run succeeds. livemax so any worker's open breaker shows.
 MODEL_BREAKER_OPEN = Gauge(
     "model_breaker_open",
@@ -92,7 +92,7 @@ MODEL_BREAKER_OPEN = Gauge(
     multiprocess_mode="livemax",
 )
 
-# Model version with no format serving in this worker (G5): 1 when every
+# Model version with no format serving in this worker: 1 when every
 # format the version can use has an open breaker or failed to load. Decided
 # per worker, then merged with livemax: 1 if any live worker cannot serve it.
 MODEL_VERSION_UNAVAILABLE = Gauge(
@@ -102,28 +102,28 @@ MODEL_VERSION_UNAVAILABLE = Gauge(
     multiprocess_mode="livemax",
 )
 
-# Best-effort prediction log writes that failed (G5): inference still answered.
+# Best-effort prediction log writes that failed: inference still answered.
 PREDICTION_LOG_FAILURES_TOTAL = Counter(
     "prediction_log_failures_total",
     "Inference results that could not be written to the predictions table.",
     labelnames=("model",),
 )
 
-# Result / metadata cache (G10).
+# Result / metadata cache.
 CACHE_REQUESTS_TOTAL = Counter(
     "cache_requests_total",
     "Cache lookups by cache and outcome.",
     labelnames=("cache", "result"),  # cache: result | models; result: hit | miss
 )
 
-# Tiered rate limiting (G9).
+# Tiered rate limiting.
 RATE_LIMIT_REJECTIONS_TOTAL = Counter(
     "rate_limit_rejections_total",
     "Requests rejected by the tiered rate limiter.",
     labelnames=("tier",),
 )
 
-# Batch job queue depth (G11), read from Redis on every scrape. Every API
+# Batch job queue depth, read from Redis on every scrape. Every API
 # process reads the same count, so the multiprocess merge keeps the latest
 # value instead of a sum. NaN means the depth is unknown (Redis is down).
 BATCH_QUEUE_DEPTH = Gauge(
@@ -141,7 +141,7 @@ def observe_inference_duration(
     format: str,
     duration_seconds: float,
 ) -> None:
-    """Record one inference latency sample (G3).
+    """Record one inference latency sample.
 
     Args:
         model: Serving model family name.
@@ -163,7 +163,7 @@ def inc_fallback(
     from_format: str,
     to_format: str,
 ) -> None:
-    """Increment the fallback counter when a format fails over (G5).
+    """Increment the fallback counter when a format fails over.
 
     Args:
         model: Serving model family name.
@@ -180,7 +180,7 @@ def inc_fallback(
 
 
 def set_breaker_open(*, model: str, version: str, format: str, is_open: bool) -> None:
-    """Publish one circuit breaker's state (G5).
+    """Publish one circuit breaker's state.
 
     Args:
         model: Serving model family name.
@@ -196,7 +196,7 @@ def set_breaker_open(*, model: str, version: str, format: str, is_open: bool) ->
 def set_model_version_unavailable(
     *, model: str, version: str, unavailable: bool
 ) -> None:
-    """Publish whether a model version can serve in this worker (G5).
+    """Publish whether a model version can serve in this worker.
 
     Args:
         model: Serving model family name.
@@ -209,7 +209,7 @@ def set_model_version_unavailable(
 
 
 def inc_prediction_log_failure(*, model: str) -> None:
-    """Count a prediction log write that failed while inference succeeded (G5).
+    """Count a prediction log write that failed while inference succeeded.
 
     Args:
         model: Serving model family name.
@@ -218,7 +218,7 @@ def inc_prediction_log_failure(*, model: str) -> None:
 
 
 def record_cache_hit(*, cache: str = "result") -> None:
-    """Record a cache hit for the result or metadata cache (G10).
+    """Record a cache hit for the result or metadata cache.
 
     Args:
         cache: ``result`` for inference results, ``models`` for the
@@ -228,7 +228,7 @@ def record_cache_hit(*, cache: str = "result") -> None:
 
 
 def record_cache_miss(*, cache: str = "result") -> None:
-    """Record a cache miss for the result or metadata cache (G10).
+    """Record a cache miss for the result or metadata cache.
 
     Args:
         cache: ``result`` for inference results, ``models`` for the
@@ -238,7 +238,7 @@ def record_cache_miss(*, cache: str = "result") -> None:
 
 
 def inc_rate_limit_rejection(*, tier: str) -> None:
-    """Increment when a request is rejected for exceeding its tier (G9).
+    """Increment when a request is rejected for exceeding its tier.
 
     Args:
         tier: API key tier (for example ``free``, ``pro``, ``internal``).
@@ -247,7 +247,7 @@ def inc_rate_limit_rejection(*, tier: str) -> None:
 
 
 def set_batch_queue_depth(*, depth: int | float, queue: str = "default") -> None:
-    """Set the observed batch queue depth (G11).
+    """Set the observed batch queue depth.
 
     Args:
         depth: Current queue length, or NaN when it is unknown.
@@ -428,7 +428,7 @@ def attach_metrics(app: Any, *, path: str = "/api/v1/metrics") -> None:
             },
             403: {
                 "description": (
-                    "Sent by the gateway (I3): the path is blocked from outside; "
+                    "Sent by the gateway: the path is blocked from outside; "
                     "Prometheus scrapes ml-api directly inside the Compose network"
                 )
             },

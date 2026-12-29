@@ -19,7 +19,7 @@ def find_optimize_run_for_model(
     """Return the newest classifier/detector optimize run for ``model_uri``.
 
     Matches ``tags.candidate_model_uri``, or ``params.mlflow_model_uri`` for
-    older runs. Skips embedder exports (``export_output=embeddings``, F5),
+    older runs. Skips embedder exports (``export_output=embeddings``),
     which share the classifier's model URI but output no logits.
     """
     target = model_uri.strip()

@@ -106,7 +106,7 @@ def _absolutize_sqlite_url(url: str, *, base: Path) -> str:
 def _apply_password_file(url: str) -> str:
     """Set the URL's password from ``DATABASE_PASSWORD_FILE`` when it is set.
 
-    The production Compose file (I6) mounts the Postgres password as a Docker
+    The production Compose file mounts the Postgres password as a Docker
     secret and passes a password-less ``DATABASE_URL``, so the password never
     sits in the environment. One trailing newline is stripped, as editors and
     ``echo`` add one.

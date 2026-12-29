@@ -1,4 +1,4 @@
-# Alert rules for the ML API (I5). Metric names come from
+# Alert rules for the ML API. Metric names come from
 # api/middleware/monitoring.py; tests/monitoring checks that they still exist.
 
 groups:
@@ -99,7 +99,7 @@ groups:
       - alert: ModelBreakerOpen
         # model_version_unavailable is 1 in a worker when no format of that
         # model version can serve there: every format it can use has an
-        # open breaker or failed to load (G5). Breakers are per worker, so
+        # open breaker or failed to load. Breakers are per worker, so
         # each worker decides this itself and the multiprocess merge keeps
         # the max: the alert fires when any worker cannot serve the version,
         # because requests routed to that worker get 503. An open INT8

@@ -1,4 +1,4 @@
-"""Checks for the Prometheus and Grafana files under ``monitoring/`` (I5).
+"""Checks for the Prometheus and Grafana files under ``monitoring/``.
 
 CI also runs ``promtool check config`` and ``promtool check rules``. These
 tests cover what promtool cannot: the dashboard JSON parses, and every query
@@ -304,7 +304,7 @@ def test_dashboard_covers_required_series() -> None:
 
 
 def test_breaker_alert_uses_the_per_worker_version_gauge() -> None:
-    """G5: availability is decided per worker, never by merging format gauges."""
+    """Availability is decided per worker, never by merging format gauges."""
     [rule] = [rule for rule in _alert_rules() if rule["alert"] == "ModelBreakerOpen"]
     metrics = _parse_promql(rule["expr"])[0]
     assert set(metrics) == {"model_version_unavailable"}

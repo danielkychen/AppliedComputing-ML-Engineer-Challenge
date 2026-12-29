@@ -1,7 +1,7 @@
 {
   "uid": "ml-api-overview",
   "title": "ML API overview",
-  "description": "Traffic, latency, errors, fallbacks, cache, rate limits and batch queue for ml-api (I5).",
+  "description": "Traffic, latency, errors, fallbacks, cache, rate limits and batch queue for ml-api.",
   "tags": [
     "ml-api",
     "prometheus"
@@ -307,7 +307,7 @@
           "instant": false
         }
       ],
-      "description": "Result and metadata cache hits over all lookups (G10)."
+      "description": "Result and metadata cache hits over all lookups."
     },
     {
       "type": "row",
@@ -790,7 +790,7 @@
           "legendFormat": "{{model}} {{version}} {{from_format}} -> {{to_format}}"
         }
       ],
-      "description": "Requests served by the fallback format after the preferred one failed (G5)."
+      "description": "Requests served by the fallback format after the preferred one failed."
     },
     {
       "type": "timeseries",
@@ -853,7 +853,7 @@
           "legendFormat": "{{model}} {{version}} {{format}} breaker"
         }
       ],
-      "description": "Unavailable: 1 when an API worker has no format of the version that can serve (G5); alert ModelBreakerOpen fires on it after 1 minute. Breaker: 1 while that format's circuit breaker is open or half-open in some worker."
+      "description": "Unavailable: 1 when an API worker has no format of the version that can serve; alert ModelBreakerOpen fires on it after 1 minute. Breaker: 1 while that format's circuit breaker is open or half-open in some worker."
     },
     {
       "type": "row",
@@ -1026,7 +1026,7 @@
           "legendFormat": "{{queue}}"
         }
       ],
-      "description": "Jobs waiting in the batch queue (G11). Alert BatchQueueBacklog fires above 50 for 10 minutes."
+      "description": "Jobs waiting in the batch queue. Alert BatchQueueBacklog fires above 50 for 10 minutes."
     }
   ]
 }

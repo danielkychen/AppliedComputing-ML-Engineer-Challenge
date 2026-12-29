@@ -264,9 +264,9 @@ def write_similarity_bundle(
     model_id: str | None = None,
     manifest_overrides: dict | None = None,
 ) -> Path:
-    """Write an F5-style similarity index directory under ``root/name/version``.
+    """Write a similarity index directory under ``root/name/version``.
 
-    The layout follows "Serving contract for G14": ``index.json``,
+    The layout matches what ``make similarity`` writes: ``index.json``,
     ``embeddings.npy``, ``labels.npy``, ``image_ids.json`` and the embedder
     graphs. The catalog is :data:`SIMILARITY_GALLERY`, embedded with
     :class:`TinyEmbedder` and indexed with ``SimilarityIndex.build``.

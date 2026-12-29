@@ -1,4 +1,4 @@
-"""Health report for ``/health``: models, catalog database and Redis (G5).
+"""Health report for ``/health``: models, catalog database and Redis.
 
 The overall status is:
 
@@ -102,7 +102,7 @@ async def check_redis(
     """Ping Redis with a short timeout.
 
     Args:
-        pool: The API's shared Redis pool (``app.state.redis_pool``, G10), so
+        pool: The API's shared Redis pool (``app.state.redis_pool``), so
             the health check opens no connections of its own.
         timeout: Overall timeout in seconds.
 

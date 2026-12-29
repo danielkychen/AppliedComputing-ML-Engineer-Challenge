@@ -1,4 +1,4 @@
-"""Helpers for the H3 Locust file, kept free of Locust imports.
+"""Helpers for the Locust file, kept free of Locust imports.
 
 Locust patches the standard library with gevent when it is imported, so the
 pytest process must not import ``locustfile.py``. Everything the load test
@@ -19,7 +19,7 @@ Environment variables (all optional):
   and ``/batch``; requests rotate through them. Blank means every
   classifier listed by ``GET /api/v1/models``.
 * ``LOAD_DETECT_MODELS``: the same for ``/detect``.
-* ``LOAD_SIMILAR_MODELS``: the same for ``/similar`` (G14). Blank means every
+* ``LOAD_SIMILAR_MODELS``: the same for ``/similar``. Blank means every
   similarity index listed; with none loaded, no ``/similar`` requests are sent.
 * ``LOAD_BATCH_SIZE``: images per ``/batch`` request. Keep it at or below
   ``BATCH_INLINE_MAX_IMAGES`` so batches run inline and need no worker.

@@ -1,4 +1,4 @@
-"""Fixtures that run the API against real Postgres and Redis (H2).
+"""Fixtures that run the API against real Postgres and Redis.
 
 ``postgres_db`` (a migrated throwaway database) and ``redis_url`` come from
 ``tests/conftest.py`` and skip when either server is unreachable. The tiny
@@ -68,7 +68,7 @@ def random_jpeg() -> bytes:
 
 
 def image_sha256(image: bytes) -> str:
-    """Return the upload digest the result cache puts in its keys (G10).
+    """Return the upload digest the result cache puts in its keys.
 
     Args:
         image: Uploaded image bytes.

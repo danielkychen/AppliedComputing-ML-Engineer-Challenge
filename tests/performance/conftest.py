@@ -1,4 +1,4 @@
-"""Fixtures for the H3 load-test smoke runs: tiny bundles, Redis and a live API.
+"""Fixtures for the load-test smoke runs: tiny bundles, Redis and a live API.
 
 The API runs as a real Uvicorn subprocess, because Locust (also a
 subprocess) needs an HTTP server to call. It serves the tiny ONNX bundles

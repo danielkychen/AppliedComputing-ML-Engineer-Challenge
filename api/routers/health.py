@@ -1,4 +1,4 @@
-"""Health route: ``GET /health`` and ``GET /api/v1/health`` (G5).
+"""Health route: ``GET /health`` and ``GET /api/v1/health``.
 
 Reports each model version as ``ok``, ``degraded`` or ``unavailable``, plus
 whether the catalog database and Redis are reachable. It answers 200 while

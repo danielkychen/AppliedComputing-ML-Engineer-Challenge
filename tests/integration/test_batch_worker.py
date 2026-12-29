@@ -1,4 +1,4 @@
-"""A queued batch job runs through a real Celery worker process (H2).
+"""A queued batch job runs through a real Celery worker process.
 
 The API publishes to Redis, a ``celery -A api.worker worker`` subprocess
 loads the bundles from disk, runs every image and writes prediction rows to

@@ -1,11 +1,11 @@
-"""OpenAPI metadata and shared response examples (G13).
+"""OpenAPI metadata and shared response examples.
 
 Routes document their responses with FastAPI's own ``responses=`` argument:
 
 * :func:`json_example` and :func:`json_examples` attach success examples
   from :mod:`api.models.examples`;
 * :func:`error_responses` attaches error examples. Each one is an
-  :class:`ErrorExample` built from a G7 exception class (or, for errors still
+  :class:`ErrorExample` built from an API exception class (or, for errors still
   raised as ``HTTPException``, from the status-to-code table), and rendered
   with :func:`api.exceptions.error_body`, so the docs show exactly the body
   the handlers send.
@@ -114,7 +114,7 @@ class ErrorExample:
         name: str | None = None,
         status_code: int | None = None,
     ) -> ErrorExample:
-        """Build an example from a typed G7 exception.
+        """Build an example from a typed API exception.
 
         Args:
             error: Exception class that supplies the code and status.

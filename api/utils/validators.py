@@ -2,8 +2,7 @@
 
 Limits come from :mod:`api.settings`, loaded once at process start. Routers
 keep calling :func:`api.utils.image_processing.read_image_upload`; that helper
-delegates format, dimension and decompression checks here so parallel router
-work (G3) does not need to change.
+delegates format, dimension and decompression checks here.
 """
 
 from __future__ import annotations

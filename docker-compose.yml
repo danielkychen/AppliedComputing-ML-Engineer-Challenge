@@ -1,4 +1,4 @@
-# Local service stack (I4): gateway -> ml-api, a Celery worker, Redis, Postgres,
+# Local service stack: gateway -> ml-api, a Celery worker, Redis, Postgres,
 # and Prometheus + Grafana behind the `monitoring` profile.
 #
 #   docker compose up -d --build --wait                        # API stack
@@ -32,12 +32,12 @@ x-app-env: &app-env
   DATABASE_LOAD_DOTENV: "false"
   DATASETS_ROOT: ${DATASETS_ROOT:-/app/datasets}
   DATASETS_ALLOW_ANY_ROOT: ${DATASETS_ALLOW_ANY_ROOT:-false}
-  # Auth (G9). API_KEYS_FILE is not passed: a host path does not exist in the
-  # container (I6 moves keys to Docker secrets).
+  # Auth. API_KEYS_FILE is not passed: a host path does not exist in the
+  # container (docker-compose.prod.yml moves keys to Docker secrets).
   API_KEY: ${API_KEY:-}
   API_KEYS: ${API_KEYS:-}
   API_KEY_DEFAULT_TIER: ${API_KEY_DEFAULT_TIER:-}
-  # Redis: rate limits (R4), cache (G10), batch job store and Celery (G11).
+  # Redis: rate limits, cache, batch job store and Celery.
   # Blank Celery URLs fall back to REDIS_URL.
   REDIS_URL: ${STACK_REDIS_URL:-redis://redis:6379/0}
   CELERY_BROKER_URL: ${STACK_CELERY_BROKER_URL:-}
@@ -49,7 +49,7 @@ x-app-env: &app-env
   BATCH_INLINE_MAX_IMAGES: ${BATCH_INLINE_MAX_IMAGES:-}
   BATCH_RESULT_TTL_SECONDS: ${BATCH_RESULT_TTL_SECONDS:-}
   BATCH_VISIBILITY_TIMEOUT_SECONDS: ${BATCH_VISIBILITY_TIMEOUT_SECONDS:-}
-  # Serving (G3-G5). Bundles are mounted at the image's SERVING_MODELS_DIR.
+  # Serving. Bundles are mounted at the image's SERVING_MODELS_DIR.
   # One ONNX Runtime thread by default, to match the 1-CPU limit below.
   SERVING_INTRA_OP_NUM_THREADS: ${SERVING_INTRA_OP_NUM_THREADS:-1}
   SERVING_FORMAT_OVERRIDES: ${SERVING_FORMAT_OVERRIDES:-}
@@ -57,7 +57,7 @@ x-app-env: &app-env
   SERVING_BREAKER_FAILURES: ${SERVING_BREAKER_FAILURES:-}
   SERVING_BREAKER_WINDOW_SECONDS: ${SERVING_BREAKER_WINDOW_SECONDS:-}
   SERVING_BREAKER_COOLDOWN_SECONDS: ${SERVING_BREAKER_COOLDOWN_SECONDS:-}
-  # Upload limits (G12).
+  # Upload limits.
   API_MAX_IMAGE_BYTES: ${API_MAX_IMAGE_BYTES:-}
   API_MIN_IMAGE_SIDE: ${API_MIN_IMAGE_SIDE:-}
   API_MAX_IMAGE_SIDE: ${API_MAX_IMAGE_SIDE:-}

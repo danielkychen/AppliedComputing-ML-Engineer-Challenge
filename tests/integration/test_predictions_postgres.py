@@ -1,4 +1,4 @@
-"""Every inference request writes one prediction row to Postgres (H2)."""
+"""Every inference request writes one prediction row to Postgres."""
 
 from __future__ import annotations
 

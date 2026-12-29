@@ -93,7 +93,7 @@ def test_artifacts_helpers(tmp_path: Path, mlflow_env: Path):
 
 
 def test_find_optimize_run_skips_embedder_exports():
-    """F5's embedder export shares the classifier URI but has no logits."""
+    """The similarity embedder export shares the classifier URI but has no logits."""
 
     def run(run_id: str, params: dict) -> RunSummary:
         return RunSummary(

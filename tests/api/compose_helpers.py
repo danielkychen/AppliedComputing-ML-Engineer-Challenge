@@ -1,7 +1,7 @@
 """Shared helpers for the Compose file tests.
 
-``test_compose_stack.py`` checks the local stack (I4) and
-``test_compose_prod.py`` its production override (I6). Both read the files'
+``test_compose_stack.py`` checks the local stack and
+``test_compose_prod.py`` its production override. Both read the files'
 ``${VAR}`` references and call the Docker Compose CLI the same way.
 """
 

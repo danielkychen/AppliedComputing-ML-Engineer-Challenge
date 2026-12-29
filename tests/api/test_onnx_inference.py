@@ -483,7 +483,7 @@ def _run_api_main_image_import(
         module = importlib.import_module("api.main")
         assert hasattr(module, "app")
         assert "torch" not in sys.modules
-        # The batch worker (G11) loads its config and the Redis transport.
+        # The batch worker loads its config and the Redis transport.
         worker = importlib.import_module("api.worker")
         assert worker.celery_app.conf.broker_url.startswith("redis://")
         importlib.import_module("kombu.transport.redis")
@@ -540,9 +540,9 @@ def test_serve_group_holds_runtime_packages_and_no_torch() -> None:
         "pyyaml",
         "alembic",
         "redis",
-        "limits",  # R4 rate limiter
-        "scikit-learn",  # G14 similarity index
-        "celery",  # G11 worker
+        "limits",  # rate limiter
+        "scikit-learn",  # similarity index
+        "celery",  # batch worker
         "kombu",  # celery's Redis transport
         "uvloop",  # from the uvicorn[standard] extra
     ):
@@ -582,7 +582,7 @@ def test_ml_api_dockerfile_installs_serve_group_and_copies_api_files() -> None:
     )
     # The root Dockerfile builds the same image (``make api-up``, the brief).
     assert (REPO_ROOT / "Dockerfile").resolve() == ML_API_DOCKERFILE.resolve()
-    # I1's BuildKit cache mount, which the worker image reuses through it.
+    # The BuildKit cache mount, which the worker image reuses through it.
     (install,) = dockerfile_installs(ML_API_DOCKERFILE)
     assert install.startswith("--mount=type=cache,target=/root/.cache/uv uv sync")
     # USER 10001:10001 names a real group (Celery warns on an unknown gid).

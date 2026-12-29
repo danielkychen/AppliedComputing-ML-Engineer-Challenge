@@ -1,4 +1,4 @@
-"""Celery app and batch task for ``/api/v1/batch`` (G11).
+"""Celery app and batch task for ``/api/v1/batch``.
 
 Run a worker with::
 

@@ -1,4 +1,4 @@
-"""Allow ``stage = 'similarity'`` on ``job_runs`` (F5 similarity index build).
+"""Allow ``stage = 'similarity'`` on ``job_runs`` (similarity index build).
 
 Revision ID: 0004_job_runs_similarity
 Revises: 0003_pred_correlation_id
