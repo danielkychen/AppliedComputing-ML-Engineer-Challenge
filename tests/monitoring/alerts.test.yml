@@ -1,0 +1,115 @@
+# Unit tests for the dependency alerts. CI runs them with
+# `promtool test rules`; times are minutes after the start.
+
+rule_files:
+  - ../../monitoring/prometheus/alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: One alert per outage, however many replicas see it
+    interval: 15s
+    input_series:
+      - series: 'dependency_up{job="ml-api", instance="a", dependency="redis"}'
+        values: "1x3 0x20"
+      - series: 'dependency_up{job="ml-api", instance="b", dependency="redis"}'
+        values: "1x3 0x20"
+      - series: 'dependency_up{job="ml-api", instance="a", dependency="database"}'
+        values: "1x23"
+      - series: 'dependency_up{job="ml-api", instance="b", dependency="database"}'
+        values: "1x23"
+    alert_rule_test:
+      # Down since minute 1, but not for a full minute yet.
+      - eval_time: 1m45s
+        alertname: RedisUnreachable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RedisUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "2 ml-api instance(s) can't reach Redis"
+              description: "Rate limits count per worker, the result cache is off and large batches are refused with 503. Check the redis service."
+      - eval_time: 3m
+        alertname: PostgresUnreachable
+        exp_alerts: []
+
+  - name: A disabled database has no series and raises no alert
+    interval: 15s
+    input_series:
+      - series: 'dependency_up{job="ml-api", instance="a", dependency="redis"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PostgresUnreachable
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RedisUnreachable
+        exp_alerts: []
+
+  # Alertmanager mutes PredictionsNotSaved while PostgresUnreachable fires, so
+  # the second must start first and end last.
+  - name: A Postgres outage covers the failed prediction writes
+    interval: 15s
+    input_series:
+      # Down from minute 2 to minute 6.
+      - series: 'dependency_up{job="ml-api", instance="a", dependency="database"}'
+        values: "1x7 0x15 1x60"
+      - series: 'prediction_log_failures_total{job="ml-api", instance="a", model="resnet50"}'
+        values: "0x7 1+1x15 16x60"
+    promql_expr_test:
+      # While the write failures alert, so does the outage.
+      - expr: |
+          count_over_time(
+            (ALERTS{alertname="PredictionsNotSaved", alertstate="firing"}
+              unless on() ALERTS{alertname="PostgresUnreachable", alertstate="firing"}
+            )[20m:15s]
+          )
+        eval_time: 20m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="PredictionsNotSaved", alertstate="firing"})
+        eval_time: 6m
+        exp_samples:
+          - value: 1
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgresUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "1 ml-api instance(s) can't reach Postgres"
+              description: "Models already looked up keep serving, but predictions aren't saved and catalog requests fail. Check the postgres service."
+      - eval_time: 15m
+        alertname: PostgresUnreachable
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PredictionsNotSaved
+        exp_alerts: []
+
+  - name: Predictions that can't be saved while Postgres is reachable
+    interval: 15s
+    input_series:
+      - series: 'dependency_up{job="ml-api", instance="a", dependency="database"}'
+        values: "1x60"
+      # A single failure on each replica.
+      - series: 'prediction_log_failures_total{job="ml-api", instance="a", model="resnet50"}'
+        values: "0x3 1x60"
+      - series: 'prediction_log_failures_total{job="ml-api", instance="b", model="resnet50"}'
+        values: "0x3 1x60"
+      - series: 'prediction_log_failures_total{job="ml-api", instance="a", model="vit"}'
+        values: "0x63"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PostgresUnreachable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PredictionsNotSaved
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              model: resnet50
+            exp_annotations:
+              summary: "Predictions of resnet50 aren't being saved"
+              description: "The API answered requests in the last 5 minutes but couldn't write them to the predictions table. Check the ml-api logs for the database error."

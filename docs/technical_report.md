@@ -242,7 +242,7 @@ Sources: [API guide](api/README.md#fallbacks-and-degraded-health) and [deploymen
 
 **The gateway and the API log JSON, one object per line.** The API logs each request's status and latency. For model requests it adds the model, version, format and key tier, and whether the answer came from the cache or a fallback. It never logs images, headers or API keys.
 
-**Prometheus collects metrics from every API replica**, and Grafana shows them on one dashboard ([screenshot](#what-one-container-can-do)). Nine alert rules cover these problems:
+**Prometheus collects metrics from every API replica**, and Grafana shows them on one dashboard ([screenshot](#what-one-container-can-do)). Twelve alert rules cover these problems:
 
 | Problem | Alert when |
 | --- | --- |
@@ -253,10 +253,12 @@ Sources: [API guide](api/README.md#fallbacks-and-degraded-health) and [deploymen
 | Fallbacks | A model has switched from INT8 to FP32 in the last 10 minutes |
 | Model unavailable | No format of a model can serve for 1 minute |
 | Batch backlog | More than 50 jobs wait for 10 minutes |
+| Redis or Postgres down | An API instance can't reach it for 1 minute |
+| Predictions lost | A prediction couldn't be saved in the last 5 minutes |
 
 Sources: [alert rules](../monitoring/prometheus/alerts.yml), [metrics](api/README.md#metrics) and [log format](../api/utils/logging.py).
 
-- **Nobody is notified yet.** CI checks that the rules are valid, but no Alertmanager is connected to send the alerts.
+- **Alertmanager sends the alerts** to a log by default, or to Slack or a webhook in production. [How to set it up](deployment.md#alerts).
 - **Drift isn't monitored live.** The drift check is a job run by hand, not a metric.
 
 ## Testing strategy
@@ -328,7 +330,7 @@ As a planning estimate, 50 new images per second would need 8 replicas with one 
 - **Training was short.** Two epochs fit the time available, and each recipe was run once, so the classifier results don't show variation between seeds. The winning recipe was picked on the split that gives the score, but the gaps are too large for that to change the outcome.
 - **Latency comes from one laptop.** Expect different numbers, and possibly a different best format, on other CPUs.
 - **Only one API container was load-tested.** Several replicas, the production stack and the batch workers were not.
-- **Nobody is notified of problems yet.** Prometheus evaluates alert rules for downtime, errors, latency, fallbacks and queue length, but nothing sends the alerts.
+- **Nobody is notified of problems by default.** Alerts go to a container log until you give Alertmanager a Slack or webhook URL.
 
 ## Next steps
 
@@ -339,4 +341,4 @@ As a planning estimate, 50 new images per second would need 8 replicas with one 
 5. Calibrate YOLOv8n's drift monitor, and test drift detection on smaller windows closer to real traffic.
 6. Time both models in the same regression run, so that the latency check is a fair comparison.
 7. Load-test several replicas and the batch workers on a machine with more cores.
-8. Connect an Alertmanager, and add a command that copies one model into the production catalog.
+8. Add a command that copies one model into the production catalog.

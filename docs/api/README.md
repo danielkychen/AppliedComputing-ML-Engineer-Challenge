@@ -382,8 +382,8 @@ instance stays in rotation, and 503 only when no model can serve.
 ## Metrics
 
 `GET /api/v1/metrics` serves Prometheus metrics: requests, inference latency by
-model, version and format, fallbacks, cache hits, rate-limit rejections and
-batch queue depth ([`api/middleware/monitoring.py`](../../api/middleware/monitoring.py)).
+model, version and format, fallbacks, cache hits, rate-limit rejections, batch
+queue depth and whether Redis and Postgres are reachable ([`api/middleware/monitoring.py`](../../api/middleware/monitoring.py)).
 
 The gateway answers **403** on this path
 ([`docker/gateway/nginx.conf`](../../docker/gateway/nginx.conf)), so it is not

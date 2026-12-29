@@ -32,7 +32,7 @@ _DASHBOARD_PROVIDERS = (
 )
 
 _CORE_SERVICES = {"gateway", "ml-api", "worker", "redis", "postgres"}
-_MONITORING_SERVICES = {"prometheus", "grafana"}
+_MONITORING_SERVICES = {"prometheus", "alertmanager", "alert-sink", "grafana"}
 _APP_SERVICES = ("ml-api", "worker")
 # Built here; their Dockerfiles carry the HEALTHCHECK.
 _BUILT_DOCKERFILES = {
@@ -58,12 +58,12 @@ def services(compose: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def test_stack_has_the_plan_services(services: dict[str, dict[str, Any]]) -> None:
-    """The brief's seven services exist; the old ``api`` name is gone."""
+    """The core and monitoring services exist; the old ``api`` name is gone."""
     assert set(services) == _CORE_SERVICES | _MONITORING_SERVICES
 
 
 def test_monitoring_is_behind_a_profile(services: dict[str, dict[str, Any]]) -> None:
-    """Prometheus and Grafana need the profile; the API stack starts without."""
+    """Monitoring services need the profile; the API stack starts without."""
     for name in _MONITORING_SERVICES:
         assert services[name]["profiles"] == ["monitoring"]
     for name in _CORE_SERVICES:
@@ -152,7 +152,8 @@ def test_networks(compose: dict[str, Any]) -> None:
     services = compose["services"]
     assert set(compose["networks"]) == {"frontend", "backend"}
     assert services["gateway"]["networks"] == ["frontend", "backend"]
-    for name in ("ml-api", "worker", "redis", "postgres", "prometheus"):
+    inside = _APP_SERVICES + ("redis", "postgres", "prometheus", "alertmanager")
+    for name in (*inside, "alert-sink"):
         assert services[name]["networks"] == ["backend"], name
 
 
@@ -175,21 +176,38 @@ def test_named_volumes(compose: dict[str, Any]) -> None:
         "pgdata",
         "redisdata",
         "prometheusdata",
+        "alertmanagerdata",
         "grafanadata",
     }
 
 
 def test_official_images_are_pinned(services: dict[str, dict[str, Any]]) -> None:
-    """Pulled images carry an exact version; Prometheus matches CI's promtool."""
-    for name in ("redis", "postgres", "prometheus", "grafana"):
+    """Pulled images carry an exact version, and CI's checkers match them."""
+    for name in ("redis", "postgres", *_MONITORING_SERVICES):
         image = services[name]["image"]
         repository, _, tag = image.rpartition(":")
         assert repository and tag and tag != "latest", image
     ci = yaml.safe_load(_CI_WORKFLOW.read_text())
-    ci_images = {
-        job.get("env", {}).get("PROMETHEUS_IMAGE") for job in ci["jobs"].values()
-    } - {None}
-    assert ci_images == {services["prometheus"]["image"]}
+    ci_env = ci["jobs"]["monitoring"]["env"]
+    assert ci_env["PROMETHEUS_IMAGE"] == services["prometheus"]["image"]
+    assert ci_env["ALERTMANAGER_IMAGE"] == services["alertmanager"]["image"]
+
+
+def test_alert_sink_uses_the_gateway_base_image(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """One Nginx version to pull and update."""
+    dockerfile = _BUILT_DOCKERFILES["gateway"].read_text()
+    assert f"FROM {services['alert-sink']['image']}\n" in dockerfile
+
+
+def test_make_api_down_stops_every_service_but_postgres(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    line = re.search(r"^API_STACK_SERVICES := (.+)$", makefile, re.MULTILINE)
+    assert line
+    assert set(line.group(1).split()) == set(services) - {"postgres"}
 
 
 def test_ci_service_containers_match_the_stack(

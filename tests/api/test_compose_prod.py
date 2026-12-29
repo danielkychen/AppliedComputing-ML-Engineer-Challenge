@@ -133,7 +133,7 @@ def test_bundles_come_from_the_external_volume(
 
 
 def test_monitoring_files_are_configs(services: dict[str, dict[str, Any]]) -> None:
-    """Prometheus and Grafana get their files where the local stack mounts them."""
+    """Monitoring services get their files where the local stack mounts them."""
     prometheus = {c["target"] for c in services["prometheus"]["configs"]}
     assert prometheus == {
         "/etc/prometheus/prometheus.yml",
@@ -147,6 +147,47 @@ def test_monitoring_files_are_configs(services: dict[str, dict[str, Any]]) -> No
         "/etc/grafana/provisioning/dashboards/dashboards.yml",
         f"{dashboards}/ml-api.json",
     }
+    alertmanager = {c["target"] for c in services["alertmanager"]["configs"]}
+    assert alertmanager == {
+        "/etc/alertmanager/alertmanager.yml",
+        "/etc/alertmanager/start.sh",
+    }
+    [sink] = services["alert-sink"]["configs"]
+    assert sink["target"] == "/etc/nginx/nginx.conf"
+
+
+def test_only_alertmanager_can_reach_a_webhook(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    """``backend`` has no route out; the sink doesn't need one."""
+    assert set(services["alertmanager"]["networks"]) == {"backend", "frontend"}
+    assert set(services["alert-sink"]["networks"]) == {"backend"}
+
+
+def test_alert_receiver_defaults_to_the_sink(
+    prod: dict[str, Any], services: dict[str, dict[str, Any]]
+) -> None:
+    """A deployment without a webhook secret still starts.
+
+    Docker refuses to start a container whose secret file is missing, so the
+    default is a file every host has.
+    """
+    alertmanager = services["alertmanager"]
+    assert alertmanager["environment"] == {"ALERT_RECEIVER": "sink"}
+    assert _secret_targets(alertmanager) == {f"{_SECRETS_DIR}/alert_webhook_url"}
+    assert prod["secrets"]["alert_webhook_url"]["file"] == "/dev/null"
+
+
+def test_webhook_url_comes_from_the_named_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALERT_RECEIVER", "slack")
+    monkeypatch.setenv("ALERT_WEBHOOK_URL_FILE", "./secrets/alert_webhook_url")
+    model = _config(_PROD_FILES)
+    environment = model["services"]["alertmanager"]["environment"]
+    assert environment == {"ALERT_RECEIVER": "slack"}
+    file = model["secrets"]["alert_webhook_url"]["file"]
+    assert file == str(REPO_ROOT / "secrets" / "alert_webhook_url")
 
 
 def test_app_replicas_without_container_names(
@@ -178,7 +219,7 @@ def test_every_service_is_hardened(services: dict[str, dict[str, Any]]) -> None:
         assert "no-new-privileges:true" in service["security_opt"], name
         limits = service["deploy"]["resources"]["limits"]
         assert {"cpus", "memory", "pids"} <= set(limits), name
-    for name in (*_APP_SERVICES, "gateway", "migrate"):
+    for name in (*_APP_SERVICES, "gateway", "migrate", "alertmanager", "alert-sink"):
         assert services[name]["cap_drop"] == ["ALL"], name
 
 
@@ -286,7 +327,10 @@ def test_postgres_and_grafana_passwords_are_secrets(
 
 
 def test_secrets_are_files_under_secrets_dir(prod: dict[str, Any]) -> None:
-    for name, secret in prod["secrets"].items():
+    # Optional: see test_alert_receiver_defaults_to_the_sink.
+    required = prod["secrets"].keys() - {"alert_webhook_url"}
+    for name in required:
+        secret = prod["secrets"][name]
         assert secret["file"] == str(REPO_ROOT / "secrets" / name), name
 
 
@@ -347,7 +391,8 @@ _PROD_COMMAND = (
         ("api-up", "docker compose up -d --build --wait"),
         (
             "api-down",
-            "docker compose stop gateway ml-api worker redis prometheus grafana",
+            "docker compose stop gateway ml-api worker redis prometheus "
+            "alertmanager alert-sink grafana",
         ),
         ("prod-up", f"{_PROD_COMMAND} up -d --build --wait"),
         ("prod-down", f"{_PROD_COMMAND} --profile monitoring down"),

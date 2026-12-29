@@ -193,7 +193,7 @@ postman: openapi ## Refresh openapi.json, then write docs/api/postman_collection
 
 # Services of the API stack. Postgres is left out of api-down because
 # Part 1 training shares it; db-down stops it.
-API_STACK_SERVICES := gateway ml-api worker redis prometheus grafana
+API_STACK_SERVICES := gateway ml-api worker redis prometheus alertmanager alert-sink grafana
 
 # Optional Compose overrides: COMPOSE_EXTRAS=tls,backup appends
 # -f compose/tls.yml -f compose/backup.yml to the local and production stacks.
@@ -205,7 +205,7 @@ COMPOSE_EXTRA_FILES := $(foreach name,$(COMPOSE_EXTRA_NAMES),-f compose/$(name).
 COMPOSE_EXTRA_PROD_FILES := $(foreach name,$(COMPOSE_EXTRA_NAMES),-f compose/$(name).yml$(patsubst %, -f %,$(wildcard compose/$(name).prod.yml)))
 COMPOSE_LOCAL := docker compose$(if $(COMPOSE_EXTRA_FILES), -f docker-compose.yml $(COMPOSE_EXTRA_FILES))
 
-api-up: ## Build and start the Compose stack (gateway, ml-api, worker, redis, postgres) and wait until healthy; add COMPOSE_PROFILES=monitoring for Prometheus + Grafana
+api-up: ## Build and start the Compose stack (gateway, ml-api, worker, redis, postgres) and wait until healthy; add COMPOSE_PROFILES=monitoring for Prometheus, Alertmanager + Grafana
 	$(COMPOSE_LOCAL) up -d --build --wait
 
 api-down: ## Stop the Compose API stack (Postgres left running; use db-down to stop it)
@@ -254,7 +254,7 @@ prod-bundles: ## Replace the contents of the production bundles volume (SERVING_
 		$(BUNDLES_COPY_IMAGE) \
 		sh -c '$(BUNDLES_REPLACE)'
 
-prod-up: ## Build and start the production stack (2 ml-api and 2 worker replicas) and wait until healthy; COMPOSE_PROFILES=monitoring adds Prometheus + Grafana
+prod-up: ## Build and start the production stack (2 ml-api and 2 worker replicas) and wait until healthy; COMPOSE_PROFILES=monitoring adds Prometheus, Alertmanager + Grafana
 	$(COMPOSE_PROD) up -d --build --wait
 
 prod-down: ## Stop and remove the production stack's containers (volumes kept)

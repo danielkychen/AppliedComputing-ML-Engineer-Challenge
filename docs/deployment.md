@@ -17,11 +17,12 @@ flowchart LR
     bundles -.-> worker
     prom[Prometheus] -.-> api
     grafana[Grafana] -.-> prom
+    prom -.-> alerts[Alertmanager]
 ```
 
-Only the gateway publishes a port. Prometheus and Grafana are optional. The stack runs on **one Docker host** as its own Compose project, `ml-prod`, with its own volumes, so it never touches the local stack or the training database.
+Only the gateway publishes a port. Prometheus, Alertmanager and Grafana are optional. The stack runs on **one Docker host** as its own Compose project, `ml-prod`, with its own volumes, so it never touches the local stack or the training database.
 
-With the default limits, the containers can use up to 3.5 CPUs and 4.4 GiB (5.4 GiB with the memory setting in step 2). Monitoring adds 1 CPU and 0.9 GiB.
+With the default limits, the containers can use up to 3.5 CPUs and 4.4 GiB (5.4 GiB with the memory setting in step 2). Monitoring adds 1.2 CPUs and 1 GiB.
 
 ## Deploy
 
@@ -81,7 +82,7 @@ prod up -d --wait postgres
 prod exec -T postgres sh -c 'pg_restore --no-owner --no-acl --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ~/ml-backups/catalog.dump
 ```
 
-**5. Start the stack.** A one-shot `migrate` container first updates the schema and creates the [restricted database role](#database-roles). The API and the workers start once it succeeds, so it's normal for `prod ps -a` to show it as exited with code 0. Add `COMPOSE_PROFILES=monitoring` in front for Prometheus and Grafana.
+**5. Start the stack.** A one-shot `migrate` container first updates the schema and creates the [restricted database role](#database-roles). The API and the workers start once it succeeds, so it's normal for `prod ps -a` to show it as exited with code 0. Add `COMPOSE_PROFILES=monitoring` in front for Prometheus, Alertmanager and Grafana.
 
 ```bash
 make prod-up
@@ -132,6 +133,7 @@ The API also ignores the forwarded scheme until it trusts the gateway, so the li
 | `SERVING_VERSION_PINS` | Newest version | Model version to serve by default |
 | `POSTGRES_APP_USER` | `mlops_app` | Database role of the API and the workers |
 | `SECRETS_DIR` | `./secrets` | Folder with the secret files |
+| `ALERT_RECEIVER`, `ALERT_WEBHOOK_URL_FILE` | `sink`, none | [Where alerts go](#alerts) |
 | `GATEWAY_PORT` | 8000 | Published port |
 
 Secrets reach the containers as files, never as environment variables:
@@ -211,6 +213,8 @@ The existing data stays in place. `migrate` creates the role in the database you
 
 Then run `make prod-up`. If you have already upgraded, change the line and run `prod restart ml-api`. The same applies to `API_KEYS` entries on a local stack; a plaintext `API_KEY` stays an admin key. Versions without key roles refuse to start with a three-part entry, so remove `:admin` again if you roll back to one.
 
+**From a version without Alertmanager:** nothing to prepare. With monitoring on, `make prod-up` adds the two new containers, and alerts go to a log until you [choose a receiver](#alerts).
+
 **Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`.
 
 ## Scaling the API
@@ -280,7 +284,7 @@ Nothing here has been built or tested; it shows how the pieces carry over.
 | `secrets/` files | Secrets mounted as files at the same paths |
 | CPU and memory limits | Resource requests and limits |
 | `migrate` container | A Job that runs before the rollout |
-| Prometheus and Grafana | Prometheus Operator with a ServiceMonitor |
+| Prometheus, Alertmanager and Grafana | Prometheus Operator with a ServiceMonitor |
 
 - **Readiness and liveness:** `/health` returns 503 only when no model can serve, so a replica that has lost Redis or Postgres stays in rotation. Use a plain TCP check for liveness, so that a model fault doesn't cause a restart loop.
 - **CPU limits:** Kubernetes enforces them the same way as Docker, by pausing the container. For whole, dedicated cores, use the static CPU manager policy with equal whole-number CPU requests and limits.
@@ -324,27 +328,72 @@ COMPOSE_EXTRAS=retention make prod-up
 
 ## Monitoring
 
-Start the stack with `COMPOSE_PROFILES=monitoring`. Prometheus scrapes every API replica and evaluates the rules in [`alerts.yml`](../monitoring/prometheus/alerts.yml): instances down, error rate, latency, model fallbacks and queue backlog.
+Start the stack with `COMPOSE_PROFILES=monitoring`. Prometheus scrapes every API replica and evaluates the rules in [`alerts.yml`](../monitoring/prometheus/alerts.yml): instances down, Redis or Postgres unreachable, predictions not saved, error rate, latency, model fallbacks and queue backlog. The [monitoring guide](../monitoring/README.md#alerts) lists them all.
 
-- **Alerts don't notify anyone yet.** Connect an Alertmanager to send them.
-- **Grafana isn't published.** To reach it, save this as `grafana-local.yml` on the host:
+### Alerts
 
-  ```yaml
-  services:
-    grafana:
-      ports: !override
-        - "127.0.0.1:3000:3000"
-  ```
+Prometheus passes its alerts to Alertmanager, which groups them and sends them to one receiver. `ALERT_RECEIVER` in `.env` chooses it:
 
-  Then add it to the command, and open an SSH tunnel from your machine:
+| `ALERT_RECEIVER` | Alerts go to |
+| --- | --- |
+| `sink` (default) | The log of the `alert-sink` container: `prod logs alert-sink` |
+| `slack` | A Slack channel, through an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) |
+| `webhook` | Any service that accepts [Alertmanager's JSON payload](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) |
 
-  ```bash
-  prod -f grafana-local.yml --profile monitoring up -d grafana
-  ```
+With the sink, **nobody is notified**: someone has to read the log. To use Slack or a webhook:
 
-  ```bash
-  ssh -L 3000:127.0.0.1:3000 <host>
-  ```
+1. Put the URL in a file. Anyone who has it can post to the channel, so treat it as a password. This reads it without leaving it in the shell history:
+
+   ```bash
+   read -rs URL
+   printf '%s' "$URL" > secrets/alert_webhook_url
+   chmod 644 secrets/alert_webhook_url
+   ```
+
+2. Set both options in `.env`:
+
+   ```
+   ALERT_RECEIVER=slack
+   ALERT_WEBHOOK_URL_FILE=./secrets/alert_webhook_url
+   ```
+
+3. Apply them, and check the receiver in the first line of the log:
+
+   ```bash
+   COMPOSE_PROFILES=monitoring make prod-up
+   prod logs alertmanager
+   ```
+
+4. Send a test alert. It arrives after about 30 seconds:
+
+   ```bash
+   prod exec alertmanager amtool alert add TestAlert --annotation='summary="Test alert"' --alertmanager.url=http://127.0.0.1:9093
+   ```
+
+If `ALERT_WEBHOOK_URL_FILE` is unset or the file is empty, alerts go to the sink, and the Alertmanager log says so. If it names a file that doesn't exist, Docker refuses to start Alertmanager. After changing the URL in the file, run `prod restart alertmanager`.
+
+Alertmanager has no published port. It joins the `frontend` network as well as `backend`, because `backend` has no route out.
+
+### Grafana
+
+Grafana isn't published. To reach it, save this as `grafana-local.yml` on the host:
+
+```yaml
+services:
+  grafana:
+    ports: !override
+      - "127.0.0.1:3000:3000"
+```
+
+Then add it to the command, and open an SSH tunnel from your machine:
+
+```bash
+prod -f grafana-local.yml --profile monitoring up -d grafana
+```
+
+```bash
+ssh -L 3000:127.0.0.1:3000 <host>
+```
 
 ## Known limits
 

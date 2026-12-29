@@ -123,7 +123,7 @@ The [technical report](docs/technical_report.md) has separate, more detailed dia
 
 ## How this answers the brief
 
-This project answers the [ML Engineer Challenge](https://github.com/appliedcomputingtech/ML-Engineer-Challenge). Four items are only partly done, and their names are in bold: mixed precision, TensorRT, the model files and alerting.
+This project answers the [ML Engineer Challenge](https://github.com/appliedcomputingtech/ML-Engineer-Challenge). Three items are only partly done, and their names are in bold: mixed precision, TensorRT and the model files.
 
 | Requirement | Status | Where to look |
 | --- | --- | --- |
@@ -140,7 +140,7 @@ This project answers the [ML Engineer Challenge](https://github.com/appliedcompu
 | All six endpoints, plus similarity search | Done | [Endpoints](docs/api/README.md#endpoints) |
 | Rate limits per tier, image validation, background jobs, model versions, fallbacks | Done | [API guide](docs/api/README.md) |
 | Structured logs with request ids, metrics, dashboard | Done | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging) |
-| **Alerting** | Nine rules are evaluated, but nothing sends the alerts | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging) |
+| Alerting | Done: twelve rules, sent to a log by default, or to Slack or a webhook | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging) |
 | OpenAPI spec and Postman collection | Done | [Postman](docs/api/README.md#postman) |
 | **Part 3: tests** | | |
 | Unit, integration and end-to-end tests, run by GitHub Actions | Done, with 93% coverage | [Testing guide](docs/testing.md) |
@@ -228,7 +228,7 @@ Settings come from `.env`, and [`.env.example`](.env.example) describes each one
 | Command | What it starts |
 | --- | --- |
 | `make api-up` | Gateway, API, worker, Redis and Postgres |
-| `COMPOSE_PROFILES=monitoring make api-up` | The same, plus Prometheus and Grafana (`http://127.0.0.1:3000`) |
+| `COMPOSE_PROFILES=monitoring make api-up` | The same, plus Prometheus, Alertmanager and Grafana (`http://127.0.0.1:3000`) |
 | `make prod-up` | The production stack with replicas; follow the [deployment guide](docs/deployment.md) first |
 | `make api-down` | Stops the local stack and keeps Postgres running |
 
@@ -272,7 +272,7 @@ GitHub Actions runs the first three on every pull request, with lint, image buil
 ├── benchmarks/         # Committed benchmark, sweep and drift calibration results
 ├── reports/part1/      # Committed validation, A/B, drift and regression results
 ├── docker/             # Images for the gateway, API and worker
-├── monitoring/         # Prometheus and Grafana configuration
+├── monitoring/         # Prometheus, Alertmanager and Grafana configuration
 ├── serving/            # ONNX serving bundles (gitignored) and their format
 ├── alembic/            # Catalog schema migrations
 └── docker-compose.yml  # Local stack; docker-compose.prod.yml runs replicas
@@ -310,7 +310,7 @@ The brief left some points open. This project assumes that:
 - **Accuracy is limited by short training.** The classifiers trained for two epochs, and YOLOv8n's score rests on 200 images.
 - **All measurements come from one laptop.** The best model format and the latency may differ on other CPUs.
 - **Scaling with replicas has not been measured.** The load test covers one API container.
-- **Alerts reach nobody yet.** Prometheus evaluates the rules, but no Alertmanager is connected.
+- **Alerts go to a log by default.** To notify someone, [give Alertmanager a Slack or webhook URL](docs/deployment.md#alerts).
 - **Redis, Postgres and the gateway run as single copies**, so losing the host stops the service.
 
 ## Future improvements
@@ -318,7 +318,7 @@ The brief left some points open. This project assumes that:
 1. Repeat the INT8 benchmarks on a CPU with VNNI, and build the TensorRT engines on a GPU.
 2. Train for longer, with several seeds and more of COCO.
 3. Load-test several API replicas on a machine with more cores.
-4. Add an Alertmanager, rolling updates and a command that copies one model into the production catalog.
+4. Add rolling updates and a command that copies one model into the production catalog.
 5. Move to Kubernetes when one host is no longer enough.
 
 The technical report lists more [limitations](docs/technical_report.md#limitations) and [next steps](docs/technical_report.md#next-steps).
