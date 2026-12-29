@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from psycopg import Cursor, sql
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import DatabaseError, OperationalError, ProgrammingError
+from sqlmodel import select
 
 from models.db.__main__ import main
 from models.db.migrate import (
@@ -41,6 +43,7 @@ from models.db.settings import (
     DatabaseSettings,
 )
 from models.db.tables.datasets import DatasetCreate
+from models.db.tables.predictions import Prediction
 from tests.integration.conftest import (
     CLASSIFIER,
     ClientFactory,
@@ -246,6 +249,37 @@ def test_app_role_cannot_change_the_schema_or_other_rows(
                 connection.execute(text(statement))
         # insufficient_privilege: permission denied, or not the owner.
         assert denied.value.orig.sqlstate == "42501", statement
+
+
+def test_only_the_owner_can_prune_predictions(
+    app_role: AppRole,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    now = datetime.now(UTC)
+    old = Prediction(created_at=now - timedelta(days=31))
+    recent = Prediction(created_at=now - timedelta(days=29))
+    with get_session() as session:
+        session.add_all([old, recent])
+        session.commit()
+        old_id, recent_id = old.id, recent.id
+
+    def remaining() -> set[uuid.UUID]:
+        with get_session() as session:
+            return set(session.exec(select(Prediction.id)))
+
+    command = ["prune-predictions", "--days", "30"]
+    monkeypatch.setenv(ENV_DATABASE_URL, app_role.url())
+    reset_engine()
+    with pytest.raises(ProgrammingError, match="permission denied"):
+        main(command)
+    assert remaining() == {old_id, recent_id}
+
+    monkeypatch.setenv(ENV_DATABASE_URL, app_role.owner_url)
+    reset_engine()
+    assert main(command) == 0
+    assert "Deleted 1 predictions" in capsys.readouterr().out
+    assert remaining() == {recent_id}
 
 
 def test_migrate_again_updates_password_and_resets_privileges(

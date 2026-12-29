@@ -19,7 +19,7 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make openapi` | Write `docs/api/openapi.json` from the FastAPI app |
 | `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
 | `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
-| `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down`; [`backup`](ops/backup.md) adds scheduled dumps |
+| `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down`; [`backup`](ops/backup.md) adds scheduled dumps, [`retention`](ops/retention.md) deletes old predictions |
 | `make backup-now` | Dump the catalog database into the `backups` volume (`STACK=prod` for production; the [backup service](ops/backup.md) must be running) |
 | `make backup-verify` | Restore the newest dump into a scratch database, check it and drop it (`STACK=prod` for production) |
 | `make mlflow-up` / `make mlflow-down` | Start or stop the optional [MLflow server](ops/mlflow.md) (its data is kept) |
