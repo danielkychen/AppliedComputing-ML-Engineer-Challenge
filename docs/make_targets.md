@@ -21,6 +21,7 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
 | `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down` |
 | `make prod-bundles` | Replace the contents of the production bundles volume with your local serving bundles |
+| `make prod-transfer MODEL=... VERSION=...` | Copy one model version into production: its bundle and its catalog rows ([details](deployment.md#update-a-model-or-the-code)) |
 | `make worker-image` | Build the `ml-api` image, then the worker image on top of it |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |
 | `make tests` | Run the unit pytest suite with coverage for `models` and `api` |

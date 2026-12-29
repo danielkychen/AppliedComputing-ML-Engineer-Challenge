@@ -145,7 +145,7 @@ Secrets reach the containers as files, never as environment variables:
 
 | Role | Used by | Can |
 | --- | --- | --- |
-| Owner (`POSTGRES_USER`) | Postgres itself and the `migrate` container | Everything |
+| Owner (`POSTGRES_USER`) | Postgres itself, the `migrate` container and the catalog import in `make prod-transfer` | Everything |
 | App role (`POSTGRES_APP_USER`) | API and workers | Read the catalog tables it serves from, add datasets and predictions, and change a model's alias and status |
 
 The app role can't create or alter tables, or delete rows. The exact list is `APP_ROLE_GRANTS` in [`models/db/roles.py`](../models/db/roles.py), and every `migrate` run resets the role to it, so grants made by hand don't last.
@@ -154,10 +154,34 @@ If the schema isn't at the version the code needs, the API refuses to start and 
 
 ## Update a model or the code
 
-**New bundles:** bundles load at startup, so copy them and restart one replica at a time. Wait until `prod ps` shows the first as healthy before restarting the next.
+**One new model version:** this copies its bundle and its catalog rows from the local stack into production. `MODEL` and `VERSION` are the two folder names under `serving/models/`.
 
 ```bash
-make prod-bundles
+make prod-transfer MODEL=<name> VERSION=<version>
+```
+
+- **What it adds:** the model, with the datasets, files, training runs, jobs and evaluations behind it. Rows that production already has are reused, and predictions are neither copied nor changed.
+- **Alias:** if the model is `production_ready` or `challenger` in the training database, that alias moves to it in production too. `production_ready` needs a passing evaluation. A similarity bundle brings in its embedder's rows but leaves the aliases alone.
+- **Conflicts:** if production has different data for the same model or dataset version, the command names the difference and stops before it changes anything.
+- **Order:** the bundle is copied before the rows, so an alias never points at a missing bundle. The rows go in as one transaction. If that last step fails, run the command again before you restart the API.
+
+To only look at what would be copied, write the catalog rows to a file:
+
+```bash
+uv run python -m models.db.transfer export --bundle serving/models/<name>/<version> --output model.json
+```
+
+**Every bundle at once:** `make prod-bundles` replaces the whole volume with your local bundles. It doesn't touch the catalog.
+
+**Restart to load the change:** bundles load at startup, and neither command restarts anything. `make prod-transfer` ends by printing the short way, which restarts all replicas together:
+
+```bash
+prod restart ml-api worker
+```
+
+To avoid an interruption, restart one replica at a time. Wait until `prod ps` shows the first as healthy before restarting the next.
+
+```bash
 docker restart ml-prod-ml-api-1
 docker restart ml-prod-ml-api-2
 prod restart worker
@@ -166,8 +190,6 @@ prod restart worker
 In a test under steady traffic, restarting the API replicas this way lost none of 760 requests.
 
 A worker gets 150 seconds to finish its current job before it stops (`stop_grace_period`), so restarting it can take that long.
-
-A new model version also needs its row in the production catalog. There is no command yet that copies one model across. Restoring a full dump again would replace the prediction history that production has recorded since.
 
 **New code:** run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run once, in the `migrate` container, before the new API and worker containers start.
 
@@ -308,5 +330,5 @@ Start the stack with `COMPOSE_PROFILES=monitoring`. Prometheus scrapes every API
 ## Known limits
 
 - The full production stack has been run with the real models, but not load-tested. The measured numbers come from one API replica.
-- There is no rolling update, and no command to copy a single model into the production catalog.
+- There is no rolling update.
 - Redis, Postgres and the gateway each run as a single copy.
