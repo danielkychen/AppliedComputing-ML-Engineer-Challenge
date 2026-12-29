@@ -26,6 +26,8 @@ from api.settings import (
     ENV_API_KEYS_FILE,
     ENV_RATE_LIMIT_TIERS,
     ENV_RATE_LIMIT_WINDOW_SECONDS,
+    ApiKeyGrant,
+    ApiKeyRole,
     RateLimitSettings,
     load_api_settings,
 )
@@ -366,7 +368,7 @@ def test_main_app_keeps_legacy_api_key(
     assert "X-RateLimit-Limit" in response.headers
 
 
-def test_hashed_tier_wins_over_legacy_api_key(
+def test_hashed_entry_wins_over_legacy_api_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     plaintext = "shared-secret"
@@ -376,7 +378,10 @@ def test_hashed_tier_wins_over_legacy_api_key(
     monkeypatch.setenv(ENV_API_KEY, plaintext)
     monkeypatch.setenv(ENV_API_KEYS_FILE, str(keys_file))
     monkeypatch.setenv(ENV_API_KEY_DEFAULT_TIER, "free")
-    assert load_api_settings().api_key_store[digest] == "pro"
+    # The legacy default role is admin; the listed entry must not gain it.
+    assert load_api_settings().api_key_store[digest] == ApiKeyGrant(
+        "pro", ApiKeyRole.INFERENCE
+    )
 
 
 @pytest.mark.parametrize("raw_key", [b"wrong", "caf\u00e9".encode("latin-1")])

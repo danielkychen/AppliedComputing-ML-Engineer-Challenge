@@ -2,7 +2,7 @@
 
 Every request adds a row to the `predictions` table, and nothing removes them. The optional `retention` service deletes the predictions older than a number of days you choose, once a day.
 
-**Deleted predictions are gone.** Only a [database dump](../deployment.md#backups) taken before the run still holds them.
+**Deleted predictions are gone.** Only a [database dump](backup.md) taken before the run still holds them.
 
 > **Think twice on the local stack.** It shares its database with the Part 1 training catalog, so the service deletes that prediction history too. This is why the number of days has no default.
 

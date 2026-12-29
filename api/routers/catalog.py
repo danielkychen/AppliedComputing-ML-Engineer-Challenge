@@ -1,4 +1,7 @@
-"""Catalog HTTP routes for datasets and model records."""
+"""Catalog HTTP routes for datasets and model records.
+
+Every route needs an API key with the ``admin`` role.
+"""
 
 from __future__ import annotations
 
@@ -18,14 +21,11 @@ from fastapi import (
 from sqlmodel import Session
 
 from api.deps import get_db_session
-from api.middleware.auth import require_api_key
+from api.middleware.auth import require_admin
 from api.models import examples
 from api.models.schemas import DatasetCreate, ModelAliasRequest
 from api.openapi import (
-    DATABASE_DISABLED,
-    KEYED_ERRORS,
-    RATE_LIMITED,
-    VALIDATION_ERROR,
+    CATALOG_ERRORS,
     ErrorExample,
     error_responses,
     json_example,
@@ -54,16 +54,14 @@ from models.db.repositories.models import (
 from models.db.tables.datasets import DatasetRead
 from models.db.tables.models import ModelRecordRead
 
-router = APIRouter()
+# Routers included below inherit the admin check.
+router = APIRouter(dependencies=[Depends(require_admin)])
 datasets_router = APIRouter(prefix="/datasets", tags=["datasets"])
 models_router = APIRouter(prefix="/models", tags=["catalog models"])
 DbSession = Annotated[Session, Depends(get_db_session)]
 DatasetId = Annotated[uuid.UUID, Path(examples=[examples.DATASET_ID])]
 ModelId = Annotated[uuid.UUID, Path(examples=[examples.CLASSIFIER_MODEL_ID])]
 
-# Open reads list the 429 because any request with a valid key is counted.
-_READ_ERRORS = (RATE_LIMITED, VALIDATION_ERROR, DATABASE_DISABLED)
-_WRITE_ERRORS = (*KEYED_ERRORS, VALIDATION_ERROR, DATABASE_DISABLED)
 DATASET_EXISTS = ErrorExample.http(
     status.HTTP_409_CONFLICT,
     summary="The slug and version are already registered",
@@ -95,7 +93,6 @@ ALIAS_REJECTED = ErrorExample.http(
     "",
     response_model=DatasetRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: {
             "model": DatasetRead,
@@ -105,7 +102,7 @@ ALIAS_REJECTED = ErrorExample.http(
             ),
         },
         status.HTTP_201_CREATED: json_example(examples.DATASET_READ),
-        **error_responses(*_WRITE_ERRORS, DATASET_EXISTS),
+        **error_responses(*CATALOG_ERRORS, DATASET_EXISTS),
     },
 )
 def register_dataset(
@@ -155,7 +152,7 @@ def register_dataset(
     response_model=list[DatasetRead],
     responses={
         status.HTTP_200_OK: json_example([examples.DATASET_READ]),
-        **error_responses(*_READ_ERRORS),
+        **error_responses(*CATALOG_ERRORS),
     },
 )
 def list_registered_datasets(
@@ -174,7 +171,7 @@ def list_registered_datasets(
     response_model=DatasetRead,
     responses={
         status.HTTP_200_OK: json_example(examples.DATASET_READ),
-        **error_responses(*_READ_ERRORS, DATASET_NOT_FOUND),
+        **error_responses(*CATALOG_ERRORS, DATASET_NOT_FOUND),
     },
 )
 def get_dataset_by_slug(
@@ -198,7 +195,7 @@ def get_dataset_by_slug(
     response_model=DatasetRead,
     responses={
         status.HTTP_200_OK: json_example(examples.DATASET_READ),
-        **error_responses(*_READ_ERRORS, DATASET_NOT_FOUND),
+        **error_responses(*CATALOG_ERRORS, DATASET_NOT_FOUND),
     },
 )
 def get_dataset(dataset_id: DatasetId, session: DbSession) -> DatasetRead:
@@ -218,7 +215,7 @@ def get_dataset(dataset_id: DatasetId, session: DbSession) -> DatasetRead:
     response_model=list[ModelRecordRead],
     responses={
         status.HTTP_200_OK: json_example([examples.MODEL_RECORD_READ]),
-        **error_responses(*_READ_ERRORS),
+        **error_responses(*CATALOG_ERRORS),
     },
 )
 def list_registered_models(
@@ -252,7 +249,7 @@ def list_registered_models(
     response_model=ModelRecordRead,
     responses={
         status.HTTP_200_OK: json_example(examples.MODEL_RECORD_READ),
-        **error_responses(*_READ_ERRORS, MODEL_RECORD_NOT_FOUND),
+        **error_responses(*CATALOG_ERRORS, MODEL_RECORD_NOT_FOUND),
     },
 )
 def get_model(model_id: ModelId, session: DbSession) -> ModelRecordRead:
@@ -270,12 +267,11 @@ def get_model(model_id: ModelId, session: DbSession) -> ModelRecordRead:
 @models_router.post(
     "/{model_id}/alias",
     response_model=ModelRecordRead,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: json_example(
             {**examples.MODEL_RECORD_READ, **examples.MODEL_ALIAS_REQUEST}
         ),
-        **error_responses(*_WRITE_ERRORS, MODEL_RECORD_NOT_FOUND, ALIAS_REJECTED),
+        **error_responses(*CATALOG_ERRORS, MODEL_RECORD_NOT_FOUND, ALIAS_REJECTED),
     },
 )
 def set_model_alias(
@@ -319,12 +315,11 @@ def set_model_alias(
 @models_router.post(
     "/{model_id}/retire",
     response_model=ModelRecordRead,
-    dependencies=[Depends(require_api_key)],
     responses={
         status.HTTP_200_OK: json_example(
             {**examples.MODEL_RECORD_READ, "status": "retired", "alias": None}
         ),
-        **error_responses(*_WRITE_ERRORS, MODEL_RECORD_NOT_FOUND),
+        **error_responses(*CATALOG_ERRORS, MODEL_RECORD_NOT_FOUND),
     },
 )
 def retire_registered_model(
