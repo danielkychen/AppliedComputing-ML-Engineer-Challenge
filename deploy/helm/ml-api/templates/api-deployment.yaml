@@ -1,0 +1,81 @@
+{{- $fullname := include "ml-api.fullname" . }}
+{{- $api := .Values.api }}
+{{- $ids := dict "root" . "component" "api" }}
+{{- $pod := dict "root" . "component" $api }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "ml-api.labels" $ids | nindent 4 }}
+spec:
+  {{- if not $api.autoscaling.enabled }}
+  replicas: {{ $api.replicas }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "ml-api.selectorLabels" $ids | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ml-api.selectorLabels" $ids | nindent 8 }}
+      annotations:
+        {{- include "ml-api.appAnnotations" $pod | nindent 8 }}
+    spec:
+      {{- include "ml-api.appPod" $pod | nindent 6 }}
+      containers:
+        - name: ml-api
+          image: {{ include "ml-api.image" (dict "root" . "image" $api.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "ml-api.containerSecurityContext" . | nindent 10 }}
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: {{ $fullname }}
+          env:
+            - name: PORT
+              value: "8000"
+            - name: UVICORN_WORKERS
+              value: {{ toString $api.uvicornWorkers | quote }}
+            {{- $forwarded := $api.forwardedAllowIps }}
+            {{- if and (not $forwarded) .Values.ingress.enabled }}
+            {{- $forwarded = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" }}
+            {{- end }}
+            {{- with $forwarded }}
+            - name: FORWARDED_ALLOW_IPS
+              value: {{ . | quote }}
+            {{- end }}
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          # 503 only when no model can serve. The database ping inside it can
+          # take up to 5 seconds when Postgres is unreachable.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 3
+          # A TCP check, so that a model fault doesn't cause a restart loop.
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $api.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "ml-api.appMounts" . | nindent 12 }}
+      volumes:
+        {{- include "ml-api.appVolumes" $pod | nindent 8 }}

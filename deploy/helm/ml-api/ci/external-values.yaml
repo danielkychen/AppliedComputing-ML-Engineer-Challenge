@@ -1,0 +1,24 @@
+# External Postgres and Redis, bundles on a volume, Ingress with TLS.
+image:
+  registry: registry.example.com/ml
+  tag: 0123abc
+  pullSecrets: [registry-credentials]
+
+database:
+  external:
+    host: postgres.example.com
+    params: sslmode=require
+
+redis:
+  external:
+    url: rediss://redis.example.com:6380/0
+
+bundles:
+  volume:
+    claimName: ml-serving-bundles
+
+ingress:
+  className: nginx
+  tlsSecretName: ml-api-tls
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 32m

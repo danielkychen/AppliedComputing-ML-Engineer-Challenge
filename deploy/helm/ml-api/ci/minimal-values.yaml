@@ -1,0 +1,26 @@
+# In-cluster Postgres and Redis without persistence, no worker, no autoscaling.
+postgres:
+  enabled: true
+  persistence:
+    enabled: false
+
+redis:
+  enabled: true
+  persistence:
+    enabled: false
+
+bundles:
+  source: objectStorage
+  objectStorage:
+    remote: bundles:my-bucket/serving/models
+
+api:
+  replicas: 1
+  autoscaling:
+    enabled: false
+
+worker:
+  enabled: false
+
+ingress:
+  enabled: false

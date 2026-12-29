@@ -1,0 +1,242 @@
+# Values for the ml-api chart. docs/deployment.md explains how to install it.
+#
+# This file holds no secret values. Passwords and API keys come from
+# Kubernetes Secrets that you create before installing (see `secrets`).
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Images. This repository builds and scans its images but publishes none, so
+# build ml-api and worker, push them to a registry your cluster can pull from,
+# and set `registry` and `tag`. The names match `make worker-image`.
+image:
+  # Prefix for the ml-api and worker repositories, such as registry.example.com/ml.
+  registry: ""
+  tag: latest
+  pullPolicy: IfNotPresent
+  # Names of existing image pull Secrets.
+  pullSecrets: []
+
+# Existing Kubernetes Secrets. Each entry names a key in the Secret `name`,
+# or in its own `secretName` when set. Pods mount them read-only at
+# /run/secrets/<file>, the paths docker-compose.prod.yml uses, and each pod
+# gets only the files it needs.
+secrets:
+  name: ml-api-secrets
+  # Readable by the pod's group only.
+  defaultMode: 0440
+  apiKeys:
+    secretName: ""
+    key: api_keys
+  # The restricted app role's password.
+  appDbPassword:
+    secretName: ""
+    key: app_db_password
+  # The database owner's password, used only by the migration Job and the
+  # optional in-cluster Postgres.
+  postgresPassword:
+    secretName: ""
+    key: postgres_password
+  redisPassword:
+    secretName: ""
+    key: redis_password
+
+# Settings for the API and the worker, stored in a ConfigMap. The names and
+# defaults are those of .env.example. Blank values keep the app's default.
+config:
+  SERVING_INTRA_OP_NUM_THREADS: "1"
+  SERVING_FORMAT_OVERRIDES: ""
+  SERVING_VERSION_PINS: ""
+  SERVING_BREAKER_FAILURES: ""
+  SERVING_BREAKER_WINDOW_SECONDS: ""
+  SERVING_BREAKER_COOLDOWN_SECONDS: ""
+  RATE_LIMIT_WINDOW_SECONDS: ""
+  RATE_LIMIT_TIERS: ""
+  CACHE_ENABLED: ""
+  CACHE_TTL_SECONDS: ""
+  BATCH_INLINE_MAX_IMAGES: ""
+  BATCH_RESULT_TTL_SECONDS: ""
+  BATCH_VISIBILITY_TIMEOUT_SECONDS: ""
+  API_MAX_IMAGE_BYTES: ""
+  API_MIN_IMAGE_SIDE: ""
+  API_MAX_IMAGE_SIDE: ""
+  API_MAX_IMAGE_PIXELS: ""
+  API_MAX_BATCH_IMAGES: ""
+  API_MAX_BATCH_BYTES: ""
+  DATASETS_ROOT: /app/datasets
+  DATASETS_ALLOW_ANY_ROOT: "false"
+
+# Catalog database. The migration Job connects as `owner`, and the API and
+# the worker as the restricted role `appUser`, which the Job creates.
+database:
+  name: mlops
+  owner: mlops
+  appUser: mlops_app
+  # External Postgres, used when postgres.enabled is false.
+  external:
+    host: ""
+    port: 5432
+    # Query parameters for the URL, such as sslmode=require.
+    params: ""
+
+# Optional single Postgres for a local kind or k3d cluster.
+postgres:
+  enabled: false
+  image: postgres:16
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# Redis for rate limits, the cache and batch jobs.
+redis:
+  # Optional single Redis for a local kind or k3d cluster.
+  enabled: false
+  image: redis:7.4.10-alpine
+  maxmemory: 192mb
+  persistence:
+    enabled: true
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  # External Redis, used when enabled is false. Leave the password out: it
+  # comes from secrets.redisPassword. Use rediss:// for TLS.
+  external:
+    url: ""
+
+# Serving bundles, laid out as <name>/<version>/ like serving/models/.
+bundles:
+  # volume: mount an existing PersistentVolumeClaim read-only.
+  # objectStorage: an init container copies them with rclone into the pod.
+  source: volume
+  volume:
+    claimName: ""
+    subPath: ""
+  objectStorage:
+    image: rclone/rclone:1.75.2
+    # <remote in the rclone config>:<bucket>/<path>
+    remote: ""
+    # Existing Secret holding an rclone config file.
+    secretName: ml-api-bundles
+    secretKey: rclone_conf
+    sizeLimit: 2Gi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+  # Change this to roll the API and worker pods after updating the bundles.
+  revision: ""
+
+api:
+  image:
+    repository: ml-api
+    # Overrides image.tag when set.
+    tag: ""
+  # Ignored while autoscaling.enabled is true.
+  replicas: 2
+  uvicornWorkers: 1
+  # Addresses whose X-Forwarded-* headers the API trusts. Blank uses the
+  # private ranges while ingress.enabled is true, and Uvicorn's default otherwise.
+  forwardedAllowIps: ""
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 750m
+      memory: 1Gi
+  tmpSizeLimit: 256Mi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    # Each API or worker process can open 15 Postgres connections, and
+    # Postgres accepts 100 by default.
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+worker:
+  enabled: true
+  image:
+    repository: worker
+    tag: ""
+  replicas: 2
+  # Time to finish the current job after SIGTERM.
+  terminationGracePeriodSeconds: 150
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      cpu: 500m
+      memory: 768Mi
+  tmpSizeLimit: 256Mi
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Runs `python -m models.db migrate` as the database owner before every
+# install and upgrade, and sets up the app role.
+migration:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+ingress:
+  enabled: true
+  className: ""
+  host: ml-api.example.com
+  annotations: {}
+  # Existing TLS Secret for `host`. Blank serves without TLS.
+  tlsSecretName: ""
+  # /api/v1/metrics is left out on purpose, as the Compose gateway blocks it.
+  paths:
+    - /health
+    - /api/v1/health
+    - /api/v1/models
+    - /api/v1/classify
+    - /api/v1/detect
+    - /api/v1/similar
+    - /api/v1/batch
+    - /api/v1/catalog
+    - /docs
+    - /redoc
+    - /openapi.json
+
+# Existing ServiceAccount for the API and worker pods, for example one with
+# access to object storage. Its token is mounted only when
+# automountServiceAccountToken is true.
+serviceAccountName: ""
+automountServiceAccountToken: false

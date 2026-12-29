@@ -1,0 +1,19 @@
+# External Postgres and Redis, bundles downloaded from object storage.
+database:
+  external:
+    host: postgres.example.com
+
+redis:
+  external:
+    url: redis://default@redis.example.com:6379/0
+
+bundles:
+  source: objectStorage
+  objectStorage:
+    remote: bundles:my-bucket/serving/models
+  revision: "1"
+
+secrets:
+  postgresPassword:
+    secretName: ml-api-db-owner
+    key: password

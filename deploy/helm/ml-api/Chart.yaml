@@ -1,0 +1,7 @@
+apiVersion: v2
+name: ml-api
+description: The ML API and its batch worker, with a migration Job that runs before each install and upgrade.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"

@@ -1,0 +1,126 @@
+{{- $pg := .Values.postgres }}
+{{- if $pg.enabled }}
+{{- $name := printf "%s-postgres" (include "ml-api.fullname" .) }}
+{{- $ids := dict "root" . "component" "postgres" }}
+{{- $db := .Values.database }}
+{{/*
+On install, Postgres has to exist before the migration Job, which is a
+pre-install hook. So Postgres is created by earlier hooks, with Helm's
+ownership metadata, and the next upgrade adopts it as a release resource.
+*/}}
+{{- $bootstrap := and .Release.IsInstall .Values.migration.enabled }}
+{{- $annotations := dict "helm.sh/hook" "pre-install" "helm.sh/hook-delete-policy" "before-hook-creation" "meta.helm.sh/release-name" .Release.Name "meta.helm.sh/release-namespace" .Release.Namespace }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ml-api.labels" $ids | nindent 4 }}
+  {{- if $bootstrap }}
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $annotations) | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    {{- include "ml-api.selectorLabels" $ids | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ml-api.labels" $ids | nindent 4 }}
+  {{- if $bootstrap }}
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "-5") $annotations) | nindent 4 }}
+  {{- end }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ml-api.selectorLabels" $ids | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ml-api.selectorLabels" $ids | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with include "ml-api.imagePullSecrets" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- include "ml-api.podSecurityContext" 999 | nindent 6 }}
+      containers:
+        - name: postgres
+          image: {{ $pg.image | quote }}
+          imagePullPolicy: IfNotPresent
+          {{- include "ml-api.containerSecurityContext" . | nindent 10 }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: {{ $db.owner | quote }}
+            - name: POSTGRES_DB
+              value: {{ $db.name | quote }}
+            - name: POSTGRES_PASSWORD_FILE
+              value: /run/secrets/postgres_password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          # Over TCP: during first-time setup the server listens on its socket only.
+          readinessProbe:
+            exec:
+              command: [/bin/sh, -c, 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: postgres
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            {{- toYaml $pg.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "ml-api.secretsMount" . | nindent 12 }}
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        {{- include "ml-api.secretsVolume" (dict "root" . "files" (dict "postgres_password" "postgresPassword")) | nindent 8 }}
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
+        {{- if not $pg.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if $pg.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $pg.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $pg.persistence.size }}
+  {{- end }}
+{{- end }}

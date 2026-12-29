@@ -1,0 +1,17 @@
+{{- $fullname := include "ml-api.fullname" . }}
+{{ $fullname }} is installed in namespace {{ .Release.Namespace }}.
+{{- if .Values.ingress.enabled }}
+
+API: {{ if .Values.ingress.tlsSecretName }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}
+{{- else }}
+
+Reach the API with:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $fullname }} 8000:{{ .Values.service.port }}
+{{- end }}
+
+Metrics for Prometheus: /api/v1/metrics on the API pods, port 8000.
+{{- if and .Values.postgres.enabled .Values.migration.enabled .Release.IsInstall }}
+
+The in-cluster Postgres was created before the migration Job. Run
+`helm upgrade` once so that `helm uninstall` removes it with the release.
+{{- end }}
