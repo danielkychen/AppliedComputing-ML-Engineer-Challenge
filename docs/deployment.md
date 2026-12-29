@@ -90,14 +90,25 @@ curl -s http://localhost:8000/api/v1/models
 
 ### TLS and client addresses
 
-The gateway serves plain HTTP. Put a load balancer or reverse proxy that terminates TLS in front of it, and don't expose the gateway's port directly.
+The gateway serves plain HTTP, so put a proxy that terminates TLS in front of it.
 
-The gateway also limits each client address to 20 requests per second, with bursts of 40. Behind a proxy, every request appears to come from the proxy, so **all clients would share that one limit**. Tell Nginx to trust the proxy, in the `http` block of `docker/gateway/nginx.conf`:
+**With the built-in proxy.** The `tls` override adds Caddy, which gets and renews the certificates, and removes the gateway's own port. Client addresses and the `https` scheme are passed through correctly. Set `TLS_DOMAIN` in `.env`, then:
+
+```bash
+COMPOSE_EXTRAS=tls make prod-up
+```
+
+[HTTPS with Caddy](ops/tls.md) covers the settings, certificates and local use.
+
+**With your own load balancer or proxy.** Don't expose the gateway's port directly: only the proxy should be able to reach it. The gateway also needs to know which addresses to trust. It limits each client address to 20 requests per second, with bursts of 40, and by default every request appears to come from the proxy, so **all clients would share that one limit**. In the `server` block of `docker/gateway/nginx.conf`, add these lines after the `include`:
 
 ```nginx
 set_real_ip_from 10.0.0.0/8;   # your proxy's address range
 real_ip_header   X-Forwarded-For;
+set $forwarded_proto $http_x_forwarded_proto;
 ```
+
+The API also ignores the forwarded scheme until it trusts the gateway, so the links it returns would start with `http`. Set `FORWARDED_ALLOW_IPS` on the `ml-api` service, as [`compose/tls.yml`](../compose/tls.yml) does.
 
 ## Configuration and secrets
 
