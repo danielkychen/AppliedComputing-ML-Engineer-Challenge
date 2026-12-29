@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from dotenv import dotenv_values
+from dotenv.parser import decode_escapes, parse_stream
 
 from api.settings import ApiKeyRole, hash_api_key, parse_key_entry
 
@@ -46,7 +46,10 @@ SECRET_BYTES = 32
 FOLDER_MODE = 0o700
 FILE_MODE = 0o644
 
-_DEVICE_DIR = Path("/dev")
+_ENV_QUOTED = re.compile(
+    r"""\s*(?:export\s+)?[^=]+=\s*(?:'|"((?:\\.|[^"\\])*)")""", re.DOTALL
+)
+_ENV_ESCAPE = re.compile(r"""\\[\\'"abfnrtv$]""")
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _BRACED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])(.*))?", re.DOTALL)
 _SINGLE_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-[^{}$]*\}")
@@ -137,6 +140,13 @@ class SecretResult:
     needs_value: bool = False
 
 
+def _decode_env_escape(match: re.Match[str]) -> str:
+    """Decode one escape in a double-quoted env value, keeping ``\\$`` literal."""
+    if match.group() == "\\$":
+        return "$$"
+    return decode_escapes(_ENV_ESCAPE, match.group())
+
+
 def compose_environment(
     project_dir: Path,
     *,
@@ -161,14 +171,26 @@ def compose_environment(
     if env_file is not None and not env_file.is_file():
         raise SecretsError(f"Env file not found: {env_file}")
     source = env_file if env_file is not None else project_dir / ".env"
+    shell = dict(os.environ if environ is None else environ)
     values: dict[str, str] = {}
     if source.is_file():
-        values = {
-            key: value
-            for key, value in dotenv_values(source).items()
-            if value is not None
-        }
-    values.update(os.environ if environ is None else environ)
+        with source.open(encoding="utf-8") as stream:
+            for binding in parse_stream(stream):
+                if binding.key is None or binding.value is None:
+                    continue
+                value = binding.value
+                quoted = _ENV_QUOTED.match(binding.original.string)
+                if quoted is None or quoted.group(1) is not None:
+                    if quoted is not None:
+                        value = _ENV_ESCAPE.sub(_decode_env_escape, quoted.group(1))
+                    try:
+                        value = interpolate(value, {**values, **shell})
+                    except SecretsError as exc:
+                        raise SecretsError(
+                            f"{source}:{binding.original.line}: {exc}"
+                        ) from exc
+                values[binding.key] = value
+    values.update(shell)
     return values
 
 
@@ -293,7 +315,10 @@ def load_secret_files(
             raise SecretsError(f"Secret {name}: {exc}") from exc
         if not resolved:
             raise SecretsError(f"Secret {name}: file path {template!r} is empty")
-        path = project_dir / Path(resolved).expanduser()
+        if resolved.startswith("~"):
+            # Compose joins whatever follows a leading "~" to the home folder.
+            resolved = str(Path.home() / resolved[1:].lstrip("/"))
+        path = project_dir / resolved
         single = _SINGLE_VARIABLE.fullmatch(template)
         found.append(
             SecretFile(
@@ -335,7 +360,7 @@ def generate_secret(name: str) -> GeneratedSecret:
 
 def _is_device(path: Path) -> bool:
     """Return whether ``path`` is a device or another special file."""
-    if path == Path(os.devnull) or path.is_relative_to(_DEVICE_DIR):
+    if path == Path(os.devnull):
         return True
     try:
         mode = path.stat().st_mode

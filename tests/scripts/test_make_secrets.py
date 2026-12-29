@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -203,6 +204,17 @@ def test_dev_null_is_skipped_and_explained(
     assert not (prod_copy.parent / "secrets" / "alert_webhook_url").exists()
 
 
+def test_ordinary_files_under_dev_are_created() -> None:
+    shm = Path("/dev/shm")
+    if not shm.is_dir() or not os.access(shm, os.W_OK):
+        pytest.skip("/dev/shm is not writable")
+    with tempfile.TemporaryDirectory(dir=shm) as folder:
+        path = Path(folder) / "secrets" / "db_password"
+        (result,) = create_secret_files([SecretFile("db_password", path)])
+        assert result.outcome is Outcome.CREATED
+        assert _HEX.fullmatch(path.read_text())
+
+
 def test_other_special_files_are_skipped(tmp_path: Path) -> None:
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
@@ -276,6 +288,40 @@ def test_shell_variables_win_over_the_env_file(tmp_path: Path) -> None:
     assert env == {"SECRETS_DIR": "from-shell", "OTHER": "file"}
     with pytest.raises(SecretsError, match="Env file not found"):
         compose_environment(tmp_path, env_file=tmp_path / "nope")
+
+
+def test_env_file_values_are_interpolated_like_compose(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        "# comment\n"
+        "BASE=/base\n"
+        "BARE=$BASE/bare\n"
+        'DOUBLE="${BASE}/double"\n'
+        "SINGLE='$BASE/single'\n"
+        "DEFAULT=${UNSET:-/fallback}/x\n"
+        'ESCAPED="\\$BASE/escaped"\n'
+        'BACKSLASH="\\\\$BASE"\n'
+        "FROM_SHELL=$HOME_DIR/x\n"
+        "export EXPORTED=$BASE\n"
+        "NO_VALUE\n"
+    )
+    env = compose_environment(tmp_path, environ={"HOME_DIR": "/home"})
+    assert env == {
+        "BASE": "/base",
+        "BARE": "/base/bare",
+        "DOUBLE": "/base/double",
+        "SINGLE": "$BASE/single",
+        "DEFAULT": "/fallback/x",
+        "ESCAPED": "$BASE/escaped",
+        "BACKSLASH": "\\/base",
+        "FROM_SHELL": "/home/x",
+        "EXPORTED": "/base",
+        "HOME_DIR": "/home",
+    }
+    shell = compose_environment(tmp_path, environ={"BASE": "/shell"})
+    assert shell["BARE"] == "/shell/bare"
+    (tmp_path / ".env").write_text("A=${UNSET:?needed}\n")
+    with pytest.raises(SecretsError, match="UNSET is not set"):
+        compose_environment(tmp_path, environ={})
 
 
 @pytest.mark.parametrize(
@@ -354,7 +400,7 @@ def test_repr_hides_secret_values() -> None:
 def test_paths_match_docker_compose(tmp_path: Path) -> None:
     env_file = tmp_path / "env"
     env_file.write_text(
-        f"SECRETS_DIR={tmp_path}/s\nALERT_WEBHOOK_URL_FILE=./relative/hook\n"
+        f"BASE={tmp_path}\nSECRETS_DIR=$BASE/s\nALERT_WEBHOOK_URL_FILE=~/hook\n"
     )
     result = docker_compose(
         "--env-file",
