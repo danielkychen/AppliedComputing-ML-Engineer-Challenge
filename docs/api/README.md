@@ -408,6 +408,9 @@ npx newman run docs/api/postman_collection.json --env-var apiKey="$API_KEY" --wo
 - Uploads use [`sample.jpg`](sample.jpg); `--working-dir .` from the repo root
   finds it. In the Postman app, set the working directory to the repo root or
   pick a file.
+- `sample.jpg` is `coffee.png` from
+  [scikit-image](https://scikit-image.org), saved as a JPEG. Rachel Michetti
+  took the photo, courtesy of Pikolo Espresso Bar, and released it under CC0.
 - Every request has a test that its status is one the spec documents.
 - The batch request sends two images, so it runs inline. Add files past
   `BATCH_INLINE_MAX_IMAGES` to get a 202; the collection then saves `job_id`
