@@ -119,14 +119,15 @@ require_tables() {
   ((${#missing[@]} == 0)) || die "$2 has no table: ${missing[*]}"
 }
 
+# Keeps the new dump and the newest of the others. The new one is left out of
+# the sorting, because the clock may have moved back while it was written.
 delete_old_dumps() {
   local new_dump=$1 dump
-  list_dumps | head -n "-$BACKUP_KEEP" | while IFS= read -r dump; do
-    # The clock may have moved back while the new dump was being written.
-    [[ $dump != "$new_dump" ]] || continue
-    rm -f -- "$dump"
-    log "deleted old dump ${dump##*/}"
-  done
+  list_dumps | awk -v new="$new_dump" '$0 != new' | head -n "-$((BACKUP_KEEP - 1))" |
+    while IFS= read -r dump; do
+      rm -f -- "$dump"
+      log "deleted old dump ${dump##*/}"
+    done
 }
 
 write_dump() {

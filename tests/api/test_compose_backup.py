@@ -440,15 +440,17 @@ def test_schedule_resumes_when_every_dump_is_from_the_future(
     assert runner.run("health").returncode == 0
 
 
+@pytest.mark.parametrize("keep", [1, 2])
 def test_new_dump_survives_a_clock_that_moves_back_meanwhile(
-    runner: ScriptRunner,
+    runner: ScriptRunner, keep: int
 ) -> None:
-    runner.env |= {"BACKUP_KEEP": "1", "DUMP_DATE": "+1 day"}
-    runner.add_dump("20260101T000000Z", age_seconds=60)
+    runner.env |= {"BACKUP_KEEP": str(keep), "DUMP_DATE": "+1 day"}
+    for day in range(1, 4):
+        runner.add_dump(f"2026010{day}T000000Z", age_seconds=600 - day)
     result = runner.run("now")
     assert result.returncode == 0, result.stderr
     contents = [(runner.dumps / name).read_text() for name in runner.names()]
-    assert "archive\n" in contents
+    assert sorted(contents) == ["archive\n"] + ["old"] * (keep - 1)
 
 
 @pytest.mark.parametrize("failure", ["pg_dump", "list", "no tables"])
