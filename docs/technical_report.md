@@ -272,6 +272,10 @@ Source: [API load test](../benchmarks/api_load_test.md).
 - **The cache helps only when the same image comes back.** The repeated test is its best case, not a forecast.
 - **How the CPU is limited matters.** Docker's CPU limit alone gave 1.56 requests per second on this laptop, because the clock dropped from 3.5 to about 0.9 GHz. Pinning the container to one core fixed it. Other machines may not behave this way ([details](../benchmarks/api_load_test.md#cpu-limit-and-clock-speed)).
 
+The same effect shows on the monitoring dashboard. In this separate five-minute run, with a short pause between requests, four users sent new images until about 17:44 and then repeated ones. The cache hit rate went to 100% and latency fell, while the request rate rose.
+
+![Grafana dashboard with request rate, latency and cache hit rate during five minutes of traffic](images/grafana_dashboard.png)
+
 ### Growing beyond it
 
 **API replicas** hold no user data, so any of them can answer any request, and Nginx picks up new ones within 10 seconds. Restarting two replicas one at a time under steady traffic lost none of 760 requests ([deployment guide](deployment.md#update-a-model-or-the-code)).
