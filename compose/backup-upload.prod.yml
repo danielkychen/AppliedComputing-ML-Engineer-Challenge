@@ -1,0 +1,7 @@
+# Production settings for compose/backup-upload.yml, added by the Makefile. As
+# for every production service, a container stopped by hand returns when the
+# host reboots.
+
+services:
+  backup-upload:
+    restart: always
