@@ -33,9 +33,9 @@ curl -s http://localhost:8000/api/v1/classify -H "X-API-Key: <your API_KEY>" \
 
 ### Use the trained models
 
-The fully trained models are too large for the repository. Download [trained-models.zip](GOOGLE_DRIVE_LINK) (about 560 MB), which holds the [serving bundles](serving/README.md) for all three models, the similarity index and the model catalog. You need Docker with Compose and Buildx, and no training or datasets.
+The fully trained models are too large for the repository. Download [trained-models.zip](https://drive.google.com/file/d/1ymI263TgSe3He5FM65x96O5m1z9VBXvP/view?usp=sharing) (about 560 MB), which holds the [serving bundles](serving/README.md) for all three models, the similarity index and the model catalog. You need Docker with Compose and Buildx, and no training or datasets.
 
-Run these from the root of the repository, with the zip saved there:
+Run these from the root of the repository, with the zip saved there. The restore needs an empty database. If you have already run `make demo`, `make db-init`, `make api-up` or any training job, follow [the steps for an existing catalog](#with-an-existing-catalog) instead.
 
 ```bash
 cp -n .env.example .env   # then set API_KEY in .env to any value
@@ -60,7 +60,25 @@ serving/
     └── yolov8n_detection/2/
 ```
 
-Restore the catalog before the first `make api-up`, while the database is still empty. Without it, classify, detect and batch return 404. Then try the API with the commands in [Using the API](#using-the-api).
+Restore the catalog before `make api-up`, which sets up the database tables when it starts. Without the catalog, classify, detect and batch return 404. Then try the API with the commands in [Using the API](#using-the-api).
+
+#### With an existing catalog
+
+These steps keep your current catalog and bundles. They extract the zip into its own folder and start a separate Compose project, `ml-trained`, with its own empty database on other ports.
+
+```bash
+cp -n .env.example .env   # then set API_KEY in .env to any value
+unzip trained-models.zip -d serving/trained
+rm trained-models.zip
+
+POSTGRES_PORT=5433 docker compose -p ml-trained up -d --wait postgres
+docker compose -p ml-trained exec -T postgres sh -c 'pg_restore --no-owner --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < serving/trained/serving/catalog.dump
+
+GATEWAY_PORT=8001 POSTGRES_PORT=5433 SERVING_MODELS_HOST_DIR=./serving/trained/serving/models \
+  docker compose -p ml-trained up -d --build --wait
+```
+
+The API is then at `http://localhost:8001`. To start it again later, repeat the last command. `docker compose -p ml-trained down` stops it and keeps its catalog.
 
 ## Architecture
 
