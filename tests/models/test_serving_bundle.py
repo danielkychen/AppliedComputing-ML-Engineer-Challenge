@@ -13,7 +13,11 @@ import yaml
 
 from models.db.repositories.evaluations import create_evaluation
 from models.db.repositories.files import store_file
-from models.db.repositories.job_runs import create_job_run, mark_job_run_succeeded
+from models.db.repositories.job_runs import (
+    create_job_run,
+    job_matches_model,
+    mark_job_run_succeeded,
+)
 from models.db.repositories.models import create_model_record, set_alias
 from models.db.repositories.training_runs import (
     create_training_run,
@@ -581,7 +585,6 @@ def test_helper_error_paths(tmp_path: Path):
         _find_export_file,
         _image_folder_labels,
         _image_size_from_resolved,
-        _job_matches_model,
         _locate_optimize_exports,
         _optimize_search_dirs,
         _recipe_int,
@@ -628,21 +631,21 @@ def test_helper_error_paths(tmp_path: Path):
         metrics_json={"top1": 0.5},
         recipe_file_id=None,
     )
-    assert _job_matches_model(run, model)
+    assert job_matches_model(run, model)
     named = SimpleNamespace(
         id="other",
         name="tiny",
         registry_version="1",
         mlflow_model_uri=None,
     )
-    assert _job_matches_model(run, named)
+    assert job_matches_model(run, named)
     unmatched = SimpleNamespace(
         id="zzz",
         name="other",
         registry_version="9",
         mlflow_model_uri=None,
     )
-    assert not _job_matches_model(run, unmatched)
+    assert not job_matches_model(run, unmatched)
     name_only = SimpleNamespace(
         model_id=None,
         resolved_config={"model": {"mlflow_model_name": "tiny"}},
@@ -653,7 +656,7 @@ def test_helper_error_paths(tmp_path: Path):
         registry_version="1",
         mlflow_model_uri=None,
     )
-    assert not _job_matches_model(name_only, versioned)
+    assert not job_matches_model(name_only, versioned)
     resolved_name_only = SimpleNamespace(
         model_id=None,
         resolved_config={
@@ -661,7 +664,7 @@ def test_helper_error_paths(tmp_path: Path):
             "weights_resolution": {"model_id": "v1"},
         },
     )
-    assert _job_matches_model(resolved_name_only, versioned)
+    assert job_matches_model(resolved_name_only, versioned)
 
     class _Session:
         pass

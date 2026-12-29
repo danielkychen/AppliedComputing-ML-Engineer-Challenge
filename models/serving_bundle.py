@@ -20,7 +20,7 @@ from models.db.hashing import hash_local_file
 from models.db.repositories.datasets import DatasetNotFoundError, get_dataset_by_id
 from models.db.repositories.evaluations import get_latest_evaluation
 from models.db.repositories.files import CatalogFileNotFoundError, get_file
-from models.db.repositories.job_runs import list_job_runs
+from models.db.repositories.job_runs import job_matches_model, list_job_runs
 from models.db.repositories.models import (
     ModelNotFoundError,
     find_model_for_checkpoint,
@@ -257,7 +257,7 @@ def _find_job_run(session, model: ModelRecord, *, stage: str) -> JobRun | None:
     for run in list_job_runs(session, stage=stage, status="succeeded", limit=1000):
         if stage == "optimize" and not _exports_logits(run):
             continue
-        if _job_matches_model(run, model):
+        if job_matches_model(run, model):
             return run
     return None
 
@@ -278,45 +278,6 @@ def _require_job_run(session, model: ModelRecord, *, stage: str) -> JobRun:
             f"(model_id={model.id})"
         )
     return run
-
-
-def _job_matches_model(run: JobRun, model: ModelRecord) -> bool:
-    """Return True when a later-job row belongs to ``model``."""
-    if run.model_id is not None and str(run.model_id) == str(model.id):
-        return True
-    resolved = run.resolved_config or {}
-    weights = resolved.get("weights_resolution")
-    weight_model_id = ""
-    if isinstance(weights, dict):
-        weight_model_id = str(weights.get("model_id") or "")
-    if weight_model_id == str(model.id):
-        return True
-    model_cfg = resolved.get("model") if isinstance(resolved.get("model"), dict) else {}
-    weight_uri = ""
-    if isinstance(weights, dict):
-        weight_uri = str(weights.get("model_uri") or "")
-    uri_candidates = {
-        str(model_cfg.get("mlflow_model_uri") or ""),
-        weight_uri,
-    }
-    concrete_uri = ""
-    if model.name and model.registry_version:
-        concrete_uri = f"models:/{model.name}/{model.registry_version}"
-    if model.mlflow_model_uri and model.mlflow_model_uri in uri_candidates:
-        return True
-    if concrete_uri and concrete_uri in uri_candidates:
-        return True
-    cfg_name = str(model_cfg.get("mlflow_model_name") or "")
-    cfg_version = str(model_cfg.get("mlflow_model_version") or "")
-    if cfg_name and cfg_name == model.name:
-        # Name-only optimize configs are common. Do not treat them as a match
-        # for a versioned catalog row, or a newer run can overwrite this bundle.
-        if cfg_version and model.registry_version:
-            return cfg_version == str(model.registry_version)
-        if not model.registry_version and not cfg_version:
-            return True
-        return False
-    return False
 
 
 def _validate_metrics(

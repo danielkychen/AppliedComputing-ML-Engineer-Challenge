@@ -415,12 +415,24 @@ def ml_api_image_copies() -> list[str]:
 IMAGE_ALLOWED_IMPORTS = serve_group_import_names()
 
 
-def _run_api_main_image_import(
+_API_MAIN_CHECKS = """
+module = importlib.import_module("api.main")
+assert hasattr(module, "app")
+assert "torch" not in sys.modules
+# The batch worker loads its config and the Redis transport.
+worker = importlib.import_module("api.worker")
+assert worker.celery_app.conf.broker_url.startswith("redis://")
+importlib.import_module("kombu.transport.redis")
+"""
+
+
+def _run_in_image_copy(
     tmp_path: Path,
     *,
-    allowed_imports: frozenset[str],
+    checks: str,
+    allowed_imports: frozenset[str] = IMAGE_ALLOWED_IMPORTS,
 ) -> subprocess.CompletedProcess[str]:
-    """Import ``api.main`` as if running from the API image copy set.
+    """Run ``checks`` as if from the API image copy set, then print ``import-ok``.
 
     Blocks every non-stdlib, non-first-party top-level import that is not in
     ``allowed_imports`` so a missing Dockerfile package fails the check.
@@ -480,16 +492,9 @@ def _run_api_main_image_import(
                 raise ModuleNotFoundError(f"{{fullname}} not in API image allowlist")
 
         sys.meta_path.insert(0, BlockNonImage())
-        module = importlib.import_module("api.main")
-        assert hasattr(module, "app")
-        assert "torch" not in sys.modules
-        # The batch worker loads its config and the Redis transport.
-        worker = importlib.import_module("api.worker")
-        assert worker.celery_app.conf.broker_url.startswith("redis://")
-        importlib.import_module("kombu.transport.redis")
-        print("import-ok")
         """
     )
+    script += textwrap.dedent(checks) + 'print("import-ok")\n'
     return subprocess.run(
         [sys.executable, "-c", script],
         check=False,
@@ -501,9 +506,20 @@ def _run_api_main_image_import(
 
 def test_api_main_imports_without_torch(tmp_path: Path) -> None:
     """``api.main`` must import with only the API image packages and files."""
-    completed = _run_api_main_image_import(
+    completed = _run_in_image_copy(tmp_path, checks=_API_MAIN_CHECKS)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "import-ok" in completed.stdout
+
+
+def test_catalog_transfer_imports_only_what_the_image_has(tmp_path: Path) -> None:
+    """``make prod-transfer`` runs ``models.db.transfer`` in the ml-api image."""
+    completed = _run_in_image_copy(
         tmp_path,
-        allowed_imports=IMAGE_ALLOWED_IMPORTS,
+        checks="""
+        transfer = importlib.import_module("models.db.transfer")
+        assert Path(transfer.__file__).is_relative_to(image_root)
+        assert not {"torch", "mlflow"} & set(sys.modules)
+        """,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "import-ok" in completed.stdout
@@ -512,8 +528,9 @@ def test_api_main_imports_without_torch(tmp_path: Path) -> None:
 def test_api_main_import_fails_without_redis_in_allowlist(tmp_path: Path) -> None:
     """Dropping ``redis`` from the image allowlist must fail the import check."""
     assert "redis" in IMAGE_ALLOWED_IMPORTS
-    completed = _run_api_main_image_import(
+    completed = _run_in_image_copy(
         tmp_path,
+        checks=_API_MAIN_CHECKS,
         allowed_imports=IMAGE_ALLOWED_IMPORTS - {"redis"},
     )
     assert completed.returncode != 0
