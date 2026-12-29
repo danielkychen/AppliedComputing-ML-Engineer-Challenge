@@ -79,7 +79,9 @@ in Redis, so all API workers share them.
 
 Without a valid key: 401 `unauthorized`. With a valid key that lacks the
 `admin` role, catalog routes answer 403 `forbidden`. With no keys configured at
-all, keyed routes answer 503 `service_unavailable`.
+all, keyed routes answer 503 `service_unavailable`. The upload routes
+(classify, detect, similar and `POST /api/v1/batch`) check the key before they
+read the request body, so a malformed upload without a valid key also gets 401.
 
 The gateway also limits each client IP to 20 requests per second (burst 40) as
 a first line of defence. Its 429 comes from nginx, not in the API's error

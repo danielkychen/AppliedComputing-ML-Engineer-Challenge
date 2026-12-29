@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Request, UploadFile, status
 
 from api.deps import get_model_service, get_result_cache, get_settings
-from api.middleware.auth import require_api_key
+from api.middleware.auth import ApiKeyFirstRoute, require_api_key
 from api.models import examples
 from api.models.forms import (
     DEFAULT_SIMILAR_K,
@@ -23,7 +23,7 @@ from api.services.similarity_service import find_similar
 from api.settings import ApiSettings
 from api.utils.image_processing import read_image_upload
 
-router = APIRouter(tags=["inference"])
+router = APIRouter(tags=["inference"], route_class=ApiKeyFirstRoute)
 ServingRegistry = Annotated[ModelService, Depends(get_model_service)]
 ApiSettingsDep = Annotated[ApiSettings, Depends(get_settings)]
 ResultCacheDep = Annotated[ResultCache, Depends(get_result_cache)]
