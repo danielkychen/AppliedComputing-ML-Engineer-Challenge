@@ -34,29 +34,25 @@ The steps use this shortcut:
 alias prod='docker compose -p ml-prod -f docker-compose.yml -f docker-compose.prod.yml'
 ```
 
-**1. Create the secrets.** `secrets/` is gitignored. The containers run as other users, so the files must be readable by everyone; the folder itself is not.
+**1. Create the secrets.** `secrets/` is gitignored. The containers run as other users, so the files must be readable by everyone; the folder itself is not. If you want another folder, set `SECRETS_DIR` in `.env` first.
 
 ```bash
-mkdir -m 700 secrets
-openssl rand -hex 32 | tr -d '\n' > secrets/postgres_password
-openssl rand -hex 32 | tr -d '\n' > secrets/app_db_password
-openssl rand -hex 32 | tr -d '\n' > secrets/redis_password
-openssl rand -hex 32 | tr -d '\n' > secrets/grafana_admin_password
+make secrets
 ```
 
-Choose an API key for your clients, keep it somewhere safe, and store only its hash:
+This creates a file for each secret that `docker-compose.prod.yml` declares, and never replaces a file that already exists:
+
+- **Passwords:** each `*_password` gets a random value.
+- **API keys:** `api_keys` gets the hashes of one `inference` key for your clients and one `admin` key for the catalog and the prediction log, both on the `internal` tier. The keys themselves are printed once, so save them somewhere safe. Don't give the admin key to clients.
+- **Other secrets:** these are created empty. Fill in each one that the output says needs a value.
+
+The webhook URL for [alerts](#alerts) is optional and defaults to `/dev/null`, so `make secrets` skips it. To use one, set `ALERT_WEBHOOK_URL_FILE=./secrets/alert_webhook_url` in `.env`, run `make secrets` again and write the URL into that file.
+
+To add another API key later, append its hash:
 
 ```bash
 read -rs KEY
-printf '%s:internal\n' "$(printf %s "$KEY" | sha256sum | cut -d' ' -f1)" > secrets/api_keys
-chmod 644 secrets/*
-```
-
-This key can classify, detect, search and send batches. The catalog and the prediction log need a second key with the `admin` role. Add one if you use those routes, and don't give it to clients:
-
-```bash
-read -rs ADMIN_KEY
-printf '%s:internal:admin\n' "$(printf %s "$ADMIN_KEY" | sha256sum | cut -d' ' -f1)" >> secrets/api_keys
+printf '%s:internal:inference\n' "$(printf %s "$KEY" | sha256sum | cut -d' ' -f1)" >> secrets/api_keys
 ```
 
 **2. Set the options** in `.env`. For the three trained models and the similarity index, start with:
@@ -200,8 +196,7 @@ A worker gets 150 seconds to finish its current job before it stops (`stop_grace
 **From a version without the app role:** create its password before running `make prod-up`. Without the file, `make prod-up` fails and leaves the running containers as they are.
 
 ```bash
-openssl rand -hex 32 | tr -d '\n' > secrets/app_db_password
-chmod 644 secrets/app_db_password
+make secrets
 ```
 
 The existing data stays in place. `migrate` creates the role in the database you already have, and the API and the workers switch to it.
@@ -209,8 +204,7 @@ The existing data stays in place. `migrate` creates the role in the database you
 **From a version without a Redis password:** create it before running `make prod-up`. Redis keeps its data and starts asking for the password.
 
 ```bash
-openssl rand -hex 32 | tr -d '\n' > secrets/redis_password
-chmod 644 secrets/redis_password
+make secrets
 ```
 
 **Upgrading from a version without key roles:** existing `<sha256>:<tier>` entries become `inference` keys. They keep working for classify, detect, similar and batch, but every `/api/v1/catalog/...` route, including reads that needed no key before, now answers them with 403. If you use a key for the catalog, add `:admin` to its line in `secrets/api_keys` before upgrading the code:
