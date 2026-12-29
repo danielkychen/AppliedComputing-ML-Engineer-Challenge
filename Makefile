@@ -211,8 +211,8 @@ ifeq ($(COMPOSE_EXTRA_FILES),)
 	$(COMPOSE_LOCAL) stop $(API_STACK_SERVICES)
 else
 	@set -e; \
-	services=$$($(COMPOSE_LOCAL) config --services); \
-	services=$$(printf '%s\n' $(API_STACK_SERVICES) $$services | grep -vx postgres | sort -u); \
+	services=$$($(COMPOSE_LOCAL) --profile '*' config --services); \
+	services=$$(printf '%s\n' $$services | grep -vx postgres); \
 	$(COMPOSE_LOCAL) stop $$services
 endif
 

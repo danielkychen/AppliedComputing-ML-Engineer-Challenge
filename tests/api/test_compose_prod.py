@@ -323,6 +323,57 @@ def test_compose_extras_extend_both_stacks(extras: str) -> None:
     )
 
 
+def test_api_down_stops_profiled_extras(tmp_path: Path) -> None:
+    """``api-down`` stops override services even when their profile is off."""
+    docker = shutil.which("docker")
+    if docker is None or shutil.which("make") is None:
+        pytest.skip("Docker CLI or make not found")
+    docker_compose("version")
+    (tmp_path / "compose").mkdir()
+    (tmp_path / "docker-compose.yml").write_text(
+        "services:\n"
+        "  postgres: {image: busybox:1.37}\n"
+        "  gateway: {image: busybox:1.37}\n"
+    )
+    (tmp_path / "compose" / "sample.yml").write_text(
+        "services:\n  sample: {image: busybox:1.37, profiles: [sample]}\n"
+    )
+    stopped = tmp_path / "stopped"
+    fake = tmp_path / "bin" / "docker"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        f'  *" stop "*) echo "$@" > "{stopped}" ;;\n'
+        f'  *) exec "{docker}" "$@" ;;\n'
+        "esac\n"
+    )
+    fake.chmod(0o755)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"COMPOSE_PROFILES", "MAKEFLAGS", "MFLAGS"}
+    }
+    env["PATH"] = f"{fake.parent}{os.pathsep}{env['PATH']}"
+    result = subprocess.run(
+        [
+            "make",
+            "-f",
+            str(REPO_ROOT / "Makefile"),
+            "api-down",
+            "COMPOSE_EXTRAS=sample",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    services = stopped.read_text().split(" stop ", 1)[1].split()
+    assert sorted(services) == ["gateway", "sample"]
+
+
 def test_makefile_includes_optional_targets() -> None:
     makefile = (REPO_ROOT / "Makefile").read_text()
     assert makefile.index("-include mk/*.mk") > makefile.index("COMPOSE_PROD :=")
