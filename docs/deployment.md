@@ -48,6 +48,8 @@ This creates a file for each secret that `docker-compose.prod.yml` declares, and
 
 The webhook URL for [alerts](#alerts) is optional and defaults to `/dev/null`, so `make secrets` skips it. To use one, set `ALERT_WEBHOOK_URL_FILE=./secrets/alert_webhook_url` in `.env`, run `make secrets` again and write the URL into that file.
 
+To keep the secrets in a vault instead, follow [OpenBao vault](ops/vault.md), which creates the same files.
+
 To add another API key later, append its hash:
 
 ```bash
@@ -104,6 +106,7 @@ curl -s http://localhost:8000/api/v1/models
 | `backup` | [Daily database dumps](ops/backup.md) |
 | `backup-upload` | [Copies of those dumps in object storage](ops/backup.md#off-site-copies), together with `backup` |
 | `retention` | [Daily deletion of old predictions](ops/retention.md) |
+| `vault` | [An OpenBao vault for the secrets](ops/vault.md). Run `make vault-up` and `make vault-seed` first |
 
 ```bash
 COMPOSE_EXTRAS=tls,backup,retention make prod-up
@@ -526,4 +529,5 @@ Training logs to local MLflow files by default. The optional [MLflow server](ops
 - The full production stack has been run with the real models, but not load-tested. The measured numbers come from one API replica.
 - The Compose stack has no rolling update.
 - On the Compose stack, Redis, Postgres and the gateway each run as a single copy.
-- The Helm chart covers the API and the workers. Monitoring, backups and retention on Kubernetes are left to the cluster.
+- The Helm chart hasn't run on a real cluster. CI only lints and renders it.
+- The chart covers the API and the workers. Monitoring, backups and retention on Kubernetes are left to the cluster.

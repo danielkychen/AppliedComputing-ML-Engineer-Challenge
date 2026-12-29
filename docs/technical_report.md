@@ -161,14 +161,14 @@ The corruptions tested were brightness, blur, noise and JPEG compression. The pu
 
 ## Serving architecture
 
-This is the production stack. The local stack is the same, but with one API container and one worker, and with Postgres and Grafana reachable from the laptop.
+This is the production stack. The local stack has the same services, but with one API container and one worker, no Redis password, and Postgres and Grafana reachable from the laptop.
 
 ```mermaid
 flowchart TB
-    client["Client"] -->|HTTPS| tls["TLS proxy<br/>not included"]
+    client["Client"] -->|HTTPS| tls["Caddy (optional)<br/>or your own<br/>TLS proxy"]
 
     subgraph host ["One Docker host"]
-        gateway["gateway<br/>Nginx, the only<br/>published port"]
+        gateway["gateway<br/>Nginx"]
         bundles[("Serving bundles<br/>read-only")]
 
         subgraph backend ["Internal network"]
@@ -178,6 +178,7 @@ flowchart TB
             redis[("redis<br/>cache, rate limits,<br/>batch queue")]
             postgres[("postgres<br/>model catalog,<br/>predictions")]
             grafana["grafana<br/>dashboards<br/>(optional)"]
+            alertmanager["alertmanager<br/>sends alerts<br/>(optional)"]
         end
     end
 
@@ -191,9 +192,10 @@ flowchart TB
     worker --> postgres
     api -.->|metrics| prometheus
     prometheus -.-> grafana
+    prometheus -.->|alerts| alertmanager
 ```
 
-Solid arrows point from a caller to the service it uses. Dotted arrows show models loaded at startup and metrics being collected.
+Solid arrows point from a caller to the service it uses. Dotted arrows show models loaded at startup, and where metrics and alerts go. Only the gateway publishes a port, or Caddy in its place when HTTPS is on.
 
 Nginx receives all traffic and passes it to FastAPI, which runs the models in its own process. A Celery worker handles large batches, Redis holds shared short-lived state, and Postgres holds the model catalog and the prediction history.
 
@@ -213,7 +215,12 @@ Nginx receives all traffic and passes it to FastAPI, which runs the models in it
 
 **Redis for three jobs.** It holds the result cache, the rate-limit counters and the batch queue. One small service covers all three, and none of its data has to survive for good. The cost is that losing Redis affects all three at once, which the next section covers.
 
-**Security.** API keys can be configured as SHA-256 hashes only, and each key has a tier with its own rate limit. The API and worker containers run as a non-root user, and the production stack reads its secrets from files. The API has no TLS of its own, so production needs a proxy that adds it ([deployment guide](deployment.md#tls-and-client-addresses)).
+**Security.** These measures protect the production stack ([deployment guide](deployment.md#configuration-and-secrets)):
+
+- **API keys:** only their SHA-256 hashes are stored. Each key has a tier, which sets its rate limit, and a role: only admin keys can use the catalog. Uploads are refused before they are read if the key isn't valid.
+- **Least privilege:** the API and the workers run as a non-root user, and their database role can't change tables or delete rows.
+- **Secrets:** passwords and key hashes are read from files, never from environment variables. An optional [OpenBao vault](ops/vault.md) can store them.
+- **HTTPS:** the API has no TLS of its own. Turn on the included [Caddy proxy](ops/tls.md), or put your own in front.
 
 ## Handling failures
 
@@ -341,4 +348,4 @@ As a planning estimate, 50 new images per second would need 8 replicas with one 
 5. Calibrate YOLOv8n's drift monitor, and test drift detection on smaller windows closer to real traffic.
 6. Time both models in the same regression run, so that the latency check is a fair comparison.
 7. Load-test several replicas and the batch workers on a machine with more cores.
-8. Add a command that copies one model into the production catalog.
+8. Run the Helm chart on a real cluster, then add monitoring and backups to it.
