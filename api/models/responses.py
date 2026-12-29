@@ -108,12 +108,15 @@ def response_from_bundle(
 def response_from_replay(
     *,
     row: Prediction,
+    request_id: str | None,
     catalog: ModelRecord | CatalogEntry | None = None,
 ) -> InferenceResponse:
     """Build a response from a stored prediction so retries match the DB row.
 
     Args:
         row: Existing prediction log row.
+        request_id: Request id the client sent with this retry. The row only
+            holds a hash of it, so it cannot be read back from there.
         catalog: Optional catalog model that produced the stored row.
 
     Returns:
@@ -135,7 +138,7 @@ def response_from_replay(
         confidence=row.confidence,
         prediction=prediction,
         prediction_id=row.id,
-        request_id=row.request_id,
+        request_id=request_id,
     )
 
 

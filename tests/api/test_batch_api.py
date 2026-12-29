@@ -26,8 +26,9 @@ from kombu.exceptions import OperationalError
 from prometheus_client import REGISTRY
 
 from api.middleware import monitoring
+from api.middleware.auth import hash_api_key
 from api.services import batch_service
-from api.settings import ApiSettings
+from api.settings import ENV_API_KEYS, ApiSettings
 from models.db.repositories.predictions import list_predictions
 from models.db.session import get_session, init_db, reset_engine
 from models.db.settings import load_database_settings
@@ -756,7 +757,7 @@ def test_mark_running_refuses_finished_jobs() -> None:
         task="classify", model_name="m", model_version="1"
     )
     inputs = [batch_service.BatchInput("a.jpg", "image/jpeg", b"x")]
-    store.create_job(job_id="j", spec=spec, inputs=inputs)
+    store.create_job(job_id="j", owner="client", spec=spec, inputs=inputs)
     store.client.expire("batch:job:j:inputs", 5)
     store.client.expire("batch:job:j:names", 5)
 
@@ -830,6 +831,84 @@ def test_crash_after_commit_does_not_duplicate_rows(
     assert {row.idempotency_key for row in rows} == {
         f"batch:{job_id}:{index}" for index in range(3)
     }
+
+
+def _missing_job_error(client: TestClient, job_id: str, **headers: str) -> dict:
+    """Return the 404 error for ``job_id`` with the id and request id masked."""
+    response = client.get(f"/api/v1/batch/{job_id}", headers=headers)
+    assert response.status_code == 404, response.text
+    error = response.json()["error"]
+    assert error["code"] == "job_not_found"
+    error["message"] = error["message"].replace(job_id, "<job_id>")
+    error.pop("request_id")
+    return error
+
+
+def test_only_the_submitting_key_can_read_a_job(make_client: ClientFactory) -> None:
+    """Another client's job looks exactly like one that does not exist."""
+    other_key = "other-api-key"
+    client = make_client(**{ENV_API_KEYS: f"{hash_api_key(other_key)}:free"})
+    submitted = client.post(
+        "/api/v1/batch",
+        files=_files(3),
+        data={"task": "classify", "model": "tiny_classifier"},
+    )
+    assert submitted.status_code == 202, submitted.text
+    job_id = submitted.json()["job_id"]
+    other = {"X-API-Key": other_key}
+
+    unknown = _missing_job_error(client, str(uuid.uuid4()), **other)
+    assert _missing_job_error(client, job_id, **other) == unknown
+
+    owned = client.get(f"/api/v1/batch/{job_id}")
+    assert owned.status_code == 200, owned.text
+    assert owned.json()["succeeded"] == 3
+    for body in (submitted.text, owned.text):
+        assert "owner" not in body
+        assert hash_api_key("test-api-key") not in body
+
+
+def test_job_without_a_recorded_owner_is_not_found(
+    client: TestClient,
+    redis_server: fakeredis.FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Jobs queued before owners were stored are hidden from every client."""
+    job_id = _queue_without_worker(client, monkeypatch)
+    fakeredis.FakeRedis(server=redis_server).hdel(f"batch:job:{job_id}", "owner")
+
+    unknown = _missing_job_error(client, str(uuid.uuid4()))
+    assert _missing_job_error(client, job_id) == unknown
+
+
+def test_client_cannot_replay_or_block_a_batch_item(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client sending a batch item's key gets, and leaves, a separate row."""
+    from api.worker import run_batch_job
+
+    job_id = _queue_without_worker(client, monkeypatch)
+    item_key = batch_service.batch_item_idempotency_key(job_id, 0)
+
+    def classify() -> str:
+        response = client.post(
+            "/api/v1/classify",
+            files={"file": ("sample.jpg", solid_jpeg(), "image/jpeg")},
+            data={"model": "tiny_classifier", "idempotency_key": item_key},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["prediction_id"]
+
+    # Sent before the worker runs, the key must not stand in for the image.
+    early = classify()
+    run_batch_job.apply(args=[job_id]).get()
+    rows = {row.idempotency_key: str(row.id) for row in _batch_rows(job_id)}
+    assert len(rows) == 3
+    assert rows[item_key] != early
+
+    # Sent after, it replays the client's own row, not the batch item's.
+    assert classify() == early
 
 
 class _FailingOrtSession:

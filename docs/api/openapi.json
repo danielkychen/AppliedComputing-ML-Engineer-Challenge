@@ -286,7 +286,7 @@
           "inference"
         ],
         "summary": "Classify Image",
-        "description": "Classify an image with a loaded ONNX classifier bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction.",
+        "description": "Classify an image with a loaded ONNX classifier bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction. Both are private to the API\nkey that sent them.",
         "operationId": "classify_image_api_v1_classify_post",
         "requestBody": {
           "content": {
@@ -592,7 +592,7 @@
           "inference"
         ],
         "summary": "Detect Image",
-        "description": "Detect objects with a loaded ONNX YOLO bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction.",
+        "description": "Detect objects with a loaded ONNX YOLO bundle.\n\nPick the model with ``model`` (required when several are loaded) and\noptionally ``version``. The response names the version and format that\nanswered; ``cached`` is true for a result-cache hit and ``degraded`` when\na fallback format answered. A retry with the same ``idempotency_key`` or\n``request_id`` replays the stored prediction. Both are private to the API\nkey that sent them.",
         "operationId": "detect_image_api_v1_detect_post",
         "requestBody": {
           "content": {
@@ -1648,7 +1648,7 @@
           "batch"
         ],
         "summary": "Get Batch",
-        "description": "Return a queued batch job's status, progress and results.\n\nResults stay in Redis for ``BATCH_RESULT_TTL_SECONDS``; after that the job\nreturns 404.",
+        "description": "Return a queued batch job's status, progress and results.\n\nOnly the API key that submitted the job can read it; with any other key the\njob returns 404, like an unknown id. Results stay in Redis for\n``BATCH_RESULT_TTL_SECONDS``; after that the job returns 404.",
         "operationId": "get_batch_api_v1_batch__job_id__get",
         "security": [
           {
@@ -3723,8 +3723,10 @@
                   "type": "null"
                 }
               ],
+              "description": "Stored request id. Matches rows logged through this catalog route. Classify and detect store a hash of the request_id they receive, so it does not match the value sent to them; use correlation_id for those rows",
               "title": "Request Id"
-            }
+            },
+            "description": "Stored request id. Matches rows logged through this catalog route. Classify and detect store a hash of the request_id they receive, so it does not match the value sent to them; use correlation_id for those rows"
           },
           {
             "name": "correlation_id",
@@ -3739,8 +3741,10 @@
                   "type": "null"
                 }
               ],
+              "description": "X-Request-ID header of the classify, detect or batch request that logged the row",
               "title": "Correlation Id"
-            }
+            },
+            "description": "X-Request-ID header of the classify, detect or batch request that logged the row"
           },
           {
             "name": "source",
@@ -4803,7 +4807,7 @@
               }
             ],
             "title": "Request Id",
-            "description": "Client request id stored on the prediction row; a retry with the same id replays the stored prediction"
+            "description": "Client request id; a retry with the same id and API key replays the stored prediction. To find the row in the prediction log, send an X-Request-ID header and filter on correlation_id"
           },
           "idempotency_key": {
             "anyOf": [
@@ -4815,7 +4819,7 @@
               }
             ],
             "title": "Idempotency Key",
-            "description": "A retry with the same key replays the stored prediction instead of running inference again"
+            "description": "A retry with the same idempotency key and API key replays the stored prediction instead of running inference again"
           }
         },
         "type": "object",
@@ -4910,7 +4914,7 @@
               }
             ],
             "title": "Request Id",
-            "description": "Client request id stored on the prediction row; a retry with the same id replays the stored prediction"
+            "description": "Client request id; a retry with the same id and API key replays the stored prediction. To find the row in the prediction log, send an X-Request-ID header and filter on correlation_id"
           },
           "idempotency_key": {
             "anyOf": [
@@ -4922,7 +4926,7 @@
               }
             ],
             "title": "Idempotency Key",
-            "description": "A retry with the same key replays the stored prediction instead of running inference again"
+            "description": "A retry with the same idempotency key and API key replays the stored prediction instead of running inference again"
           }
         },
         "type": "object",
