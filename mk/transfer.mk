@@ -25,7 +25,8 @@ BUNDLE_REPLACE := set -e; target="/bundles/$$1/$$2"; \
 # from its command line, so the shell never parses their values. Both become
 # path components: a leading dot or a slash could leave the bundles directory.
 #
-# Order matters. The dry run finds catalog conflicts before the volume changes,
+# Order matters. The dry run finds catalog conflicts before the volume changes
+# (and fails if the volume, which Compose treats as external, doesn't exist),
 # and the bundle is copied before the import can move an alias to it.
 prod-transfer: ## Copy one model version into production: bundle and catalog rows (MODEL=<name> VERSION=<n>)
 	@set -e; \
@@ -43,7 +44,6 @@ prod-transfer: ## Copy one model version into production: bundle and catalog row
 	transfer=$$(uv run python -m models.db.transfer export --bundle "$$bundle"); \
 	printf '%s\n' "$$transfer" | $(TRANSFER_IMPORT) --dry-run; \
 	echo "Copying $$bundle into volume $$volume"; \
-	docker volume create "$$volume" >/dev/null; \
 	docker run --rm \
 		--mount type=bind,src="$$bundle",dst=/src,readonly \
 		--mount type=volume,src="$$volume",dst=/bundles \

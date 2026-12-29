@@ -153,7 +153,6 @@ def test_dry_run_prints_every_step_in_order(stack: Stack) -> None:
     steps = (
         "-m models.db.transfer export --bundle",
         f"{_IMPORT} --dry-run",
-        "docker volume create",
         "docker run --rm",
         f"{_IMPORT} ||",
         f'echo "  {_PROD_COMMAND} restart ml-api worker"',
@@ -170,10 +169,9 @@ def test_transfer_checks_copies_then_imports(stack: Stack) -> None:
     exported = (stack.root / "export").read_text()
     assert exported.endswith(f"models.db.transfer export --bundle {bundle}\n")
 
-    check, create, copy, load = stack.calls()
+    check, copy, load = stack.calls()
     document = '{"document": "with spaces"}\n'
     assert check == (f"{_IMPORT} --dry-run", document)
-    assert create[0] == "docker volume create bundles-volume"
     assert f"type=bind,src={bundle},dst=/src,readonly" in copy[0]
     assert "type=volume,src=bundles-volume,dst=/bundles" in copy[0]
     assert load == (_IMPORT, document)
