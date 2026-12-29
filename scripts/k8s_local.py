@@ -289,6 +289,17 @@ class LocalCluster:
         self.postgres(_RESET_DATABASE)
         self.postgres(_RESTORE, stdin=dump)
 
+    def ensure_running(self) -> None:
+        """Start any Deployment left scaled to zero and wait for both."""
+        values = yaml.safe_load(KIND_VALUES.read_text(encoding="utf-8"))
+        for component in ("api", "worker"):
+            target = f"deployment/{RELEASE}-{component}"
+            replicas = values[component]["replicas"]
+            self.runner.run(self.kubectl("scale", target, f"--replicas={replicas}"))
+            self.runner.run(
+                self.kubectl("rollout", "status", target, f"--timeout={TIMEOUT}")
+            )
+
 
 def loader_pod() -> dict[str, Any]:
     """Return the short-lived pod that writes the bundles volume."""
@@ -404,6 +415,7 @@ def bring_up(cluster: LocalCluster, env: Mapping[str, str], dump: Path | None) -
     # The upgrade adopts the in-cluster Postgres, reapplies the app role's
     # grants after a restore and restarts the pods with the catalog.
     cluster.install(chart_values(env, tag, f"{tag}-ready"))
+    cluster.ensure_running()
 
 
 def main(argv: list[str] | None = None) -> int:

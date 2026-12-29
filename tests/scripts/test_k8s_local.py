@@ -97,7 +97,9 @@ def test_fresh_cluster_is_built_and_seeded(bundles: Path) -> None:
     assert first["config"] == {"SERVING_VERSION_PINS": "model=1"}
     assert first["image"]["tag"] == second["image"]["tag"]
     assert first["bundles"]["revision"] != second["bundles"]["revision"]
-    assert runner.commands[-1][0] == "helm"
+    upgrades = [i for i, c in enumerate(runner.commands) if c[0] == "helm"]
+    assert upgrades[0] < restore < upgrades[1]
+    assert "rollout" in runner.commands[-1]
 
 
 def test_existing_cluster_keeps_its_catalog(bundles: Path) -> None:
