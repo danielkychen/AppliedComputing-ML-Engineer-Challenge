@@ -24,6 +24,10 @@ def get_client(settings: MlflowSettings | None = None) -> MlflowClient:
 def configure_mlflow(settings: MlflowSettings | None = None) -> MlflowSettings:
     """Apply tracking/registry URIs and ensure the default experiment exists.
 
+    A new experiment stores artifacts under the configured root. Without one, a
+    tracking server chooses the location, so its artifact proxy is used and
+    this process needs no storage credentials.
+
     Args:
         settings: Optional preloaded settings. When omitted, loads from
             ``configs/mlflow.yml`` / environment.
