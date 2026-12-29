@@ -172,6 +172,8 @@ curl -s http://localhost:8000/api/v1/detect -H "X-API-Key: $API_KEY" \
   -F file=@docs/api/sample.jpg -F model=yolov8n_detection
 ```
 
+[`sample.jpg`](docs/api/sample.jpg) shows a cup of espresso on a table. With the [trained models](#use-the-trained-models), the first answer from EfficientNet-B0 is `n07920052` at about 68%, which is Tiny ImageNet's id for espresso. YOLOv8n finds a cup at about 93%.
+
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /api/v1/classify` | Classify one image |
