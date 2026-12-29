@@ -49,7 +49,7 @@ def test_public_routes_are_versioned_except_health_and_docs() -> None:
 
 
 def test_unversioned_inference_and_catalog_paths_are_gone() -> None:
-    """The pre-G1 unversioned inference and catalog paths return 404."""
+    """The old unversioned inference and catalog paths return 404."""
     with TestClient(app) as client:
         assert client.post("/classify").status_code == 404
         assert client.post("/detect").status_code == 404

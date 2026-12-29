@@ -4,9 +4,8 @@ Two kinds of bundle live under ``SERVING_MODELS_DIR/<name>/<version>/``:
 
 * classifier and detector bundles, described by ``metadata.json``
   (``make serving-bundle``);
-* similarity bundles (G14): the F5 index directory, described by
-  ``index.json``, with the embedder graphs next to it. See "Serving contract
-  for G14" in ``docs/plans/part1_remediation.md``.
+* similarity bundles: the index directory written by ``make similarity``,
+  described by ``index.json``, with the embedder graphs next to it.
 
 Both load into :class:`LoadedBundle` sessions, so version resolution, the
 INT8 → FP32 fallback, circuit breakers and ``GET /models`` treat them alike.
@@ -43,9 +42,9 @@ from models.similarity.index import (
 
 logger = logging.getLogger(__name__)
 
-# The F5 index holds FP32 embeddings, so its queries default to the FP32
+# The index holds FP32 embeddings, so its queries default to the FP32
 # embedder; ``SERVING_FORMAT_OVERRIDES=<name>=int8`` switches to the INT8 graph
-# (F5 reports that pairing as ``int8_query_fp32_index``).
+# (``make similarity`` reports that pairing as ``int8_query_fp32_index``).
 SIMILARITY_DEFAULT_FORMAT: Literal["fp32"] = "fp32"
 
 ModelTask = Literal["classification", "object_detection", "similarity"]
@@ -65,7 +64,7 @@ class BundleSession:
 
 @dataclass(frozen=True)
 class CatalogEntry:
-    """Catalog row for a bundle, resolved once at startup (G5).
+    """Catalog row for a bundle, resolved once at startup.
 
     Attributes:
         id: Catalog ``model_id``.
@@ -83,8 +82,8 @@ def fallback_chain(default_format: ModelFormat) -> list[ModelFormat]:
 
     Only INT8 falls back, to FP32. FP32 never falls back to INT8, because
     on the target CPU INT8 loses 4.3 points of top-1 on ResNet-50 and 22.1
-    on EfficientNet-B0 (Part 1 B4), a silent accuracy drop rather than a
-    degradation.
+    on EfficientNet-B0 (``benchmarks/comparison.md``), a silent accuracy
+    drop rather than a degradation.
 
     Args:
         default_format: The bundle's active default format.
@@ -103,7 +102,7 @@ class LoadedBundle:
 
     ``load_errors`` records formats whose ONNX graph failed to load (or, for
     the default format, is missing). ``breakers`` holds one circuit breaker
-    per format, and ``catalog`` the catalog row resolved at startup (G5).
+    per format, and ``catalog`` the catalog row resolved at startup.
     """
 
     name: str
@@ -200,7 +199,7 @@ class LoadedBundle:
 
 @dataclass
 class SimilarityBundle(LoadedBundle):
-    """A similarity bundle: the embedder sessions plus the F5 cosine index.
+    """A similarity bundle: the embedder sessions plus the cosine index.
 
     ``metadata`` is the index manifest (``index.json``); the query image goes
     through its ``preprocessing`` block, and ``class_labels`` are its
@@ -648,7 +647,7 @@ def _discover_bundles(
     """Return every ``<name>/<version>`` bundle directory and its loader.
 
     ``metadata.json`` marks a classifier or detector bundle, ``index.json`` a
-    similarity bundle (G14).
+    similarity bundle.
 
     Args:
         root: Serving models directory.
@@ -720,7 +719,7 @@ def _load_bundle(bundle_dir: Path, *, settings: ServingSettings) -> LoadedBundle
 def _load_similarity_bundle(
     bundle_dir: Path, *, settings: ServingSettings
 ) -> SimilarityBundle:
-    """Load an F5 similarity index directory and its embedder sessions (G14).
+    """Load a similarity index directory and its embedder sessions.
 
     The index loads through :func:`models.similarity.index.load_similarity_index`
     (NumPy and scikit-learn only). Name and version come from the directory,
@@ -795,7 +794,7 @@ def _load_sessions(
 
     Returns:
         ``(sessions, load_errors)``. A graph that fails to load disables only
-        its format (G5); a missing default format is recorded as an error.
+        its format; a missing default format is recorded as an error.
 
     Raises:
         BadBundleMetadata: No graph loads, or neither the default format nor
@@ -817,7 +816,7 @@ def _load_sessions(
                 intra_op_num_threads=settings.intra_op_num_threads,
             )
         except BadBundleMetadata as exc:
-            # G5: a broken graph disables only its format; the fallback
+            # A broken graph disables only its format; the fallback
             # chain decides below whether the bundle can still serve.
             load_errors[fmt] = str(exc)
             logger.warning("Serving bundle %s/%s: %s", name, version, exc)

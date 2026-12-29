@@ -109,7 +109,7 @@ The resolved train config includes a SHA-256 of the holdout index list, so a rep
 
 ## Model cards
 
-Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (data splits, transform pins, training settings, accuracy, FP32 versus INT8, release gates, drift sensitivity, intended and out-of-scope use, limitations and run ids). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. The published cards for the three production models and the F5 similarity model are in [`docs/model_cards/`](model_cards/). Publish a new one from a clean tree with `OUT=docs/model_cards`, or `CARD_DIR=docs/model_cards` for `make similarity`:
+Train and validate refresh `outputs/model_cards/<name>.md` from catalog lineage (data splits, transform pins, training settings, accuracy, FP32 versus INT8, release gates, drift sensitivity, intended and out-of-scope use, limitations and run ids). That path is gitignored so a refresh does not dirty the tree for the next gated job. Missing evaluations are called out explicitly. The published cards for the three production models and the similarity model are in [`docs/model_cards/`](model_cards/). Publish a new one from a clean tree with `OUT=docs/model_cards`, or `CARD_DIR=docs/model_cards` for `make similarity`:
 
 ```bash
 # after train/validate:

@@ -1,4 +1,4 @@
-"""Tiered API keys and the async moving-window rate limiter (G9, R4)."""
+"""Tiered API keys and the async moving-window rate limiter."""
 
 from __future__ import annotations
 

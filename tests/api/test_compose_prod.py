@@ -1,4 +1,4 @@
-"""Checks for the production override ``docker-compose.prod.yml`` (I6).
+"""Checks for the production override ``docker-compose.prod.yml``.
 
 Most tests read the merged model that ``docker compose config`` prints for
 ``docker-compose.yml`` plus the override, because the override's meaning
@@ -124,7 +124,7 @@ def test_bundles_come_from_the_external_volume(
 
 
 def test_monitoring_files_are_configs(services: dict[str, dict[str, Any]]) -> None:
-    """Prometheus and Grafana get the I5 files where the local stack mounts them."""
+    """Prometheus and Grafana get their files where the local stack mounts them."""
     prometheus = {c["target"] for c in services["prometheus"]["configs"]}
     assert prometheus == {
         "/etc/prometheus/prometheus.yml",

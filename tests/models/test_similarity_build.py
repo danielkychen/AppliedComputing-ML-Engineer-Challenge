@@ -1,4 +1,4 @@
-"""F5 similarity build: embedder, ONNX / INT8 export, config, end-to-end run.
+"""Similarity build: embedder, ONNX / INT8 export, config, end-to-end run.
 
 Uses a randomly initialised EfficientNet-B0 at 32 px and a few synthetic
 images per class under ``tmp_path``; no datasets, network or real checkpoints.

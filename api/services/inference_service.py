@@ -205,7 +205,7 @@ def run_classify(
         ``(prediction, top1_confidence, latency_ms)``.
 
     Raises:
-        ModelUnavailable: No format of the version can serve (G5).
+        ModelUnavailable: No format of the version can serve.
     """
     prepared = preprocess_image(bundle, image)
     result = run_with_fallback(bundle, prepared.tensor)
@@ -262,7 +262,7 @@ def run_detect(
         ``(prediction, max_confidence, latency_ms)``.
 
     Raises:
-        ModelUnavailable: No format of the version can serve (G5).
+        ModelUnavailable: No format of the version can serve.
     """
     prepared = preprocess_image(bundle, image)
     if prepared.letterbox is None:
@@ -371,7 +371,7 @@ def require_catalog_for_bundle(
 
     The row is read once (at startup, through :func:`resolve_catalog_rows`)
     and cached on the bundle, so inference does not read the catalog on every
-    request (G5). The cached alias is the one at that time.
+    request. The cached alias is the one at that time.
 
     Args:
         session: Open catalog session, used only until the row is cached.
@@ -407,7 +407,7 @@ def require_catalog_for_bundle(
 
 
 def resolve_catalog_rows(session: Session, bundles: list[LoadedBundle]) -> None:
-    """Cache each bundle's catalog row at startup (G5).
+    """Cache each bundle's catalog row at startup.
 
     Bundles without a catalog row only log a warning: their requests return
     404, as before. When the catalog is unreachable, rows stay unresolved and
@@ -441,7 +441,7 @@ def lookup_idempotent_inference(
 ) -> tuple[Prediction, ModelRecord] | None:
     """Return ``(prediction, catalog row)`` when a retry should short-circuit.
 
-    Best effort (G5): when the catalog is unreachable the lookup is skipped,
+    Best effort: when the catalog is unreachable the lookup is skipped,
     and the request runs inference again rather than failing.
     """
     try:
@@ -480,11 +480,11 @@ def log_inference_prediction(
 ) -> tuple[Prediction | None, bool]:
     """Persist an inference result; ``created`` is False on idempotent replay.
 
-    ``job_id`` and ``source="batch"`` tag rows written by batch jobs (G11).
+    ``job_id`` and ``source="batch"`` tag rows written by batch jobs.
     The correlation id comes from :func:`get_request_id`; the batch worker
     sets it from the request that submitted the job.
 
-    The write is best effort (G5): when the catalog is unreachable, it logs a
+    The write is best effort: when the catalog is unreachable, it logs a
     warning, counts ``prediction_log_failures_total`` and returns no row, so
     the request (or batch item) still answers.
     """
@@ -706,7 +706,7 @@ def set_access_log_fields(request: RequestWithState, bundle: LoadedBundle) -> No
 def set_access_log_result(
     request: RequestWithState, prediction: dict[str, Any]
 ) -> None:
-    """Record the format that answered, and whether it was a fallback (G5)."""
+    """Record the format that answered, and whether it was a fallback."""
     if prediction.get("format"):
         request.state.format = prediction["format"]
     request.state.degraded = bool(prediction.get("degraded", False))
@@ -744,9 +744,9 @@ def run_inference(
         request_id: Optional client request id for idempotent replay.
         idempotency_key: Optional idempotency key.
         run: Task-specific runner (``run_classify`` or ``run_detect``).
-        job_id: Batch job id stored on the prediction row (G11).
+        job_id: Batch job id stored on the prediction row.
         source: Prediction source, ``api`` or ``batch``.
-        cache: Optional result cache bound to this upload (G10). A hit
+        cache: Optional result cache bound to this upload. A hit
             skips ``run``; the prediction is still logged.
 
     Returns:

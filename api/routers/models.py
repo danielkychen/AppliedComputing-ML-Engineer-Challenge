@@ -1,7 +1,7 @@
 """Serving model registry route: ``GET /api/v1/models``.
 
 Lists the ONNX serving bundles loaded at startup. It reads only the
-in-memory registry and the Redis cache (G10), so it needs no API key and no
+in-memory registry and the Redis cache, so it needs no API key and no
 catalog database.
 """
 

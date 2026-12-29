@@ -1,4 +1,4 @@
-"""Fixtures that run the end-to-end tests through the I4 Compose stack (H4).
+"""Fixtures that run the end-to-end tests through the Compose stack.
 
 One stack serves the whole session: ``docker-compose.yml`` with the
 ``monitoring`` profile (gateway, ml-api, worker, Redis, Postgres, Prometheus
@@ -173,7 +173,7 @@ def _register_bundles(
 ) -> dict[str, str]:
     """Migrate the stack's Postgres and register the tiny bundles in it.
 
-    The tiny similarity index (G14) is written next to them; it has no
+    The tiny similarity index is written next to them; it has no
     catalog row.
 
     Args:

@@ -1,4 +1,4 @@
-"""G5: format fallback, circuit breakers, health report and catalog outages."""
+"""Format fallback, circuit breakers, health report and catalog outages."""
 
 from __future__ import annotations
 

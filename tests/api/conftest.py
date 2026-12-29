@@ -23,7 +23,7 @@ def _disable_result_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep API tests off any local Redis result cache by default.
 
     A developer Redis on ``localhost:6379`` would otherwise keep results
-    between tests and runs. Cache tests (G10) opt back in.
+    between tests and runs. Cache tests opt back in.
     """
     monkeypatch.setenv("CACHE_ENABLED", "false")
 

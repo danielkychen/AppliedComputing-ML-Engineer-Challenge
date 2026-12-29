@@ -245,7 +245,7 @@ datasets/
 tiny-imagenet-200/
 tiny-imagenet-200.zip
 
-# H3 load-test and memory-profile output (make load-test / profile-memory*)
+# Load-test and memory-profile output (make load-test / profile-memory*)
 benchmarks/load/
 
 # Smoke-run summaries (`make demo` / `make part1-report SMOKE=1`); the full-run
@@ -291,5 +291,5 @@ tmp/
 temp/
 *.tmp
 
-# Docker secrets for docker-compose.prod.yml (I6)
+# Docker secrets for docker-compose.prod.yml
 /secrets/

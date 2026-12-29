@@ -1,4 +1,4 @@
-"""G4: model registry, version selection and ``GET /api/v1/models``."""
+"""Model registry, version selection and ``GET /api/v1/models``."""
 
 from __future__ import annotations
 

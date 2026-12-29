@@ -1,4 +1,4 @@
-"""Alembic migrations run up and down on a real Postgres database (H2)."""
+"""Alembic migrations run up and down on a real Postgres database."""
 
 from __future__ import annotations
 

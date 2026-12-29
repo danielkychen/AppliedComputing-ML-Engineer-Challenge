@@ -1,4 +1,4 @@
-"""Batch job store and per-image processing for ``/api/v1/batch`` (G11).
+"""Batch job store and per-image processing for ``/api/v1/batch``.
 
 Each image goes through :func:`api.services.inference_service.run_inference`,
 the same flow as ``/classify`` and ``/detect``, so prediction rows, metrics

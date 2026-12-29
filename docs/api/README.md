@@ -13,7 +13,7 @@ code for the details.
 | Example payloads | [`api/models/examples.py`](../../api/models/examples.py) |
 | Error examples | [`api/openapi.py`](../../api/openapi.py) |
 
-All examples below go through the gateway (I3), which `make api-up` publishes
+All examples below go through the gateway, which `make api-up` publishes
 on port 8000:
 
 ```bash
@@ -133,7 +133,7 @@ latency, the prediction, and the flags `cached` and `degraded`. Send
 `idempotency_key` (or `request_id`) to make a retry replay the stored
 prediction instead of running inference again.
 
-**Similar images** (G14). `k` (1 to 100, default 10) sets how many catalog
+**Similar images**. `k` (1 to 100, default 10) sets how many catalog
 images come back, most similar first; `model` picks the similarity index when
 several are loaded:
 
@@ -182,7 +182,7 @@ container has no datasets, so through the gateway it answers 422.
 ## Errors
 
 Every error from the API has one body
-([`api/exceptions.py`](../../api/exceptions.py), G7):
+([`api/exceptions.py`](../../api/exceptions.py)):
 
 ```json
 {"error": {"code": "model_not_found", "message": "No loaded classification bundle named 'resnet18'; available=[...]", "request_id": "3f2b6c1e-..."}}
@@ -214,7 +214,7 @@ the prediction row, and an unexpected error's stack trace is logged under it.
 gateway's own errors (403 on metrics, 413 over 32 MB, its per-IP 429, and
 502/504 when ml-api is down) come from nginx in its own format.
 
-**Upload limits** (G12, [`api/utils/validators.py`](../../api/utils/validators.py)):
+**Upload limits** ([`api/utils/validators.py`](../../api/utils/validators.py)):
 
 | Variable | Default | Error |
 | --- | --- | --- |
@@ -234,7 +234,7 @@ batch gets nginx's 413 before it reaches the API.
 
 `POST /api/v1/batch` takes several `files` (images, or zip archives of images)
 for one `task` (`classify` or `detect`) and one model
-([`api/routers/batch.py`](../../api/routers/batch.py), G11).
+([`api/routers/batch.py`](../../api/routers/batch.py)).
 
 1. **Small batches run inline.** Up to `BATCH_INLINE_MAX_IMAGES` images
    (default 8) are processed in the request; the response is 200 with
@@ -262,14 +262,14 @@ curl -s "$BASE/api/v1/batch/<job_id>" -H "X-API-Key: $API_KEY"
 ```
 
 One bad image fails only its own item, with an `error` code and message in the
-G7 style; the job still completes. Each prediction is logged with the job id.
+[error format](#errors) above; the job still completes. Each prediction is logged with the job id.
 If Redis or the broker is down, a queued batch answers 503 `batch_unavailable`.
 
 ## Model versions
 
 `GET /api/v1/models` lists each serving model with its versions, formats, input
 size, load state and the validate metrics from its bundle
-([`api/services/model_service.py`](../../api/services/model_service.py), G4).
+([`api/services/model_service.py`](../../api/services/model_service.py)).
 
 - Send `model` and optionally `version` on classify, detect, similar and batch.
 - Without `version`, the model's `default_version` answers: the version pinned
@@ -286,8 +286,8 @@ size, load state and the validate metrics from its bundle
 ### Similarity indexes
 
 A similarity index is served like any other model
-([`api/services/model_service.py`](../../api/services/model_service.py), G14).
-`make similarity` (Part 1 F5) writes the index directory; copy it whole into
+([`api/services/model_service.py`](../../api/services/model_service.py)).
+`make similarity` writes the index directory; copy it whole into
 the bundles directory as `<name>/<version>/`, for example:
 
 ```bash
@@ -309,7 +309,7 @@ came from. Restart the API after adding an index.
 ## Caching
 
 With Redis up, results are cached
-([`api/services/cache_service.py`](../../api/services/cache_service.py), G10).
+([`api/services/cache_service.py`](../../api/services/cache_service.py)).
 The key is the SHA-256 of the image bytes plus the model, version, format and
 request options (`top_k`, `conf`, `iou`, `k`), so changing any of them misses.
 
@@ -324,7 +324,7 @@ request options (`top_k`, `conf`, `iou`, `k`), so changing any of them misses.
 
 The API keeps serving through partial failures
 ([`api/services/fallback.py`](../../api/services/fallback.py),
-[`api/services/health_service.py`](../../api/services/health_service.py), G5).
+[`api/services/health_service.py`](../../api/services/health_service.py)).
 
 | Failure | What the API does | What the client sees |
 | --- | --- | --- |
@@ -345,8 +345,7 @@ instance stays in rotation, and 503 only when no model can serve.
 
 `GET /api/v1/metrics` serves Prometheus metrics: requests, inference latency by
 model, version and format, fallbacks, cache hits, rate-limit rejections and
-batch queue depth ([`api/middleware/monitoring.py`](../../api/middleware/monitoring.py),
-G8).
+batch queue depth ([`api/middleware/monitoring.py`](../../api/middleware/monitoring.py)).
 
 The gateway answers **403** on this path
 ([`docker/gateway/nginx.conf`](../../docker/gateway/nginx.conf)), so it is not

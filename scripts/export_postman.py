@@ -1,4 +1,4 @@
-"""Generate ``docs/api/postman_collection.json`` from the OpenAPI spec (G13).
+"""Generate ``docs/api/postman_collection.json`` from the OpenAPI spec.
 
 ``make postman`` refreshes ``docs/api/openapi.json`` first, then runs
 ``python -m scripts.export_postman``, so the collection cannot drift from the
@@ -42,7 +42,7 @@ DEFAULT_BASE_URL = "http://localhost:8000"
 SAMPLE_IMAGE = "docs/api/sample.jpg"
 # Uploads per multipart file array, so a batch request has two images.
 FILES_PER_ARRAY = 2
-# The gateway (I3) answers 403 on these; Prometheus scrapes ml-api directly.
+# The gateway answers 403 on these; Prometheus scrapes ml-api directly.
 INTERNAL_PATHS = frozenset({"/api/v1/metrics"})
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
 

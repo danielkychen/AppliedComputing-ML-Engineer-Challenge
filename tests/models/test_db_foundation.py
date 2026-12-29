@@ -148,7 +148,7 @@ def test_env_overrides_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_password_file_sets_url_password(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # I6: Compose passes a password-less URL and the password as a secret file.
+    # Compose passes a password-less URL and the password as a secret file.
     secret = tmp_path / "postgres_password"
     secret.write_text("s3cr:t/@pw\n")
     monkeypatch.setenv(ENV_DATABASE_URL, "postgresql+psycopg://mlops@postgres:5432/db")

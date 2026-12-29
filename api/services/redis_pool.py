@@ -1,6 +1,6 @@
 """One async Redis connection pool per API process.
 
-The rate limiter (R4) and the result cache (G10) share this pool, so the
+The rate limiter and the result cache share this pool, so the
 API opens one set of connections to ``REDIS_URL``. The lifespan in
 ``api.main`` creates it, stores it on ``app.state.redis_pool`` and
 disconnects it on shutdown.

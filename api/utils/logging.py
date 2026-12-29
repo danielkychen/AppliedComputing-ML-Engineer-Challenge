@@ -1,8 +1,8 @@
 """Structured JSON logging and request-id context for the API.
 
-G11 (Celery) and prediction logging should read the active request id via
+The Celery worker and prediction logging read the active request id via
 :func:`get_request_id` rather than parsing headers again. Access-log extras
-that later PRs set on ``request.state`` (model, version, format, cache hit,
+that routes set on ``request.state`` (model, version, format, cache hit,
 user tier) are merged into the JSON line when present.
 
 Never put image bytes or API keys into log records or extras.
@@ -22,7 +22,7 @@ ACCESS_LOGGER_NAME: Final[str] = "api.access"
 # Matches ``predictions.request_id`` / ``predictions.correlation_id`` VARCHAR(128).
 MAX_REQUEST_ID_LENGTH: Final[int] = 128
 
-# Shared with G11 and prediction writers; default None outside a request.
+# Shared with the batch worker and prediction writers; default None outside a request.
 request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 # Keys that must never appear in structured log payloads.

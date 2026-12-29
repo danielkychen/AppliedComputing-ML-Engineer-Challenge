@@ -38,7 +38,7 @@ dependencies = [
 dev = [
     "fakeredis[lua]>=2.42.0",
     "interrogate>=1.7",
-    # H3 load tests (make load-test) and native memory profiling. memray ships
+    # Load tests (make load-test) and native memory profiling. memray ships
     # Linux and macOS wheels only; tracemalloc covers Windows.
     "locust>=2.48",
     "memray>=1.21; sys_platform != 'win32'",
@@ -52,7 +52,7 @@ dev = [
 # ``api.main`` may import, so the image, the lock and the test share one list.
 serve = [
     "alembic>=1.20.1",
-    # Plain celery (G11 worker shares this image); the [redis] extra pins
+    # Plain celery (the batch worker shares this image); the [redis] extra pins
     # packaging, and redis is listed below.
     "celery>=5.5",
     "fastapi>=0.115",
@@ -68,7 +68,7 @@ serve = [
     "python-multipart>=0.0.9",
     "pyyaml>=6.0.4",
     "redis>=8.2.1",
-    # G14: models.similarity.index (row normalisation for the F5 index).
+    # models.similarity.index (row normalisation for the similarity index).
     "scikit-learn>=1.5",
     "sqlmodel>=0.0.22",
     "uvicorn[standard]>=0.30",

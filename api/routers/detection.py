@@ -57,7 +57,7 @@ ResultCacheDep = Annotated[ResultCache, Depends(get_result_cache)]
                     examples.DETECT_RESPONSE,
                 ),
                 "fallback": (
-                    "INT8 failed, so FP32 answered (G5)",
+                    "INT8 failed, so FP32 answered",
                     examples.DETECT_DEGRADED_RESPONSE,
                 ),
             }

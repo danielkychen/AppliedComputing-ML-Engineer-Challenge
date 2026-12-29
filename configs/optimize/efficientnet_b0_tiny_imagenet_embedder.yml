@@ -1,9 +1,9 @@
-# Export the F5 similarity embedder: EfficientNet-B0's penultimate layer
+# Export the similarity embedder: EfficientNet-B0's penultimate layer
 # (backbone.avgpool, 1280-d) instead of the logits. `make similarity` runs
 # this config; it also works alone with `make optimize CONFIG=...`.
 #
-# Same checkpoint resolution as the classifier optimize config. Step 7b of the
-# Part 1 checklist passes the E3 checkpoint with --model-uri.
+# Same checkpoint resolution as the classifier optimize config. Pass --model-uri
+# to export a specific checkpoint.
 experiment:
   name: efficientnet_b0_tiny_imagenet_embedder
   output_dir: models/artifacts/efficientnet_b0_tiny_imagenet_embedder
@@ -23,7 +23,7 @@ export:
   batch_size: 1
   opset: 18
 
-# The classifier's B4 INT8 settings for x86 CPUs without VNNI (see
+# The classifier's INT8 settings for x86 CPUs without VNNI (see
 # configs/optimize/efficientnet_b0_tiny_imagenet.yml). The accepted INT8
 # accuracy gap shows up here as lower INT8 recall.
 quantization:

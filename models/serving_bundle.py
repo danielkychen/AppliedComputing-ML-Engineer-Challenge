@@ -250,7 +250,7 @@ def _training_run_for_model(session, model: ModelRecord) -> TrainingRun:
 def _find_job_run(session, model: ModelRecord, *, stage: str) -> JobRun | None:
     """Return the newest succeeded job run for ``model`` at ``stage``.
 
-    Optimize runs that export embeddings (F5 similarity embedder) share the
+    Optimize runs that export embeddings (similarity embedder) share the
     classifier's checkpoint but are not a classifier bundle, so they are
     skipped.
     """

@@ -1,4 +1,4 @@
-"""Response models for ``/api/v1/batch`` (G11)."""
+"""Response models for ``/api/v1/batch``."""
 
 from __future__ import annotations
 

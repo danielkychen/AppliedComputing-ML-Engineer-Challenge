@@ -1,6 +1,6 @@
-# Prometheus scrape config for the ML API stack (I5).
+# Prometheus scrape config for the ML API stack.
 #
-# I4 mounts this directory at /etc/prometheus, so rule_files resolve next to
+# Compose mounts this directory at /etc/prometheus, so rule_files resolve next to
 # this file. Scrape targets use Compose service names on the backend network.
 
 global:
@@ -19,7 +19,7 @@ scrape_configs:
       - targets: ["localhost:9090"]
 
   # DNS discovery returns every ml-api container, so each replica in the
-  # production file (I6) is scraped as its own instance. A static target
+  # production file is scraped as its own instance. A static target
   # would hit a random replica per scrape and break counter rates.
   - job_name: ml-api
     metrics_path: /api/v1/metrics

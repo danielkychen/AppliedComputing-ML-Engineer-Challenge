@@ -1,9 +1,9 @@
-"""End-to-end tests through the gateway of the Compose stack (H4).
+"""End-to-end tests through the gateway of the Compose stack.
 
 Every request goes to the public gateway, as a client's would: inference,
 a similarity query, a batch job run by the worker container, authentication,
-tiered rate limits and the blocked metrics path. The Prometheus check goes through Grafana's
-datasource proxy, the only monitoring port the stack publishes.
+tiered rate limits and the blocked metrics path. The Prometheus check goes
+through Grafana's datasource proxy, the only monitoring port the stack publishes.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# H3 load-test override for the I4 stack in docker-compose.yml. Redis, the
+# Load-test override for the stack in docker-compose.yml. Redis, the
 # result cache and REDIS_URL already come from the base file; this override
 # only adds what a load test needs. Use it between Part 1 training runs:
 #

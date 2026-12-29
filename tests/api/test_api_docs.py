@@ -1,4 +1,4 @@
-"""G13: the committed OpenAPI file, its examples and the Postman collection."""
+"""The committed OpenAPI file, its examples and the Postman collection."""
 
 from __future__ import annotations
 
@@ -128,7 +128,7 @@ def test_keyed_routes_declare_the_api_key_scheme(spec: dict[str, Any]) -> None:
     assert ("post", "/api/v1/classify") in keyed
     assert ("post", "/api/v1/similar") in keyed
     assert ("get", "/api/v1/catalog/predictions") in keyed
-    # Listings and health stay open (G4 decision, G9).
+    # Listings and health stay open by design.
     for open_route in [
         ("get", "/api/v1/models"),
         ("get", "/api/v1/health"),

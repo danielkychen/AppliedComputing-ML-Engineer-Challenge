@@ -105,7 +105,7 @@ def get_model_service(request: Request) -> ModelService:
 
 
 def get_batch_store(request: Request) -> BatchJobStore:
-    """Return the Redis batch job store (G11) from app state.
+    """Return the Redis batch job store from app state.
 
     Args:
         request: Current request; the store is created at startup.
@@ -122,7 +122,7 @@ def get_batch_store(request: Request) -> BatchJobStore:
 
 
 def get_result_cache(request: Request) -> ResultCache:
-    """Return the process result cache from app state (G10).
+    """Return the process result cache from app state.
 
     Args:
         request: Current request; the lifespan stores the cache on
@@ -138,7 +138,7 @@ def get_result_cache(request: Request) -> ResultCache:
 
 
 def get_redis_pool(request: Request) -> ConnectionPool:
-    """Return the API's shared async Redis pool (G10).
+    """Return the API's shared async Redis pool.
 
     Args:
         request: Current request; the lifespan stores the pool on

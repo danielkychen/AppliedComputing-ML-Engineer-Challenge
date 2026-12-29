@@ -7,7 +7,7 @@ so a slow Redis never blocks the event loop. When Redis is unreachable, the
 limiter logs one warning per outage, counts in process memory, and retries
 Redis every ``REDIS_RETRY_SECONDS``. The Redis connections come from the
 pool on ``app.state.redis_pool`` (:mod:`api.services.redis_pool`), which the
-result cache (G10) shares.
+result cache shares.
 
 The in-memory fallback is per process: with N Uvicorn workers each worker
 counts separately, so a key can make up to N times its limit until Redis is
@@ -92,7 +92,7 @@ class TieredRateLimiter:
         settings: The settings this limiter was built from.
         connection_pool: The shared pool passed in, if any.
         redis_available: ``False`` while Redis is failing. The middleware
-            stores the limiter on ``app.state.rate_limiter`` so G5's health
+            stores the limiter on ``app.state.rate_limiter`` so the health
             check can report this.
     """
 

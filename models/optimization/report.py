@@ -152,7 +152,7 @@ def metric_stem_to_artifact(stem: str) -> str:
 def _primary_benchmark_batch(params: dict[str, Any]) -> int | None:
     """Return the batch size that was actually timed for unbatched rows.
 
-    Prefers ``batch_sizes`` (the A3 benchmark sweep) over ``batch_size``
+    Prefers ``batch_sizes`` (the benchmark sweep) over ``batch_size``
     (``export.batch_size``), which may differ from the timed batch.
     """
     raw_sizes = params.get("batch_sizes")

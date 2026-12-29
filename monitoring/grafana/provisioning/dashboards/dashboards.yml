@@ -1,4 +1,4 @@
-# Grafana dashboard provider (I5). I4 mounts monitoring/grafana/dashboards at
+# Grafana dashboard provider. Compose mounts monitoring/grafana/dashboards at
 # /var/lib/grafana/dashboards.
 apiVersion: 1
 

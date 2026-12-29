@@ -1,4 +1,4 @@
-"""R4 rate limits and G10 cache entries live in a real Redis server (H2)."""
+"""Rate limits and cache entries live in a real Redis server."""
 
 from __future__ import annotations
 

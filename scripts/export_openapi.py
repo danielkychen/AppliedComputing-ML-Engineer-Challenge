@@ -1,4 +1,4 @@
-"""Write the API's OpenAPI spec to ``docs/api/openapi.json`` (G13).
+"""Write the API's OpenAPI spec to ``docs/api/openapi.json``.
 
 ``make openapi`` runs ``python -m scripts.export_openapi``. The spec comes
 from ``app.openapi()``, so it is exactly what ``/openapi.json`` serves.

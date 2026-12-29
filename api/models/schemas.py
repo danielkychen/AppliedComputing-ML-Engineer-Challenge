@@ -22,7 +22,7 @@ __all__ = [
 
 
 class ModelHealthInfo(BaseModel):
-    """Serving status of one model version in the health payload (G5)."""
+    """Serving status of one model version in the health payload."""
 
     model: str
     version: str

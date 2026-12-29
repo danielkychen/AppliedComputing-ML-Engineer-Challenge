@@ -178,7 +178,7 @@ def test_calibration_cli_defaults() -> None:
 
 def test_calibration_script_runs_from_the_command_line() -> None:
     # Importing the script hides a missing repo root on sys.path, because pytest
-    # has already added it. Run it as the README and checklist do.
+    # has already added it. Run it as the training guide does.
     script = Path(__file__).resolve().parents[2] / "scripts" / "drift_calibration.py"
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     result = subprocess.run(

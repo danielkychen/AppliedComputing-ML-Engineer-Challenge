@@ -223,7 +223,7 @@ class RateLimitSettings:
 
 @dataclass(frozen=True)
 class BatchSettings:
-    """Resolved batch-job configuration (G11).
+    """Resolved batch-job configuration.
 
     Attributes:
         inline_max_images: Batches with at most this many images run inside
@@ -246,7 +246,7 @@ class BatchSettings:
 
 @dataclass(frozen=True)
 class CacheSettings:
-    """Resolved result and metadata cache configuration (G10).
+    """Resolved result and metadata cache configuration.
 
     Attributes:
         enabled: Whether the API reads and writes the Redis cache.

@@ -54,12 +54,12 @@ async def lifespan(app: FastAPI):
     service = ModelService(api_settings.serving)
     service.load_all(api_settings.serving)
     if database_settings.enabled:
-        # G5: read catalog rows once so inference survives a database outage.
+        # Read catalog rows once so inference survives a database outage.
         with get_session(database_settings) as session:
             resolve_catalog_rows(session, service.bundles)
     app.state.model_service = service
     app.state.batch_store = batch_store_from_settings(api_settings)
-    # One Redis pool for the rate limiter and the result cache (G10).
+    # One Redis pool for the rate limiter and the result cache.
     redis_pool = create_redis_pool(api_settings.redis_url)
     app.state.redis_pool = redis_pool
     app.state.result_cache = ResultCache.from_settings(api_settings.cache, redis_pool)
@@ -76,7 +76,8 @@ app = FastAPI(
     version=API_VERSION,
     description=API_DESCRIPTION,
     openapi_tags=TAGS_METADATA,
-    # Every route can fail unexpectedly; G7 answers with this body.
+    # Every route can fail unexpectedly; the exception handler answers
+    # with this body.
     responses=error_responses(INTERNAL_ERROR),
     lifespan=lifespan,
 )

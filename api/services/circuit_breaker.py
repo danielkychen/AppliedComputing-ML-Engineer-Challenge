@@ -1,4 +1,4 @@
-"""A small time-window circuit breaker for one model version and format (G5).
+"""A small time-window circuit breaker for one model version and format.
 
 Closed: every request may run. Failures are timestamped, and those older
 than ``window_seconds`` are dropped; when ``failure_threshold`` remain the

@@ -77,7 +77,7 @@ def test_shipped_job_yaml_rejects_unknown_key(
 
 
 def test_each_shipped_model_has_validation_job_configs() -> None:
-    """D1: every Part 1 model ships validate, A/B, drift, and regression YAML."""
+    """Every Part 1 model ships validate, A/B, drift, and regression YAML."""
     expected = {
         "validate": (
             "efficientnet_b0_tiny_imagenet.yml",

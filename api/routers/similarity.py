@@ -1,4 +1,4 @@
-"""Image similarity search route backed by an F5 index bundle (G14)."""
+"""Image similarity search route backed by a similarity index bundle."""
 
 from __future__ import annotations
 

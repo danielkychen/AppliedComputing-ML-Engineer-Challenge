@@ -155,7 +155,7 @@ class SimilarNeighbor(BaseModel):
 
 
 class SimilarityResponse(BaseModel):
-    """JSON body returned by ``POST /api/v1/similar`` (G14)."""
+    """JSON body returned by ``POST /api/v1/similar``."""
 
     model_config = ConfigDict(
         json_schema_extra={"examples": [examples.SIMILAR_RESPONSE]}

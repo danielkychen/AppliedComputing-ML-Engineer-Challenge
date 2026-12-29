@@ -1,4 +1,4 @@
-"""Smoke runs of ``make load-test`` and the memory profiler (H3).
+"""Smoke runs of ``make load-test`` and the memory profiler.
 
 One Locust user per cache phase, against the tiny ONNX bundles, in the
 test-only ``LOAD_SEQUENTIAL`` mode (set by ``smoke_env``): a fixed sequence

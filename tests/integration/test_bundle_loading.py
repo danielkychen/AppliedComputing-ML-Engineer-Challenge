@@ -1,4 +1,4 @@
-"""The app loads ONNX serving bundles from disk at startup (H2)."""
+"""The app loads ONNX serving bundles from disk at startup."""
 
 from __future__ import annotations
 

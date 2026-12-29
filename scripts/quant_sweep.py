@@ -177,7 +177,7 @@ def is_mislabelled_variant(fmt: str, weight_type: str, per_channel: bool) -> boo
 
 
 def iter_sweep_variants(base: QuantizationConfig) -> list[QuantizationConfig]:
-    """Return the B4 grid, keeping node and op-type lists from ``base``.
+    """Return the sweep grid, keeping node and op-type lists from ``base``.
 
     Variants that :func:`is_mislabelled_variant` flags are left out.
     """

@@ -1,4 +1,4 @@
-"""Unit tests for the H3 load-test runner, Docker sampler and memory profiler."""
+"""Unit tests for the load-test runner, Docker sampler and memory profiler."""
 
 from __future__ import annotations
 

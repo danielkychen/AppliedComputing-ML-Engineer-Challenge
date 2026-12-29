@@ -1,4 +1,4 @@
-"""Profile the API's memory while bundles load and under load (H3).
+"""Profile the API's memory while bundles load and under load.
 
 Two subcommands, both reading the API settings (``SERVING_MODELS_DIR`` and
 the rest) through :func:`api.settings.load_api_settings`:

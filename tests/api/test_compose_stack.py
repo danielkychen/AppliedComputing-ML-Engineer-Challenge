@@ -1,7 +1,7 @@
-"""Checks for the full local Compose stack in ``docker-compose.yml`` (I4).
+"""Checks for the full local Compose stack in ``docker-compose.yml``.
 
-These read the file as YAML, so they run without Docker. They cover the parts
-of the plan that ``docker compose config`` does not: every service has a
+These read the file as YAML, so they run without Docker. They cover what
+``docker compose config`` does not: every service has a
 health check and resource limits, only the gateway is published for API
 traffic, ml-api and the worker receive every API setting, and every variable
 the file reads is documented in ``.env.example``. The last test runs
@@ -195,7 +195,7 @@ def test_official_images_are_pinned(services: dict[str, dict[str, Any]]) -> None
 def test_ci_service_containers_match_the_stack(
     services: dict[str, dict[str, Any]],
 ) -> None:
-    """CI's integration job runs the Postgres and Redis images Compose pins (H6)."""
+    """CI's integration job runs the Postgres and Redis images Compose pins."""
     ci = yaml.safe_load(_CI_WORKFLOW.read_text())
     ci_services = {
         name: service["image"]
@@ -261,7 +261,7 @@ def test_worker_builds_from_the_ml_api_service(
 def test_grafana_mounts_match_provisioning(
     services: dict[str, dict[str, Any]],
 ) -> None:
-    """Grafana's dashboard mount is where the I5 provider looks."""
+    """Grafana's dashboard mount is where the dashboard provider looks."""
     provider = yaml.safe_load((_DASHBOARD_PROVIDERS / "dashboards.yml").read_text())
     path = provider["providers"][0]["options"]["path"]
     assert (
@@ -272,7 +272,7 @@ def test_grafana_mounts_match_provisioning(
 def test_load_test_override_targets_stack_services(
     services: dict[str, dict[str, Any]],
 ) -> None:
-    # H3's override must name services that exist here: an override for a
+    # The load-test override must name services that exist here: an override for a
     # renamed service silently adds a broken one instead of changing ml-api.
     override = yaml.safe_load(_LOAD_OVERRIDE.read_text())["services"]
     assert set(override) <= set(services), set(override) - set(services)

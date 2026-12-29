@@ -556,7 +556,7 @@ def test_api_disabled_when_database_disabled(
 def test_api_health_unreachable_db(
     catalog_db: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A database outage degrades health but keeps the instance in rotation (G5)."""
+    """A database outage degrades health but keeps the instance in rotation."""
     from api.main import app
 
     def boom(*_args, **_kwargs):

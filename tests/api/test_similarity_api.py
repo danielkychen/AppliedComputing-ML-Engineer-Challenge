@@ -1,4 +1,4 @@
-"""G14: ``POST /api/v1/similar`` over a tiny F5-style similarity index."""
+"""``POST /api/v1/similar`` over a tiny similarity index."""
 
 from __future__ import annotations
 
@@ -157,7 +157,7 @@ def test_undecodable_upload_returns_400(client: TestClient) -> None:
         files={"file": ("query.jpg", b"not an image", "image/jpeg")},
     )
 
-    # The shared upload validation (G12) answers as it does for classify.
+    # The shared upload validation answers as it does for classify.
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "bad_request"
 

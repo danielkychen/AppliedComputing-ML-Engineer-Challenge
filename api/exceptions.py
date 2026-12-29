@@ -5,8 +5,7 @@ Every error response uses::
     {"error": {"code": "...", "message": "...", "request_id": "..."}}
 
 Handlers also rewrite FastAPI ``HTTPException`` and request validation errors
-into this shape so existing ``raise HTTPException(...)`` sites do not need to
-change while G3 rewrites the routers.
+into this shape so existing ``raise HTTPException(...)`` sites keep working.
 """
 
 from __future__ import annotations
@@ -153,7 +152,7 @@ def error_body(
     Args:
         code: Stable machine-readable error code.
         message: User-facing message (no stack traces).
-        request_id: Correlation id from G6 or ``X-Request-ID``.
+        request_id: Correlation id from the logging context or ``X-Request-ID``.
 
     Returns:
         Body shaped as ``{"error": {"code", "message", "request_id"}}``,
@@ -164,7 +163,7 @@ def error_body(
 
 
 def resolve_request_id(request: Request) -> str | None:
-    """Return the correlation id from G6 context, else the request header.
+    """Return the correlation id from the logging context, else the request header.
 
     Prefers :func:`api.utils.logging.get_request_id` when a request is in
     flight; otherwise falls back to the ``X-Request-ID`` header.

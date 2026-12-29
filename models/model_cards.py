@@ -68,7 +68,7 @@ SHIPPED_TRAIN_CONFIGS: dict[str, Path] = {
     / "efficientnet_b0_tiny_imagenet.yml",
     "yolov8n_detection": _REPO_ROOT / "configs" / "train" / "yolov8n_coco_sample.yml",
 }
-# Experiment name → shipped similarity YAML (F5 image similarity search).
+# Experiment name → shipped similarity YAML (image similarity search).
 SHIPPED_SIMILARITY_CONFIGS: dict[str, Path] = {
     "efficientnet_b0_tiny_imagenet_similarity": _REPO_ROOT
     / "configs"
@@ -77,7 +77,7 @@ SHIPPED_SIMILARITY_CONFIGS: dict[str, Path] = {
 }
 
 # Experiment name → drift config. ``benchmarks/drift_calibration_<stem>.json``
-# holds the D2 calibration of a config that has one.
+# holds the drift calibration of a config that has one.
 SHIPPED_DRIFT_CONFIGS: dict[str, Path] = {
     "resnet50_cifar100_head_only": _REPO_ROOT
     / "configs"
@@ -330,7 +330,7 @@ def render_similarity_card(name: str, payload: dict[str, Any]) -> str:
         lines.extend(
             [
                 f"_Starter card from `{payload.get('config_path')}`. Build the "
-                "index with `make similarity` (Part 1 checklist step 7b) to "
+                "index with `make similarity` to "
                 "fill in the metrics._",
                 "",
             ]
@@ -358,8 +358,8 @@ def render_similarity_card(name: str, payload: dict[str, Any]) -> str:
             "## Intended use",
             "",
             "Return the Tiny ImageNet training images most similar to a query "
-            "image. The API serves the index at `POST /api/v1/similar` (Parts "
-            "2-4 plan, G14). Similarity is learnt from class labels, so "
+            "image. The API serves the index at `POST /api/v1/similar`. "
+            "Similarity is learnt from class labels, so "
             "neighbours share semantics (the same class), not exact near-"
             "duplicate structure.",
             "",
@@ -417,7 +417,7 @@ def render_similarity_card(name: str, payload: dict[str, Any]) -> str:
             "- INT8 embeddings lose accuracy on x86 CPUs without VNNI (AVX2 "
             "only), where ONNX Runtime's u8s8 kernels can saturate. With the "
             "same INT8 settings the EfficientNet-B0 classifier fell from 0.494 "
-            "to 0.281 top-1 in the B4 sweep "
+            "to 0.281 top-1 in the INT8 sweep "
             "(`benchmarks/quant_sweep_efficientnet_b0_tiny_imagenet.md`). The "
             "gap was accepted; the metrics table reports it for embeddings.",
             "- Class labels as relevance undercount visually similar images "
@@ -1002,7 +1002,7 @@ def _gate_lines(gates: dict[str, Any]) -> list[str]:
 
 
 def _drift_lines(name: str) -> list[str]:
-    """Summarise the D2 calibration of the drift monitor for this model's data."""
+    """Summarise the calibration of the drift monitor for this model's data."""
     config_path = SHIPPED_DRIFT_CONFIGS.get(name)
     if config_path is None:
         return ["- No drift config ships for this model."]
