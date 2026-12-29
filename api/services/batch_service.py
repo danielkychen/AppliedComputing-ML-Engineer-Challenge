@@ -51,7 +51,6 @@ from api.utils.validators import UploadLimits
 
 logger = logging.getLogger(__name__)
 
-BATCH_QUEUE_NAME = "default"
 _KEY_PREFIX = "batch:job:"
 _QUEUED_KEY = "batch:queued"
 _JOB_STATUSES = frozenset({"queued", "running", "completed", "failed"})

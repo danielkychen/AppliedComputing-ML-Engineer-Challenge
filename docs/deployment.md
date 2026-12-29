@@ -182,7 +182,7 @@ For 50 new images per second, that gives 8 replicas with one core each. This ass
 
 Batches of up to 8 images run inside the request. Larger ones, up to 100 images, go to a queue in Redis, and each worker container processes one job at a time.
 
-The API exports the number of waiting jobs as `batch_queue_depth`. The `BatchQueueBacklog` alert fires when more than 50 jobs wait for 10 minutes. To add workers, set `WORKER_REPLICAS` and run `make prod-up`.
+The API exports the number of waiting jobs as `batch_queue_depth`, read from Redis each time Prometheus scrapes it. Every replica reports the same queue, so use the `max` across replicas, not the sum. While Redis is unreachable the value is `NaN`, so the alert can't fire. The `BatchQueueBacklog` alert fires when more than 50 jobs wait for 10 minutes. To add workers, set `WORKER_REPLICAS` and run `make prod-up`.
 
 - Add workers when the queue keeps growing, not after one spike.
 - If a worker dies during a job, another one continues it 10 to 12 minutes later and skips the images that already have results. Until then, the job shows as `running`, and `batch_queue_depth` doesn't count it. `BATCH_VISIBILITY_TIMEOUT_SECONDS` sets the wait. Keep it longer than your longest job, or that job runs twice at once.

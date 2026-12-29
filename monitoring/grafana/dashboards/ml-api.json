@@ -185,7 +185,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(rate(http_requests_total{status=~\"5..\"}[$__rate_interval])) / sum(rate(http_requests_total[$__rate_interval]))",
+          "expr": "(sum(rate(http_requests_total{status=~\"5..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_requests_total[$__rate_interval]))",
           "instant": false
         }
       ],
@@ -1022,7 +1022,7 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (queue) (batch_queue_depth)",
+          "expr": "max by (queue) (batch_queue_depth)",
           "legendFormat": "{{queue}}"
         }
       ],

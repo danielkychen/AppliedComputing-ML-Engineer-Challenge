@@ -41,7 +41,6 @@ from api.deps import (
 )
 from api.exceptions import BatchUnavailable, InvalidImage, JobNotFound
 from api.middleware.auth import require_api_key
-from api.middleware.monitoring import set_batch_queue_depth
 from api.models import examples
 from api.models.batch import BatchJobResponse
 from api.models.forms import (
@@ -67,7 +66,6 @@ from api.openapi import (
     json_example,
 )
 from api.services.batch_service import (
-    BATCH_QUEUE_NAME,
     BatchInput,
     BatchJobSpec,
     BatchJobStore,
@@ -208,14 +206,6 @@ def collect_batch_inputs(
     return inputs
 
 
-def _refresh_queue_depth(store: BatchJobStore) -> None:
-    """Update the ``batch_queue_depth`` gauge; skip it if Redis fails."""
-    try:
-        set_batch_queue_depth(depth=store.queue_depth(), queue=BATCH_QUEUE_NAME)
-    except redis.RedisError:
-        pass
-
-
 @router.post(
     "/batch",
     response_model=BatchJobResponse,
@@ -344,7 +334,6 @@ def submit_batch(
         except redis.RedisError:
             pass
         raise BatchUnavailable("Batch queue is unavailable") from exc
-    _refresh_queue_depth(store)
     response.status_code = status.HTTP_202_ACCEPTED
     response.headers["Location"] = str(request.url_for("get_batch", job_id=job_id))
     try:
@@ -381,7 +370,6 @@ def get_batch(
         job = store.get_job(job_id)
     except redis.RedisError as exc:
         raise BatchUnavailable("Batch job store is unavailable") from exc
-    _refresh_queue_depth(store)
     if job is None:
         raise JobNotFound(f"Batch job {job_id!r} was not found or has expired")
     return job
