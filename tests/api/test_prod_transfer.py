@@ -24,7 +24,7 @@ _PROD_COMMAND = (
     "docker compose -p ml-prod -f docker-compose.yml -f docker-compose.prod.yml"
 )
 _IMPORT = (
-    f"{_PROD_COMMAND} run --rm --no-deps -T --entrypoint python ml-api "
+    f"{_PROD_COMMAND} run --rm --no-deps -T --entrypoint python migrate "
     "-m models.db.transfer import"
 )
 

@@ -1,10 +1,10 @@
 # Copy one model version from the local stack into the production stack.
 .PHONY: prod-transfer
 
-# Compose service whose image and database login the catalog import uses. It
-# must connect to Postgres as the database owner: the import writes to every
-# catalog table except predictions.
-TRANSFER_IMPORT_SERVICE := ml-api
+# Compose service whose image and database login the catalog import uses. The
+# import writes to every catalog table except predictions, so it needs the
+# database owner; the API's own role may not write to most of them.
+TRANSFER_IMPORT_SERVICE := migrate
 
 # The document arrives on stdin, so the container needs no bind mount.
 # --no-deps leaves the running production containers alone.
@@ -30,8 +30,7 @@ BUNDLE_REPLACE := set -e; mkdir -p /bundles/.previous; cd /bundles/.previous; \
 # from its command line, so the shell never parses their values. Both become
 # path components: a leading dot or a slash could leave the bundles directory.
 #
-# Order matters. The dry run finds catalog conflicts before the volume changes
-# (and fails if the volume, which Compose treats as external, doesn't exist),
+# Order matters. The dry run finds catalog conflicts before the volume changes,
 # and the bundle is copied before the import can move an alias to it.
 prod-transfer: ## Copy one model version into production: bundle and catalog rows (MODEL=<name> VERSION=<n>)
 	@set -e; \

@@ -8,7 +8,15 @@ import pytest
 import yaml
 from sqlalchemy import inspect, text
 
-from models.db.migrate import current_head_revision, upgrade_head, upgrade_head_url
+from models.db.migrate import (
+    MIGRATE_COMMAND,
+    SchemaRevisionError,
+    alembic_config,
+    current_head_revision,
+    require_schema_at_head,
+    upgrade_head,
+    upgrade_head_url,
+)
 from models.db.migrations import apply_catalog_migrations
 from models.db.session import create_db_engine, get_engine, init_db, reset_engine
 from models.db.settings import (
@@ -16,6 +24,7 @@ from models.db.settings import (
     ENV_DATABASE_ENABLED,
     ENV_DATABASE_URL,
     ENV_LOAD_DOTENV,
+    DatabaseSettings,
     load_database_settings,
 )
 
@@ -95,13 +104,52 @@ def test_upgrade_head_url_helper(tmp_path: Path) -> None:
     assert head == "0004_job_runs_similarity"
 
 
+def test_alembic_config_accepts_a_percent_encoded_password() -> None:
+    url = "postgresql+psycopg://mlops:p%2Fss%25@localhost:5432/mlops"
+    config = alembic_config(DatabaseSettings(enabled=True, url=url))
+    assert config.get_main_option("sqlalchemy.url") == url
+
+
+def test_schema_check_passes_at_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _sqlite_settings(tmp_path, monkeypatch, "current.db")
+    init_db(settings)
+    assert require_schema_at_head(settings) == current_head_revision()
+    reset_engine()
+
+
+def test_schema_check_fails_without_changing_the_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _sqlite_settings(tmp_path, monkeypatch, "empty.db")
+    with pytest.raises(SchemaRevisionError, match="revision none") as error:
+        require_schema_at_head(settings)
+    assert current_head_revision() in str(error.value)
+    assert MIGRATE_COMMAND in str(error.value)
+    assert inspect(get_engine(settings)).get_table_names() == []
+    reset_engine()
+
+
+def test_schema_check_names_an_older_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alembic import command
+
+    settings = _sqlite_settings(tmp_path, monkeypatch, "older.db")
+    init_db(settings)
+    command.downgrade(alembic_config(settings), "-1")
+    with pytest.raises(SchemaRevisionError, match="revision 0003_"):
+        require_schema_at_head(settings)
+    reset_engine()
+
+
 def test_job_runs_stage_check_allows_similarity_and_downgrades(
     tmp_path: Path,
 ) -> None:
     """0004 widens ``ck_job_runs_stage`` and keeps the table's indexes."""
     from alembic import command
 
-    from models.db.migrate import alembic_config
     from models.db.settings import DatabaseSettings
 
     url = f"sqlite:///{tmp_path / 'stage.db'}"
