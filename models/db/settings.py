@@ -16,17 +16,24 @@ _DEFAULT_POOL_SIZE = 5
 _DEFAULT_MAX_OVERFLOW = 10
 _DEFAULT_POOL_PRE_PING = True
 _DEFAULT_CONNECT_TIMEOUT_S = 5
+_DEFAULT_MIGRATE_ON_STARTUP = True
 
 ENV_DATABASE_URL = "DATABASE_URL"
 ENV_DATABASE_PASSWORD_FILE = "DATABASE_PASSWORD_FILE"
 ENV_DATABASE_ENABLED = "DATABASE_ENABLED"
+ENV_MIGRATE_ON_STARTUP = "DATABASE_MIGRATE_ON_STARTUP"
 ENV_CONFIG_PATH = "DATABASE_CONFIG_PATH"
 ENV_LOAD_DOTENV = "DATABASE_LOAD_DOTENV"
 
 
 @dataclass(frozen=True)
 class DatabaseSettings:
-    """Resolved SQLAlchemy / SQLModel connection settings."""
+    """Resolved SQLAlchemy / SQLModel connection settings.
+
+    ``migrate_on_startup`` tells the API whether to apply migrations when it
+    starts or only check that the schema is current. The API must not migrate
+    when it connects as a role that cannot change the schema.
+    """
 
     enabled: bool
     url: str
@@ -35,6 +42,7 @@ class DatabaseSettings:
     pool_pre_ping: bool = _DEFAULT_POOL_PRE_PING
     connect_timeout_s: int = _DEFAULT_CONNECT_TIMEOUT_S
     config_path: Path | None = None
+    migrate_on_startup: bool = _DEFAULT_MIGRATE_ON_STARTUP
 
     @property
     def is_sqlite(self) -> bool:
@@ -103,13 +111,33 @@ def _absolutize_sqlite_url(url: str, *, base: Path) -> str:
     return f"sqlite:///{(base / db_path).resolve()}"
 
 
+def read_password_file(path: Path, *, source: str) -> str:
+    """Read a password from a file, such as a mounted Docker secret.
+
+    One trailing newline is stripped, as editors and ``echo`` add one.
+
+    Args:
+        path: File holding only the password.
+        source: Name of the setting or option that gave ``path``, for the
+            error message.
+
+    Returns:
+        The password.
+
+    Raises:
+        FileNotFoundError: ``path`` is not a file.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"{source} not found: {path}")
+    return path.read_text().removesuffix("\n").removesuffix("\r")
+
+
 def _apply_password_file(url: str) -> str:
     """Set the URL's password from ``DATABASE_PASSWORD_FILE`` when it is set.
 
     The production Compose file mounts the Postgres password as a Docker
     secret and passes a password-less ``DATABASE_URL``, so the password never
-    sits in the environment. One trailing newline is stripped, as editors and
-    ``echo`` add one.
+    sits in the environment.
 
     Args:
         url: Database URL, usually without a password.
@@ -124,10 +152,7 @@ def _apply_password_file(url: str) -> str:
     file_path = (os.environ.get(ENV_DATABASE_PASSWORD_FILE) or "").strip()
     if not file_path:
         return url
-    path = Path(file_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"{ENV_DATABASE_PASSWORD_FILE} not found: {path}")
-    password = path.read_text().removesuffix("\n").removesuffix("\r")
+    password = read_password_file(Path(file_path), source=ENV_DATABASE_PASSWORD_FILE)
     return make_url(url).set(password=password).render_as_string(hide_password=False)
 
 
@@ -193,6 +218,11 @@ def load_database_settings(
         default=True,
     )
 
+    migrate_on_startup = _parse_bool(
+        os.environ.get(ENV_MIGRATE_ON_STARTUP, raw.get("migrate_on_startup")),
+        default=_DEFAULT_MIGRATE_ON_STARTUP,
+    )
+
     url = str(os.environ.get(ENV_DATABASE_URL) or raw.get("url") or _DEFAULT_URL)
     url = _absolutize_sqlite_url(_apply_password_file(url), base=root)
 
@@ -212,4 +242,5 @@ def load_database_settings(
         pool_pre_ping=pool_pre_ping,
         connect_timeout_s=connect_timeout_s,
         config_path=path if path.exists() else None,
+        migrate_on_startup=migrate_on_startup,
     )

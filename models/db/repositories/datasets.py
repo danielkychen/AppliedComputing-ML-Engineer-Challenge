@@ -38,6 +38,10 @@ class DatasetHashMismatchError(ValueError):
     """Raised when on-disk bytes no longer match the cataloged content hash."""
 
 
+class DatasetOwnerRequiredError(ValueError):
+    """Raised when rewriting a dataset row needs the owner of the table."""
+
+
 @dataclass(frozen=True)
 class DatasetWriteResult:
     """Outcome of a catalog insert or content-addressed reuse."""
@@ -98,11 +102,40 @@ def _validate_optional_hash(content_hash: str | None, computed: str) -> None:
         )
 
 
+def _require_datasets_owner(session: Session, action: str) -> None:
+    """Fail unless the current Postgres role may alter ``datasets``."""
+    owns_table = session.execute(
+        text(
+            "SELECT pg_has_role(relowner, 'USAGE') FROM pg_class "
+            "WHERE oid = CAST('datasets' AS regclass)"
+        )
+    ).scalar_one()
+    if not owns_table:
+        raise DatasetOwnerRequiredError(
+            f"Cannot {action}: the current database role does not own the "
+            "datasets table. Do this once with the database owner's credentials."
+        )
+
+
 @contextmanager
-def dataset_mutation_hatch(session: Session) -> Iterator[None]:
-    """Temporarily lift dataset immutability guards for privileged rewrites."""
+def dataset_mutation_hatch(session: Session, *, action: str) -> Iterator[None]:
+    """Temporarily lift dataset immutability guards for privileged rewrites.
+
+    Args:
+        session: Open SQLModel session.
+        action: What the rewrite does, for the error message.
+
+    Yields:
+        Nothing; the guards are down inside the block.
+
+    Raises:
+        DatasetOwnerRequiredError: The Postgres role does not own the table,
+            so it can neither lift the guards nor restore them.
+    """
     bind = session.get_bind()
     dialect = bind.dialect.name
+    if dialect == "postgresql":
+        _require_datasets_owner(session, action)
     try:
         if dialect == "sqlite":
             session.execute(text("DROP TRIGGER IF EXISTS datasets_no_delete"))
@@ -168,7 +201,18 @@ def _legacy_null_hash_backfill_allowed(row: Dataset) -> bool:
 
 
 def backfill_dataset_content_hash(session: Session, row: Dataset) -> Dataset:
-    """Fill a legacy NULL ``content_hash`` from current on-disk bytes."""
+    """Fill a legacy NULL ``content_hash`` from current on-disk bytes.
+
+    Args:
+        session: Open SQLModel session.
+        row: Catalog row to fill in.
+
+    Returns:
+        The row, refreshed when its hash was written.
+
+    Raises:
+        DatasetOwnerRequiredError: The Postgres role does not own the table.
+    """
     if row.content_hash:
         return row
     if not _legacy_null_hash_backfill_allowed(row):
@@ -176,7 +220,8 @@ def backfill_dataset_content_hash(session: Session, row: Dataset) -> Dataset:
     computed = compute_dataset_content_hash(row.root_uri)
     bind = session.get_bind()
     stored_id = row.id.hex if bind.dialect.name == "sqlite" else str(row.id)
-    with dataset_mutation_hatch(session):
+    action = f"fill in the missing content_hash of dataset {row.slug}@{row.version}"
+    with dataset_mutation_hatch(session, action=action):
         session.execute(
             text(
                 "UPDATE datasets SET content_hash = :content_hash "
@@ -211,6 +256,8 @@ def verify_dataset_row(session: Session, row: Dataset) -> Dataset:
 
     Raises:
         DatasetHashMismatchError: Root is missing or the digest changed.
+        DatasetOwnerRequiredError: The row has no hash, and the Postgres role
+            does not own the table.
         FileNotFoundError: Root is missing and cannot be hashed.
         ValueError: Root is not a local file or directory.
     """
@@ -270,6 +317,8 @@ def create_dataset_with_status(
         FileNotFoundError: Dataset root is missing.
         DatasetAlreadyExistsError: Duplicate id or ``(slug, version)`` insert race.
         DatasetHashMismatchError: Reused row no longer matches disk.
+        DatasetOwnerRequiredError: The slug has a legacy row without a hash,
+            and the Postgres role does not own the table.
     """
     fmt = _validate_format(payload.format)
     root_uri = normalize_uri(payload.root_uri, base=base)
@@ -442,7 +491,7 @@ def delete_unreferenced_dataset_row(session: Session, dataset_id: uuid.UUID) -> 
     """
     bind = session.get_bind()
     stored_id = dataset_id.hex if bind.dialect.name == "sqlite" else str(dataset_id)
-    with dataset_mutation_hatch(session):
+    with dataset_mutation_hatch(session, action=f"delete dataset row {dataset_id}"):
         session.execute(
             text("DELETE FROM datasets WHERE id = :id"),
             {"id": stored_id},

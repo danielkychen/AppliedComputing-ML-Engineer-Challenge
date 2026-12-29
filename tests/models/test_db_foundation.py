@@ -11,6 +11,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.pool import NullPool, StaticPool
 from sqlmodel import Field, Session, SQLModel, select
 
+from models.db.roles import AppRoleError, sync_app_role
 from models.db.session import (
     create_db_engine,
     get_engine,
@@ -25,6 +26,8 @@ from models.db.settings import (
     ENV_DATABASE_PASSWORD_FILE,
     ENV_DATABASE_URL,
     ENV_LOAD_DOTENV,
+    ENV_MIGRATE_ON_STARTUP,
+    DatabaseSettings,
     default_config_path,
     load_database_settings,
 )
@@ -190,6 +193,20 @@ def test_missing_password_file_fails(
 
     with pytest.raises(FileNotFoundError, match=ENV_DATABASE_PASSWORD_FILE):
         load_database_settings()
+
+
+def test_migrate_on_startup_defaults_to_true_and_env_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "database.yml"
+    cfg.write_text(yaml.safe_dump({"url": "sqlite:///:memory:"}))
+    monkeypatch.delenv(ENV_MIGRATE_ON_STARTUP, raising=False)
+    assert load_database_settings(cfg).migrate_on_startup is True
+
+    cfg.write_text(yaml.safe_dump({"migrate_on_startup": False}))
+    assert load_database_settings(cfg).migrate_on_startup is False
+    monkeypatch.setenv(ENV_MIGRATE_ON_STARTUP, "true")
+    assert load_database_settings(cfg).migrate_on_startup is True
 
 
 def test_dotenv_fills_unset_keys(
@@ -396,6 +413,60 @@ def test_cli_init_ok(
     assert "Migrated catalog schema to" in out
     assert "0004_job_runs_similarity" in out
     assert "mlops:mlops" not in out
+
+
+def test_cli_migrate_command_is_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from models.db.__main__ import main
+
+    monkeypatch.setenv(ENV_DATABASE_ENABLED, "true")
+    outputs = []
+    for name, argv in (("a.db", []), ("b.db", ["migrate"])):
+        monkeypatch.setenv(ENV_DATABASE_URL, f"sqlite:///{tmp_path / name}")
+        assert main(argv) == 0
+        assert "model_records" in inspect(get_engine()).get_table_names()
+        outputs.append(capsys.readouterr().out.replace(name, ""))
+    assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize("option", ["--app-role", "--app-password-file"])
+def test_cli_app_role_and_password_file_go_together(
+    option: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from models.db.__main__ import main
+
+    with pytest.raises(SystemExit):
+        main(["migrate", option, "value"])
+    assert "go together" in capsys.readouterr().err
+
+
+def test_cli_missing_app_password_file_fails_before_migrating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from models.db.__main__ import main
+
+    database = tmp_path / "untouched.db"
+    monkeypatch.setenv(ENV_DATABASE_ENABLED, "true")
+    monkeypatch.setenv(ENV_DATABASE_URL, f"sqlite:///{database}")
+    missing = str(tmp_path / "absent")
+    with pytest.raises(FileNotFoundError, match="--app-password-file"):
+        main(["migrate", "--app-role", "app", "--app-password-file", missing])
+    assert not database.exists()
+
+
+def test_app_role_needs_postgres_a_name_and_a_password() -> None:
+    sqlite = create_db_engine(DatabaseSettings(enabled=True, url="sqlite:///:memory:"))
+    with pytest.raises(AppRoleError, match="Postgres"):
+        sync_app_role(sqlite, role="app", password="secret")
+    # Rejected before connecting; nothing listens on this port.
+    postgres = create_db_engine(
+        DatabaseSettings(enabled=True, url="postgresql+psycopg://u:p@127.0.0.1:1/db")
+    )
+    with pytest.raises(AppRoleError, match="name"):
+        sync_app_role(postgres, role=" ", password="secret")
+    with pytest.raises(AppRoleError, match="blank"):
+        sync_app_role(postgres, role="app", password="\n")
 
 
 def test_cli_redacts_password(
