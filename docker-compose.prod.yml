@@ -24,20 +24,29 @@
 #   their files as Compose `configs`.
 # - Secrets are Docker secrets read from files under SECRETS_DIR (gitignored),
 #   never environment values: the API key map (API_KEYS_FILE), the Postgres
-#   password (POSTGRES_PASSWORD_FILE for the image, DATABASE_PASSWORD_FILE for
-#   the app) and the Grafana admin password. Plaintext env keys are dropped.
+#   owner's password (POSTGRES_PASSWORD_FILE for the image,
+#   DATABASE_PASSWORD_FILE for `migrate`), the app role's password
+#   (DATABASE_PASSWORD_FILE for ml-api and the worker) and the Grafana admin
+#   password. Plaintext env keys are dropped.
 #   Compose mounts file secrets with their host permissions, so they must be
-#   readable by uid 10001 (ml-api, worker) and Grafana's uid 472.
-# - Every service restarts `always` (unlike `unless-stopped`, a container
-#   stopped by hand during an incident still returns when the host reboots),
-#   rotates its json-file logs, runs with a read-only root filesystem and
-#   no-new-privileges, and has a pids cap.
+#   readable by uid 10001 (migrate, ml-api, worker) and Grafana's uid 472.
+# - Migrations run once, in the one-shot `migrate` service, as the database
+#   owner. It also creates the restricted role POSTGRES_APP_USER, or updates
+#   its password and privileges. ml-api and the worker start after it succeeds
+#   and connect as that role; ml-api only checks that the schema is current.
+#   Other commands that need the owner can run in the same service:
+#   `docker compose ... run --rm migrate <command>`.
+# - Every service except `migrate` restarts `always` (unlike `unless-stopped`,
+#   a container stopped by hand during an incident still returns when the host
+#   reboots). Every service rotates its json-file logs, runs with a read-only
+#   root filesystem and no-new-privileges, and has a pids cap.
 #   The images built here also drop Linux capabilities.
 # - Tighter per-replica CPU and memory defaults (two replicas share the host);
 #   the same *_CPUS / *_MEMORY variables raise them.
 #
-# The Postgres password secret is used only when `pgdata` is first
-# initialised; an existing volume keeps the password it was created with.
+# Postgres reads `postgres_password` only when `pgdata` is first initialised;
+# an existing volume keeps the password it was created with. `app_db_password`
+# is applied every time `migrate` runs.
 
 name: ml-prod
 
@@ -58,8 +67,8 @@ x-prod: &prod
       limits: &prod-limits
         pids: 256
 
-# ml-api and the worker: the password comes from a secret and joins the
-# password-less URL in models.db.settings; API keys come only from the file.
+# ml-api and the worker: the app role's password comes from a secret and joins
+# the password-less URL in models.db.settings; API keys come only from the file.
 x-prod-app: &app
   <<: *prod
   cap_drop: [ALL]
@@ -67,11 +76,14 @@ x-prod-app: &app
     - serving-bundles:/app/serving/models:ro
   secrets:
     - api_keys
-    - postgres_password
+    - app_db_password
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
 
 x-prod-app-env: &app-env
-  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}@postgres:5432/${POSTGRES_DB:-mlops}
-  DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_APP_USER:-mlops_app}@postgres:5432/${POSTGRES_DB:-mlops}
+  DATABASE_PASSWORD_FILE: /run/secrets/app_db_password
   API_KEYS_FILE: /run/secrets/api_keys
 
 services:
@@ -82,10 +94,50 @@ services:
     # user and chowns its temp directories.
     cap_add: [CHOWN, SETGID, SETUID, NET_BIND_SERVICE]
 
+  # Runs to completion on every `up`, before ml-api and the worker start.
+  migrate:
+    <<: *prod
+    restart: "no"
+    cap_drop: [ALL]
+    build:
+      context: .
+      dockerfile: docker/ml-api/Dockerfile
+    entrypoint: ["python", "-m", "models.db"]
+    command:
+      - migrate
+      - --app-role
+      - ${POSTGRES_APP_USER:-mlops_app}
+      - --app-password-file
+      - /run/secrets/app_db_password
+    # The image's health check asks the API, which doesn't run here.
+    healthcheck:
+      disable: true
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}@postgres:5432/${POSTGRES_DB:-mlops}
+      DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+      DATABASE_ENABLED: ${DATABASE_ENABLED:-true}
+      DATABASE_LOAD_DOTENV: "false"
+    secrets:
+      - postgres_password
+      - app_db_password
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          <<: *prod-limits
+          cpus: "${MIGRATE_CPUS:-0.5}"
+          memory: ${MIGRATE_MEMORY:-256M}
+
   ml-api:
     <<: *app
     environment:
       <<: *app-env
+      # `migrate` changes the schema; the app role isn't allowed to.
+      DATABASE_MIGRATE_ON_STARTUP: "false"
       # On the service itself: some Compose releases (2.40) drop a !reset
       # that arrives through a YAML merge key, leaving the keys set to "".
       API_KEY: !reset null
@@ -182,6 +234,8 @@ volumes:
 secrets:
   api_keys:
     file: ${SECRETS_DIR:-./secrets}/api_keys
+  app_db_password:
+    file: ${SECRETS_DIR:-./secrets}/app_db_password
   postgres_password:
     file: ${SECRETS_DIR:-./secrets}/postgres_password
   grafana_admin_password:
