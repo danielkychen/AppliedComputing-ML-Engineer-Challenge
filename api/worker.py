@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from celery import Celery, Task
+from celery.app.utils import Settings as CelerySettings
 
 from api.models.batch import BatchItemError, BatchItemResult
 from api.services.batch_service import (
@@ -45,7 +46,55 @@ BATCH_TASK_NAME = "api.batch.run"
 STARTUP_MAX_RETRIES = 3
 STARTUP_RETRY_SECONDS = 10
 
+
+class _CelerySettings(CelerySettings):
+    """Celery settings that can take their URLs from :class:`ApiSettings` alone.
+
+    Celery otherwise prefers the raw ``CELERY_BROKER_URL`` and
+    ``CELERY_RESULT_BACKEND`` variables, which don't hold the Redis password.
+    Each lookup loads the configuration first, so the choice is known.
+    """
+
+    use_configured_urls = False
+
+    @property
+    def broker_url(self) -> str:
+        if self.finalize().use_configured_urls:
+            return self.first("broker_url", "broker_host")
+        return super().broker_url
+
+    @property
+    def broker_read_url(self) -> str:
+        if self.finalize().use_configured_urls:
+            return self.get("broker_read_url") or self.broker_url
+        return super().broker_read_url
+
+    @property
+    def broker_write_url(self) -> str:
+        if self.finalize().use_configured_urls:
+            return self.get("broker_write_url") or self.broker_url
+        return super().broker_write_url
+
+    @property
+    def result_backend(self) -> str:
+        if self.finalize().use_configured_urls:
+            return self.first("result_backend", "CELERY_RESULT_BACKEND")
+        return super().result_backend
+
+
+def _celery_settings(app: Celery) -> _CelerySettings:
+    """Return ``app.conf`` as :class:`_CelerySettings`.
+
+    Celery fills this same object in place when it loads the configuration.
+    """
+    conf = app.conf
+    # Plain assignment would store these as Celery settings.
+    object.__setattr__(conf, "__class__", _CelerySettings)
+    return conf
+
+
 celery_app = Celery("api")
+_celery_settings(celery_app)
 
 
 def configure_celery_app(app: Celery, settings: ApiSettings) -> None:
@@ -56,7 +105,9 @@ def configure_celery_app(app: Celery, settings: ApiSettings) -> None:
         settings: Loaded API settings.
     """
     batch = settings.batch
-    app.conf.update(
+    conf = _celery_settings(app)
+    object.__setattr__(conf, "use_configured_urls", bool(settings.redis_password_file))
+    conf.update(
         broker_url=batch.broker_url,
         result_backend=batch.result_backend,
         result_expires=batch.result_ttl_seconds,

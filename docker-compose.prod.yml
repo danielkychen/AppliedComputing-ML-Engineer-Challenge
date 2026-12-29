@@ -26,7 +26,8 @@
 #   never environment values: the API key map (API_KEYS_FILE), the Postgres
 #   owner's password (POSTGRES_PASSWORD_FILE for the image,
 #   DATABASE_PASSWORD_FILE for `migrate`), the app role's password
-#   (DATABASE_PASSWORD_FILE for ml-api and the worker) and the Grafana admin
+#   (DATABASE_PASSWORD_FILE for ml-api and the worker), the Redis password
+#   (REDIS_PASSWORD_FILE for ml-api and the worker) and the Grafana admin
 #   password. Plaintext env keys are dropped.
 #   Compose mounts file secrets with their host permissions, so they must be
 #   readable by uid 10001 (migrate, ml-api, worker) and Grafana's uid 472.
@@ -51,7 +52,8 @@
 #
 # Postgres reads `postgres_password` only when `pgdata` is first initialised;
 # an existing volume keeps the password it was created with. `app_db_password`
-# is applied every time `migrate` runs.
+# is applied every time `migrate` runs. `redis_password` is read whenever
+# Redis, ml-api or the worker starts.
 
 name: ml-prod
 
@@ -72,8 +74,9 @@ x-prod: &prod
       limits: &prod-limits
         pids: 256
 
-# ml-api and the worker: the app role's password comes from a secret and joins
-# the password-less URL in models.db.settings; API keys come only from the file.
+# ml-api and the worker: the app role's and Redis's passwords come from secrets
+# and join the password-less URLs in models.db.settings and api.settings; API
+# keys come only from the file.
 x-prod-app: &app
   <<: *prod
   cap_drop: [ALL]
@@ -82,6 +85,7 @@ x-prod-app: &app
   secrets:
     - api_keys
     - app_db_password
+    - redis_password
   depends_on:
     migrate:
       condition: service_completed_successfully
@@ -90,6 +94,7 @@ x-prod-app-env: &app-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_APP_USER:-mlops_app}@postgres:5432/${POSTGRES_DB:-mlops}
   DATABASE_PASSWORD_FILE: /run/secrets/app_db_password
   API_KEYS_FILE: /run/secrets/api_keys
+  REDIS_PASSWORD_FILE: /run/secrets/redis_password
 
 services:
   gateway:
@@ -173,6 +178,27 @@ services:
 
   redis:
     <<: *prod
+    # start.sh writes the password into /tmp/redis.conf and starts Redis with
+    # that file and these options, which match the local stack's.
+    entrypoint: ["/bin/sh", "/etc/redis/start.sh"]
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-192mb}
+      - --maxmemory-policy
+      - volatile-lru
+    secrets:
+      - redis_password
+    tmpfs:
+      - /tmp:size=1m
+    configs:
+      - source: redis-start
+        target: /etc/redis/start.sh
+    # Pings with REDISCLI_AUTH set from the secret.
+    healthcheck:
+      test: ["CMD", "/bin/sh", "/etc/redis/start.sh", "health"]
 
   postgres:
     <<: *prod
@@ -270,12 +296,16 @@ secrets:
     file: ${SECRETS_DIR:-./secrets}/app_db_password
   postgres_password:
     file: ${SECRETS_DIR:-./secrets}/postgres_password
+  redis_password:
+    file: ${SECRETS_DIR:-./secrets}/redis_password
   grafana_admin_password:
     file: ${SECRETS_DIR:-./secrets}/grafana_admin_password
   alert_webhook_url:
     file: ${ALERT_WEBHOOK_URL_FILE:-/dev/null}
 
 configs:
+  redis-start:
+    file: ./docker/redis/start.sh
   prometheus:
     file: ./monitoring/prometheus/prometheus.yml
   prometheus-alerts:

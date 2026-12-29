@@ -12,12 +12,13 @@ requires a restart.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, fields
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Self
+from urllib.parse import quote
 
 from pydantic import (
     NonNegativeInt,
@@ -36,7 +37,7 @@ from api.services.serving_settings import (
     parse_version_pins,
 )
 from api.utils.validators import UploadLimits
-from models.db.settings import load_database_settings
+from models.db.settings import load_database_settings, read_password_file
 
 ENV_MODELS_DIR = "SERVING_MODELS_DIR"
 ENV_INTRA_OP_THREADS = "SERVING_INTRA_OP_NUM_THREADS"
@@ -47,6 +48,7 @@ ENV_API_KEYS_FILE = "API_KEYS_FILE"
 ENV_API_KEY_DEFAULT_TIER = "API_KEY_DEFAULT_TIER"
 ENV_API_KEY_DEFAULT_ROLE = "API_KEY_DEFAULT_ROLE"
 ENV_REDIS_URL = "REDIS_URL"
+ENV_REDIS_PASSWORD_FILE = "REDIS_PASSWORD_FILE"
 ENV_RATE_LIMIT_WINDOW_SECONDS = "RATE_LIMIT_WINDOW_SECONDS"
 ENV_RATE_LIMIT_TIERS = "RATE_LIMIT_TIERS"
 ENV_CACHE_ENABLED = "CACHE_ENABLED"
@@ -55,6 +57,20 @@ ENV_CACHE_TTL_SECONDS = "CACHE_TTL_SECONDS"
 DEFAULT_TIER = "free"
 KNOWN_TIERS = frozenset({"free", "pro", "internal"})
 DEFAULT_REDIS_URL = "redis://localhost:6379/0"
+# Schemes that redis-py, Celery's broker and Celery's result backend accept.
+_REDIS_SCHEMES = frozenset(
+    {"redis", "rediss", "unix", "sentinel", "socket", "redis+socket", "rediss+socket"}
+)
+_URL_FIELDS = frozenset(
+    {
+        "redis_url",
+        "celery_broker_url",
+        "celery_result_backend",
+        "broker_url",
+        "result_backend",
+    }
+)
+_MASKED_PASSWORD = "***"
 DEFAULT_TIER_LIMITS: dict[str, int] = {
     "free": 60,
     "pro": 600,
@@ -242,7 +258,69 @@ def build_api_key_store(
     return mapping
 
 
-@dataclass(frozen=True)
+def _split_url(url: str) -> tuple[str, str, str]:
+    """Return ``(scheme, netloc, rest)`` of a ``scheme://netloc/rest`` URL."""
+    scheme, _, remainder = url.partition("://")
+    end = min(
+        (index for index in map(remainder.find, "/?#") if index != -1),
+        default=len(remainder),
+    )
+    return scheme, remainder[:end], remainder[end:]
+
+
+def _is_redis_url(url: str) -> bool:
+    scheme, separator, _ = url.partition("://")
+    return bool(separator) and scheme.lower() in _REDIS_SCHEMES
+
+
+def with_redis_password(url: str, password: str) -> str:
+    """Return a Redis URL that carries ``password``, URL-encoded.
+
+    An existing username stays, and an existing password is replaced.
+    Semicolon-separated URLs, which Celery accepts for a broker, each get it.
+
+    Args:
+        url: One Redis URL, or several separated by semicolons.
+        password: Plaintext password.
+
+    Returns:
+        The URL with ``password`` in its user information.
+    """
+    encoded = quote(password, safe="")
+    return ";".join(_replace_password(part, encoded) for part in url.split(";"))
+
+
+def _replace_password(url: str, encoded: str) -> str:
+    scheme, netloc, rest = _split_url(url)
+    userinfo, at, host = netloc.rpartition("@")
+    username = userinfo.partition(":")[0] if at else ""
+    return f"{scheme}://{username}:{encoded}@{host}{rest}"
+
+
+def _mask_url_password(url: str) -> str:
+    """Return ``url`` with any password replaced, for reprs."""
+    masked = []
+    for part in url.split(";"):
+        _, netloc, _ = _split_url(part)
+        userinfo, at, _ = netloc.rpartition("@")
+        if "://" in part and at and ":" in userinfo:
+            part = _replace_password(part, _MASKED_PASSWORD)
+        masked.append(part)
+    return ";".join(masked)
+
+
+def _masked_repr(settings: Any) -> str:
+    """Return a dataclass repr that hides the passwords in its URLs."""
+    values = []
+    for item in fields(settings):
+        value = getattr(settings, item.name)
+        if item.name in _URL_FIELDS:
+            value = _mask_url_password(value)
+        values.append(f"{item.name}={value!r}")
+    return f"{type(settings).__name__}({', '.join(values)})"
+
+
+@dataclass(frozen=True, repr=False)
 class RateLimitSettings:
     """Resolved rate-limit configuration from the environment.
 
@@ -256,8 +334,10 @@ class RateLimitSettings:
     tier_limits: dict[str, int]
     redis_url: str
 
+    __repr__ = _masked_repr
 
-@dataclass(frozen=True)
+
+@dataclass(frozen=True, repr=False)
 class BatchSettings:
     """Resolved batch-job configuration.
 
@@ -278,6 +358,8 @@ class BatchSettings:
     visibility_timeout_seconds: int
     broker_url: str
     result_backend: str
+
+    __repr__ = _masked_repr
 
 
 @dataclass(frozen=True)
@@ -334,6 +416,7 @@ class ApiSettings(BaseSettings):
     api_key_default_role: ApiKeyRole = ApiKeyRole.ADMIN
 
     redis_url: str = DEFAULT_REDIS_URL
+    redis_password_file: str = ""
     rate_limit_window_seconds: PositiveInt = 60
     rate_limit_tiers: str = ""
 
@@ -399,7 +482,37 @@ class ApiSettings(BaseSettings):
                 tier=self.api_key_default_tier, role=self.api_key_default_role
             ),
         )
+        self._apply_redis_password()
         return self
+
+    def _apply_redis_password(self) -> None:
+        """Put the password from ``REDIS_PASSWORD_FILE`` into the Redis URLs.
+
+        Explicit Celery URLs get it when they point at Redis. Other brokers
+        and backends, such as ``memory://``, stay as they are.
+        """
+        if not self.redis_password_file:
+            return
+        password = read_password_file(
+            Path(self.redis_password_file), source=ENV_REDIS_PASSWORD_FILE
+        )
+        if not password or "\n" in password:
+            raise ValueError(f"{ENV_REDIS_PASSWORD_FILE} must hold one non-empty line")
+        if not _is_redis_url(self.redis_url):
+            raise ValueError(
+                f"{ENV_REDIS_URL} must be a Redis URL when "
+                f"{ENV_REDIS_PASSWORD_FILE} is set"
+            )
+        self.redis_url = with_redis_password(self.redis_url, password)
+        for name in ("celery_broker_url", "celery_result_backend"):
+            url = getattr(self, name)
+            if url and all(_is_redis_url(part) for part in url.split(";")):
+                setattr(self, name, with_redis_password(url, password))
+
+    def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
+        """Return the fields to show, with the passwords in URLs masked."""
+        for name, value in super().__repr_args__():
+            yield name, _mask_url_password(value) if name in _URL_FIELDS else value
 
     @property
     def serving(self) -> ServingSettings:
@@ -483,7 +596,8 @@ def load_api_settings() -> ApiSettings:
     Raises:
         ValueError: A setting is malformed. Invalid values fail here, at
             startup, rather than on the first request.
-        FileNotFoundError: ``API_KEYS_FILE`` is set but missing.
+        FileNotFoundError: ``API_KEYS_FILE`` or ``REDIS_PASSWORD_FILE`` is set
+            but missing.
     """
     load_database_settings()
     try:
