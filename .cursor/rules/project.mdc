@@ -14,7 +14,7 @@ alwaysApply: true
 
 ## Scope
 
-- Each branch implements exactly one PR from `docs/plans/part1_remediation.md` (A–F) or `docs/plans/parts2_4_plan.md` (G–J). Read that PR's section (Why / Change / Tests / Done when) before you start.
+- Each branch implements exactly one PR from `docs/plans/part1_remediation.md` (A–F), `docs/plans/parts2_4_plan.md` (G–J) or `docs/plans/production_readiness.md` (K). Read that PR's section (Why / Change / Tests / Done when) before you start.
 - Touch only the files and areas the PR names. If you must change anything else, say why in your reply and in the PR description.
 - Don't edit `docs/plans/`, `.cursor/`, `.github/` or branch settings unless the PR is about them.
 - Don't regenerate `benchmarks/`, `reports/` or `docs/model_cards/` unless the PR is E3 or E4.

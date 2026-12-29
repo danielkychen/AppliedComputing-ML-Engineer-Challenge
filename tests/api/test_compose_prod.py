@@ -10,7 +10,11 @@ is the env file, so a developer's ``.env`` cannot change the result.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,6 +27,8 @@ from tests.api.compose_helpers import (
     PROD_COMPOSE_FILE,
     REPO_ROOT,
     docker_compose,
+    render_compose_extra,
+    undocumented_extra_variables,
     undocumented_variables,
 )
 
@@ -256,3 +262,149 @@ def test_make_targets_pin_the_production_project() -> None:
     )
     assert " -p $(PROD_PROJECT) " in line
     assert "PROD_PROJECT ?= ml-prod" in makefile
+
+
+def _make_dry_run(target: str, *variables: str) -> str:
+    """Return the command ``make`` would run for ``target``."""
+    if shutil.which("make") is None:
+        pytest.skip("make not found")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"COMPOSE_EXTRAS", "PROD_PROJECT", "MAKEFLAGS", "MFLAGS"}
+    }
+    result = subprocess.run(
+        ["make", "--no-print-directory", "-n", target, *variables],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+_PROD_COMMAND = (
+    "docker compose -p ml-prod -f docker-compose.yml -f docker-compose.prod.yml"
+)
+
+
+@pytest.mark.parametrize(
+    ("target", "command"),
+    [
+        ("api-up", "docker compose up -d --build --wait"),
+        (
+            "api-down",
+            "docker compose stop gateway ml-api worker redis prometheus grafana",
+        ),
+        ("prod-up", f"{_PROD_COMMAND} up -d --build --wait"),
+        ("prod-down", f"{_PROD_COMMAND} --profile monitoring down"),
+    ],
+)
+def test_compose_targets_without_extras(target: str, command: str) -> None:
+    assert _make_dry_run(target) == command
+
+
+@pytest.mark.parametrize("extras", ["tls,backup", "tls backup"])
+def test_compose_extras_extend_both_stacks(extras: str) -> None:
+    variable = f"COMPOSE_EXTRAS={extras}"
+    files = "-f compose/tls.yml -f compose/backup.yml"
+    local = f"docker compose -f docker-compose.yml {files}"
+    assert _make_dry_run("api-up", variable) == f"{local} up -d --build --wait"
+    assert f"{local} stop" in _make_dry_run("api-down", variable)
+    assert (
+        _make_dry_run("prod-up", variable)
+        == f"{_PROD_COMMAND} {files} up -d --build --wait"
+    )
+    assert (
+        _make_dry_run("prod-down", variable)
+        == f"{_PROD_COMMAND} {files} --profile monitoring down"
+    )
+
+
+def test_api_down_stops_profiled_extras(tmp_path: Path) -> None:
+    """``api-down`` stops override services even when their profile is off."""
+    docker = shutil.which("docker")
+    if docker is None or shutil.which("make") is None:
+        pytest.skip("Docker CLI or make not found")
+    docker_compose("version")
+    (tmp_path / "compose").mkdir()
+    (tmp_path / "docker-compose.yml").write_text(
+        "services:\n"
+        "  postgres: {image: busybox:1.37}\n"
+        "  gateway: {image: busybox:1.37}\n"
+    )
+    (tmp_path / "compose" / "sample.yml").write_text(
+        "services:\n  sample: {image: busybox:1.37, profiles: [sample]}\n"
+    )
+    stopped = tmp_path / "stopped"
+    fake = tmp_path / "bin" / "docker"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        f'  *" stop "*) echo "$@" > "{stopped}" ;;\n'
+        f'  *) exec "{docker}" "$@" ;;\n'
+        "esac\n"
+    )
+    fake.chmod(0o755)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"COMPOSE_PROFILES", "MAKEFLAGS", "MFLAGS"}
+    }
+    env["PATH"] = f"{fake.parent}{os.pathsep}{env['PATH']}"
+    result = subprocess.run(
+        [
+            "make",
+            "-f",
+            str(REPO_ROOT / "Makefile"),
+            "api-down",
+            "COMPOSE_EXTRAS=sample",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    services = stopped.read_text().split(" stop ", 1)[1].split()
+    assert sorted(services) == ["gateway", "sample"]
+
+
+def test_makefile_includes_optional_targets() -> None:
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    assert makefile.index("-include mk/*.mk") > makefile.index("COMPOSE_PROD :=")
+
+
+@pytest.fixture
+def extra(tmp_path: Path) -> Path:
+    """Return a throwaway override that adds one service."""
+    override = tmp_path / "sample.yml"
+    override.write_text(
+        "services:\n"
+        "  sample:\n"
+        "    image: busybox:1.37\n"
+        "    environment:\n"
+        "      A: ${SAMPLE_SETTING:-1}\n"
+        "      B: ${GATEWAY_PORT:-8000}\n"
+    )
+    return override
+
+
+def test_extra_variables_may_be_documented_beside_the_override(extra: Path) -> None:
+    assert undocumented_extra_variables(extra) == ["SAMPLE_SETTING"]
+    extra.with_suffix(".env.example").write_text("# SAMPLE_SETTING=1\n")
+    assert undocumented_extra_variables(extra) == []
+
+
+def test_render_compose_extra_merges_the_override(extra: Path) -> None:
+    local = render_compose_extra(extra)
+    assert "sample" in local["services"]
+    assert "prometheus" not in local["services"]
+
+    prod = render_compose_extra(extra, prod=True, profiles=("monitoring",))
+    assert prod["name"] == "ml-prod"
+    assert {"sample", "prometheus"} <= set(prod["services"])

@@ -195,11 +195,26 @@ postman: openapi ## Refresh openapi.json, then write docs/api/postman_collection
 # Part 1 training shares it; db-down stops it.
 API_STACK_SERVICES := gateway ml-api worker redis prometheus grafana
 
+# Optional Compose overrides: COMPOSE_EXTRAS=tls,backup appends
+# -f compose/tls.yml -f compose/backup.yml to the local and production stacks.
+COMPOSE_EXTRAS ?=
+comma := ,
+COMPOSE_EXTRA_NAMES := $(subst $(comma), ,$(COMPOSE_EXTRAS))
+COMPOSE_EXTRA_FILES := $(foreach name,$(COMPOSE_EXTRA_NAMES),-f compose/$(name).yml)
+COMPOSE_LOCAL := docker compose$(if $(COMPOSE_EXTRA_FILES), -f docker-compose.yml $(COMPOSE_EXTRA_FILES))
+
 api-up: ## Build and start the Compose stack (gateway, ml-api, worker, redis, postgres) and wait until healthy; add COMPOSE_PROFILES=monitoring for Prometheus + Grafana
-	docker compose up -d --build --wait
+	$(COMPOSE_LOCAL) up -d --build --wait
 
 api-down: ## Stop the Compose API stack (Postgres left running; use db-down to stop it)
-	docker compose stop $(API_STACK_SERVICES)
+ifeq ($(COMPOSE_EXTRA_FILES),)
+	$(COMPOSE_LOCAL) stop $(API_STACK_SERVICES)
+else
+	@set -e; \
+	services=$$($(COMPOSE_LOCAL) --profile '*' config --services); \
+	services=$$(printf '%s\n' $$services | grep -vx postgres); \
+	$(COMPOSE_LOCAL) stop $$services
+endif
 
 # Production stack: docker-compose.prod.yml over docker-compose.yml, as
 # the separate Compose project `ml-prod`. Secrets are read from SECRETS_DIR
@@ -207,7 +222,7 @@ api-down: ## Stop the Compose API stack (Postgres left running; use db-down to s
 # COMPOSE_PROJECT_NAME in the shell or .env (that would beat the file's own
 # `name:`), so these targets never act on the local stack or its pgdata.
 PROD_PROJECT ?= ml-prod
-COMPOSE_PROD := docker compose -p $(PROD_PROJECT) -f docker-compose.yml -f docker-compose.prod.yml
+COMPOSE_PROD := docker compose -p $(PROD_PROJECT) -f docker-compose.yml -f docker-compose.prod.yml$(if $(COMPOSE_EXTRA_FILES), $(COMPOSE_EXTRA_FILES))
 BUNDLES_COPY_IMAGE ?= busybox:1.37
 # Copy into a staging directory on the volume first, so a failed copy leaves
 # the current bundles in place; only then swap the old entries for the new
@@ -286,3 +301,7 @@ check-all: ## Run format, lint, docstrings, and tests
 	$(MAKE) lint
 	$(MAKE) docstrings
 	$(MAKE) tests
+
+# Targets for optional features, one file each. Included last so they can use
+# COMPOSE_LOCAL and COMPOSE_PROD.
+-include mk/*.mk
