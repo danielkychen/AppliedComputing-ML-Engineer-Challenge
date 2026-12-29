@@ -38,6 +38,7 @@ alias prod='docker compose -p ml-prod -f docker-compose.yml -f docker-compose.pr
 ```bash
 mkdir -m 700 secrets
 openssl rand -hex 32 | tr -d '\n' > secrets/postgres_password
+openssl rand -hex 32 | tr -d '\n' > secrets/app_db_password
 openssl rand -hex 32 | tr -d '\n' > secrets/grafana_admin_password
 ```
 
@@ -70,10 +71,10 @@ make prod-bundles
 mkdir -p -m 700 ~/ml-backups
 docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > ~/ml-backups/catalog.dump
 prod up -d --wait postgres
-prod exec -T postgres sh -c 'pg_restore --no-owner --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ~/ml-backups/catalog.dump
+prod exec -T postgres sh -c 'pg_restore --no-owner --no-acl --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ~/ml-backups/catalog.dump
 ```
 
-**5. Start the stack.** Add `COMPOSE_PROFILES=monitoring` in front for Prometheus and Grafana.
+**5. Start the stack.** A one-shot `migrate` container first updates the schema and creates the [restricted database role](#database-roles). The API and the workers start once it succeeds, so it's normal for `prod ps -a` to show it as exited with code 0. Add `COMPOSE_PROFILES=monitoring` in front for Prometheus and Grafana.
 
 ```bash
 make prod-up
@@ -111,14 +112,27 @@ real_ip_header   X-Forwarded-For;
 | `ML_API_CPUSET` | Any core | Cores that all API replicas share ([why](../benchmarks/api_load_test.md#cpu-limit-and-clock-speed)) |
 | `RATE_LIMIT_TIERS` | 60, 600 and 6,000 a minute | Limits for free, pro and internal keys |
 | `SERVING_VERSION_PINS` | Newest version | Model version to serve by default |
+| `POSTGRES_APP_USER` | `mlops_app` | Database role of the API and the workers |
 | `SECRETS_DIR` | `./secrets` | Folder with the secret files |
 | `GATEWAY_PORT` | 8000 | Published port |
 
 Secrets reach the containers as files, never as environment variables:
 
 - **API keys:** the file holds hashes only. Restart `ml-api` after changing it.
-- **Postgres password:** used only when the database volume is first created. To change it later, run `ALTER ROLE` in Postgres as well as editing the file.
+- **Database owner's password** (`postgres_password`): used only when the database volume is first created. To change it later, run `ALTER ROLE` in Postgres as well as editing the file.
+- **App role's password** (`app_db_password`): applied on every `make prod-up`. To change it, edit the file, run `make prod-up`, then [restart the API replicas and the workers](#update-a-model-or-the-code) so they read the new one.
 - **Back up `secrets/` separately.** It isn't in git or in the database dump.
+
+### Database roles
+
+| Role | Used by | Can |
+| --- | --- | --- |
+| Owner (`POSTGRES_USER`) | Postgres itself and the `migrate` container | Everything |
+| App role (`POSTGRES_APP_USER`) | API and workers | Read the catalog tables it serves from, add datasets and predictions, and change a model's alias and status |
+
+The app role can't create or alter tables, or delete rows. The exact list is `APP_ROLE_GRANTS` in [`models/db/roles.py`](../models/db/roles.py), and every `migrate` run resets the role to it, so grants made by hand don't last.
+
+If the schema isn't at the version the code needs, the API refuses to start and says which version it found. `make prod-up` fixes that. If `make prod-up` itself fails with `service "migrate" didn't complete successfully`, read `prod logs migrate`.
 
 ## Update a model or the code
 
@@ -137,7 +151,16 @@ A worker gets 150 seconds to finish its current job before it stops (`stop_grace
 
 A new model version also needs its row in the production catalog. There is no command yet that copies one model across. Restoring a full dump again would replace the prediction history that production has recorded since.
 
-**New code:** run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run when the API starts, and a lock stops replicas from running them at the same time.
+**New code:** run `make prod-up` again. It rebuilds the images and recreates the changed containers. Compose doesn't do rolling updates, so expect a short interruption. Database migrations run once, in the `migrate` container, before the new API and worker containers start.
+
+**From a version without the app role:** create its password before running `make prod-up`. Without the file, `make prod-up` fails and leaves the running containers as they are.
+
+```bash
+openssl rand -hex 32 | tr -d '\n' > secrets/app_db_password
+chmod 644 secrets/app_db_password
+```
+
+The existing data stays in place. `migrate` creates the role in the database you already have, and the API and the workers switch to it.
 
 **Rollback:** pin the earlier version with `SERVING_VERSION_PINS`, or check out the earlier commit, and run `make prod-up`.
 
@@ -207,7 +230,7 @@ Nothing here has been built or tested; it shows how the pieces carry over.
 | Bundles volume | Read-only volume, or an init container that downloads the bundles from object storage |
 | `secrets/` files | Secrets mounted as files at the same paths |
 | CPU and memory limits | Resource requests and limits |
-| Migrations at startup | A Job that runs before the rollout |
+| `migrate` container | A Job that runs before the rollout |
 | Prometheus and Grafana | Prometheus Operator with a ServiceMonitor |
 
 - **Readiness and liveness:** `/health` returns 503 only when no model can serve, so a replica that has lost Redis or Postgres stays in rotation. Use a plain TCP check for liveness, so that a model fault doesn't cause a restart loop.

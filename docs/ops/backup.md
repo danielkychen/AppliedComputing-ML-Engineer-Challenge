@@ -127,6 +127,8 @@ prod exec -T postgres sh -c 'pg_restore --no-owner --no-acl --exit-on-error -U "
 COMPOSE_EXTRAS=backup make prod-up
 ```
 
+The restore skips the app role's permissions (`--no-acl`). `make prod-up` runs `migrate`, which creates that role if needed and sets its permissions again.
+
 On a new host, start only Postgres (`prod up -d --wait postgres`), then follow steps 3 and 4 with a dump from your off-site copy.
 
 ## Removing it
