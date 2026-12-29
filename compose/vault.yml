@@ -1,0 +1,116 @@
+# Optional override: an OpenBao vault for the production secrets
+# (docs/ops/vault.md).
+#
+#   make vault-up                      # start, initialise and unseal OpenBao
+#   make vault-seed                    # store the secrets and render them
+#   COMPOSE_EXTRAS=vault make prod-up  # production, with compose/vault.prod.yml
+#
+# `vault` keeps the secrets in OpenBao's file storage on the `vaultdata` volume.
+# `vault-agent` is the OpenBao agent that renders them. Compose reads file
+# secrets when it creates containers, so the agent runs once, from the make
+# targets, before the production services start. Its profile keeps `up` from
+# starting it. It renders into tmpfs and hands the files to scripts/vault.py,
+# which writes them into SECRETS_DIR, so neither service needs a bind mount.
+#
+# Both services follow the production rules on both stacks. They share a
+# network of their own, with no route out and no published port.
+
+x-vault: &vault
+  # The last release line with the `file` storage backend.
+  image: openbao/openbao:2.6.6
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  networks:
+    - vault
+  logging:
+    driver: json-file
+    options:
+      max-size: ${LOG_MAX_SIZE:-10m}
+      max-file: ${LOG_MAX_FILES:-5}
+
+services:
+  vault:
+    <<: *vault
+    restart: unless-stopped
+    entrypoint: ["bao", "server", "-config=/openbao/config/server.hcl"]
+    command: []
+    tmpfs:
+      - /tmp:size=1m
+      # The image declares this path as a volume.
+      - /openbao/logs:size=1m
+    volumes:
+      # The image's openbao user owns this directory.
+      - vaultdata:/openbao/file
+    configs:
+      - source: vault-server
+        target: /openbao/config/server.hcl
+      - source: vault-script
+        target: /usr/local/bin/vault.sh
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+      HOME: /tmp
+    # Healthy while sealed too: the services run from the rendered files.
+    healthcheck:
+      test: ["CMD", "sh", "/usr/local/bin/vault.sh", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "${VAULT_CPUS:-0.5}"
+          memory: ${VAULT_MEMORY:-256M}
+          pids: 128
+
+  vault-agent:
+    <<: *vault
+    profiles: [vault-agent]
+    restart: "no"
+    entrypoint: ["sh", "/etc/vault-agent/agent.sh"]
+    command: []
+    tmpfs:
+      - /tmp:size=16m
+      # The image declares these paths as volumes.
+      - /openbao/logs:size=1m
+      - /openbao/file:size=1m
+    configs:
+      - source: vault-agent-script
+        target: /etc/vault-agent/agent.sh
+      - source: vault-agent-config
+        target: /etc/vault-agent/agent.hcl
+      - source: vault-secret-template
+        target: /etc/vault-agent/secret.tmpl
+    environment:
+      HOME: /tmp
+    depends_on:
+      vault:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "${VAULT_AGENT_CPUS:-0.25}"
+          memory: ${VAULT_AGENT_MEMORY:-128M}
+          pids: 64
+
+networks:
+  vault:
+    internal: true
+
+volumes:
+  vaultdata:
+
+configs:
+  vault-server:
+    file: ./docker/vault/server.hcl
+  vault-script:
+    file: ./docker/vault/vault.sh
+  vault-agent-script:
+    file: ./docker/vault/agent.sh
+  vault-agent-config:
+    file: ./docker/vault/agent.hcl
+  vault-secret-template:
+    file: ./docker/vault/secret.tmpl
