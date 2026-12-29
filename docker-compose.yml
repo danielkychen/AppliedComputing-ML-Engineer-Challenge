@@ -282,7 +282,7 @@ services:
   alert-sink:
     restart: unless-stopped
     # The gateway's base image, unmodified.
-    image: nginx:1.27.5-alpine
+    image: nginx:1.30.9-alpine
     profiles: ["monitoring"]
     entrypoint: ["nginx"]
     user: nginx

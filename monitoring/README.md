@@ -1,6 +1,6 @@
 # Monitoring
 
-Prometheus scrape config, alert rules, Alertmanager config and Grafana provisioning for the ML API. The `prometheus`, `alertmanager`, `alert-sink` and `grafana` services in `docker-compose.yml` run them behind the `monitoring` profile: `docker compose --profile monitoring up -d --wait`. Grafana listens on `127.0.0.1:${GRAFANA_PORT:-3000}` with read-only anonymous access; The others are reachable only inside the stack.
+Prometheus scrape config, alert rules, Alertmanager config and Grafana provisioning for the ML API. The `prometheus`, `alertmanager`, `alert-sink` and `grafana` services in `docker-compose.yml` run them behind the `monitoring` profile: `docker compose --profile monitoring up -d --wait`. Grafana listens on `127.0.0.1:${GRAFANA_PORT:-3000}` with read-only anonymous access; the others are reachable only inside the stack.
 
 ## Files
 
