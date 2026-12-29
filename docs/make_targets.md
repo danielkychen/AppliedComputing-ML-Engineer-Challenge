@@ -20,6 +20,7 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make postman` | Refresh `openapi.json`, then write `docs/api/postman_collection.json` from it |
 | `make prod-up` / `make prod-down` | Start or stop the production stack with replicas |
 | `COMPOSE_EXTRAS=<name>[,<name>] make api-up` | Add optional `compose/<name>.yml` overrides to `api-up`, `api-down`, `prod-up` or `prod-down` |
+| `COMPOSE_EXTRAS=images IMAGE_TAG=<commit SHA> make prod-up` | Start the production stack from [published images](ops/images.md) instead of building them |
 | `make prod-bundles` | Replace the contents of the production bundles volume with your local serving bundles |
 | `make worker-image` | Build the `ml-api` image, then the worker image on top of it |
 | `make api-dev` | Run catalog API on the host (`uvicorn` on port 8000) |

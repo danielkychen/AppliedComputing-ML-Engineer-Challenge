@@ -24,7 +24,8 @@ PROD_COMPOSE_FILE = REPO_ROOT / "docker-compose.prod.yml"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 COMPOSE_EXTRAS_DIR = REPO_ROOT / "compose"
 
-VAR_RE = re.compile(r"\$\{([A-Z0-9_]+)(?::?-[^}]*)?\}")
+# ${VAR}, ${VAR:-default} and ${VAR:?error message}.
+VAR_RE = re.compile(r"\$\{([A-Z0-9_]+)(?::?[-?][^}]*)?\}")
 _ENV_EXAMPLE_KEY_RE = re.compile(r"^#?\s*([A-Z][A-Z0-9_]*)=", re.MULTILINE)
 # Variables Compose itself defines, not the stack.
 _COMPOSE_BUILTINS = {"HOSTNAME"}
