@@ -176,11 +176,11 @@ jobs:
     timeout-minutes: 30
 
     env:
-      # For every Trivy step: fail on a HIGH or CRITICAL vulnerability that has
-      # a fix, or on a secret in the image.
+      # For the Trivy steps: fail on a HIGH or CRITICAL vulnerability that has
+      # a fix. The last step looks for secrets instead.
+      TRIVY_SCANNERS: vuln
       TRIVY_SEVERITY: HIGH,CRITICAL
       TRIVY_IGNORE_UNFIXED: "true"
-      TRIVY_SCANNERS: vuln,secret
       TRIVY_EXIT_CODE: "1"
 
     steps:
@@ -247,6 +247,22 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           input: images/gateway
+
+      # On its own, because Trivy's severity filter applies to secrets too: it
+      # rates some, such as JSON web tokens, below HIGH. Runs the Trivy that the
+      # steps above installed.
+      - name: Scan every image for secrets
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TRIVY_SCANNERS: secret
+          TRIVY_SEVERITY: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+        run: |
+          status=0
+          for image in images/*; do
+            echo "Scanning $image"
+            trivy image --quiet --input "$image" || status=1
+          done
+          exit "$status"
 
   e2e:
     name: End-to-end (Compose stack)

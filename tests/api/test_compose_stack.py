@@ -240,6 +240,24 @@ def test_ci_scans_every_built_image() -> None:
         assert "continue-on-error" not in step, step["name"]
 
 
+def test_ci_fails_on_secrets_of_any_severity() -> None:
+    """Trivy's severity filter also hides secrets, so theirs lists every level."""
+    job = yaml.safe_load(_CI_WORKFLOW.read_text())["jobs"]["images"]
+    (scan,) = [
+        step
+        for step in job["steps"]
+        if step.get("env", {}).get("TRIVY_SCANNERS") == "secret"
+    ]
+    assert set(scan["env"]["TRIVY_SEVERITY"].split(",")) == {
+        "UNKNOWN",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL",
+    }
+    assert "continue-on-error" not in scan
+
+
 def test_app_services_get_every_api_setting(
     services: dict[str, dict[str, Any]],
 ) -> None:
