@@ -3,8 +3,8 @@
 This project trains three computer vision models and serves them behind a production-style API: image classification, object detection and image similarity search. Everything was trained, tested and measured on a two-core laptop CPU, with no GPU.
 
 - **Models:** ResNet-50, EfficientNet-B0 and YOLOv8n, exported to ONNX and INT8, then checked for accuracy, drift and regressions.
-- **API:** FastAPI on ONNX Runtime, with API keys, rate limits, a result cache, batch jobs, model versions and fallbacks.
-- **Operations:** a Docker Compose stack with a gateway, a worker, Prometheus and Grafana, and a second Compose file for production.
+- **API:** FastAPI on ONNX Runtime, with API key roles, rate limits, a result cache, batch jobs, model versions and fallbacks.
+- **Operations:** a Docker Compose stack with a gateway, a worker, Prometheus, Alertmanager and Grafana, a hardened Compose file for production, and a Helm chart for Kubernetes.
 
 Reviewing this against the brief? [How this answers the brief](#how-this-answers-the-brief) lists each requirement, its status and where to find it.
 
@@ -92,6 +92,7 @@ flowchart LR
         pg[(postgres<br/>model catalog, prediction log)]
         prom[prometheus]
         grafana[grafana]
+        alerts[alertmanager]
     end
     gateway --> api
     api --> redis
@@ -100,12 +101,13 @@ flowchart LR
     worker --> pg
     prom -.->|scrapes| api
     grafana -.-> prom
+    prom -.->|alerts| alerts
     training[Training pipeline<br/>on the host] --> pg
     training -->|serving bundles| api
     training -->|serving bundles| worker
 ```
 
-A request passes the gateway's per-address limit, then the API checks the key and its rate limit, validates the image, and looks for a cached result. If there is none, it runs the model and logs the prediction. Batches of more than 8 images go to the worker through Redis.
+A request passes the gateway's per-address limit, then the API checks the key before it reads the upload, applies the key's rate limit, validates the image, and looks for a cached result. If there is none, it runs the model and logs the prediction. Batches of more than 8 images go to the worker through Redis.
 
 ### Design decisions
 
@@ -117,7 +119,8 @@ A request passes the gateway's per-address limit, then the API checks the key an
 | Postgres is the source of truth for model versions | Every prediction traces back to a training run, dataset and commit ([lineage](docs/lineage.md)) |
 | Shared state lives in Redis and Postgres | API replicas hold no user data, so they can be added or restarted freely |
 | Keep answering when something fails | INT8 falls back to FP32, and single images are still served without Redis or Postgres ([fallbacks](docs/api/README.md#fallbacks-and-degraded-health)) |
-| API keys with tiers, not user accounts | Enough for service-to-service calls; only hashes are stored when `API_KEYS` is used |
+| API keys with roles and tiers, not user accounts | Enough for service-to-service calls; only hashes are stored when `API_KEYS` is used, and only `admin` keys reach the catalog |
+| Secrets as files in production | Passwords and key hashes stay out of environment variables, and Kubernetes mounts the same files |
 
 The [technical report](docs/technical_report.md) has separate, more detailed diagrams of the [training pipeline](docs/technical_report.md#part-1-pipeline) and the [deployed system](docs/technical_report.md#serving-architecture). It covers model choice, optimisation, architecture and scalability, and the [deployment guide](docs/deployment.md) covers scaling.
 
@@ -140,7 +143,7 @@ This project answers the [ML Engineer Challenge](https://github.com/appliedcompu
 | All six endpoints, plus similarity search | Done | [Endpoints](docs/api/README.md#endpoints) |
 | Rate limits per tier, image validation, background jobs, model versions, fallbacks | Done | [API guide](docs/api/README.md) |
 | Structured logs with request ids, metrics, dashboard | Done | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging) |
-| Alerting | Done: twelve rules, sent to a log by default, or to Slack or a webhook | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging) |
+| Alerting | Done: twelve rules, sent to a log by default, or to Slack or a webhook | [Monitoring and logging](docs/technical_report.md#monitoring-and-logging), [alerts](docs/deployment.md#alerts) |
 | OpenAPI spec and Postman collection | Done | [Postman](docs/api/README.md#postman) |
 | **Part 3: tests** | | |
 | Unit, integration and end-to-end tests, run by GitHub Actions | Done, with 93% coverage | [Testing guide](docs/testing.md) |
@@ -176,6 +179,9 @@ curl -s http://localhost:8000/api/v1/detect -H "X-API-Key: $API_KEY" \
 | `POST /api/v1/similar` | Find the most similar training images |
 | `POST /api/v1/batch`, `GET /api/v1/batch/{job_id}` | Send many images, and poll a queued job |
 | `GET /api/v1/models`, `GET /api/v1/health` | Loaded models, and service health |
+| `/api/v1/catalog/...` | Catalog and prediction log, for `admin` keys only |
+
+Each key has a role. An `inference` key can use the model endpoints, and an `admin` key can also use the catalog. The local `API_KEY` is an `admin` key. Batch jobs and retry keys are private to the key that sent them. See [authentication](docs/api/README.md#authentication-roles-and-tiers) and [retries](docs/api/README.md#retries).
 
 Similarity search also needs an index, which `make similarity` builds ([how](docs/training_guide.md#similarity-search)). Interactive docs are at `http://localhost:8000/docs`. The [API guide](docs/api/README.md) covers every endpoint, authentication, rate limits, errors and the Postman collection.
 
@@ -229,8 +235,11 @@ Settings come from `.env`, and [`.env.example`](.env.example) describes each one
 | --- | --- |
 | `make api-up` | Gateway, API, worker, Redis and Postgres |
 | `COMPOSE_PROFILES=monitoring make api-up` | The same, plus Prometheus, Alertmanager and Grafana (`http://127.0.0.1:3000`) |
+| `make secrets` | Creates the production secret files and prints new API keys once |
 | `make prod-up` | The production stack with replicas; follow the [deployment guide](docs/deployment.md) first |
 | `make api-down` | Stops the local stack and keeps Postgres running |
+| `make mlflow-up` | An optional [MLflow server](docs/ops/mlflow.md) for training runs |
+| `make k8s-local` | The [Helm chart](docs/deployment.md#try-it-on-kind) on a local kind cluster |
 
 Only the gateway, Postgres and Grafana publish ports locally, and Grafana listens on this machine only. To try the stack without touching a Postgres that training uses, run it as another project:
 
@@ -239,6 +248,20 @@ GATEWAY_PORT=8001 POSTGRES_PORT=5433 docker compose -p ml-dev up -d --build --wa
 ```
 
 To train the models yourself, see the [training guide](docs/training_guide.md).
+
+### Production and operations
+
+The production stack runs with its own hardened settings:
+
+- **Secrets** are files that `make secrets` creates, never environment variables.
+- **Database:** a one-shot `migrate` container updates the schema, and the API and workers then connect as a [restricted role](docs/deployment.md#database-roles).
+- **Redis** requires a password.
+- **New models** reach production one at a time with `make prod-transfer`, which [copies the bundle and its catalog rows](docs/deployment.md#update-a-model-or-the-code).
+- **Images** are built on the host. CI [scans them](docs/testing.md#image-scan) for vulnerabilities and secrets.
+
+`COMPOSE_EXTRAS` switches on optional services for either stack: [HTTPS with Caddy](docs/ops/tls.md), [scheduled backups](docs/ops/backup.md) and [prediction retention](docs/ops/retention.md). For example, `COMPOSE_EXTRAS=tls,backup make prod-up`.
+
+For Kubernetes, the [Helm chart](docs/deployment.md#kubernetes) runs the API and workers with an Ingress, autoscaling and a migration Job.
 
 ## Tests
 
@@ -249,7 +272,7 @@ To train the models yourself, see the [training guide](docs/training_guide.md).
 | End-to-end | `make test-e2e` | Docker |
 | Performance | `make test-performance` | Nothing else |
 
-GitHub Actions runs the first three on every pull request, with lint, image builds and a check of the Prometheus rules. It requires at least 90% line coverage of `models` and `api`; the last run on `main` had 93%. The [testing guide](docs/testing.md) has the details.
+GitHub Actions runs the first three on every pull request, with lint, image builds and scans, checks of the Prometheus and Alertmanager configuration, and a lint of the Helm chart. It requires at least 90% line coverage of `models` and `api`; the last run on `main` had 93%. The [testing guide](docs/testing.md) has the details.
 
 ## Repository map
 
@@ -266,12 +289,15 @@ GitHub Actions runs the first three on every pull request, with lint, image buil
 │   ├── db/             # Postgres catalog: tables, repositories, seeding
 │   └── mlflow_tracking/ # MLflow settings, runs and registry helpers
 ├── configs/            # One folder of YAML files per job, plus transform recipes
-├── scripts/            # Dataset download, sweeps, calibration, load test, API docs export
+├── scripts/            # Dataset download, sweeps, calibration, load test, API docs export, secrets, kind
 ├── tests/              # Unit, integration, end-to-end and performance tests
 ├── docs/               # Reports, guides, model cards and plans
 ├── benchmarks/         # Committed benchmark, sweep and drift calibration results
 ├── reports/part1/      # Committed validation, A/B, drift and regression results
-├── docker/             # Images for the gateway, API and worker
+├── docker/             # Images for the gateway, API and worker, and scripts for optional services
+├── compose/            # Optional services: HTTPS, backups, retention, MLflow server
+├── deploy/helm/ml-api/ # Helm chart for Kubernetes
+├── mk/                 # Make targets for optional features
 ├── monitoring/         # Prometheus, Alertmanager and Grafana configuration
 ├── serving/            # ONNX serving bundles (gitignored) and their format
 ├── alembic/            # Catalog schema migrations
@@ -288,7 +314,7 @@ GitHub Actions runs the first three on every pull request, with lint, image buil
 | [Lineage and catalog](docs/lineage.md) | Rules every job follows, the Postgres catalog, reproducing a run, MLflow |
 | [API guide](docs/api/README.md) | Endpoints, keys, rate limits, errors, batch jobs, versions, Postman |
 | [Serving bundles](serving/README.md) | Files the API loads |
-| [Deployment and scaling](docs/deployment.md) | Production stack, secrets, replicas, backups, Kubernetes mapping |
+| [Deployment and scaling](docs/deployment.md) | Production stack, secrets, replicas, backups, Helm chart |
 | [API load test](benchmarks/api_load_test.md) | Throughput, latency and memory, and how to reproduce them |
 | [Testing guide](docs/testing.md) | Test layers, fixtures and what each one covers |
 | [Make targets](docs/make_targets.md) | Every `make` command |
@@ -302,7 +328,7 @@ The brief left some points open. This project assumes that:
 - **Fine-tuning is enough.** All models start from pretrained weights, because training from scratch isn't practical on this laptop.
 - **A 1,000-image sample stands in for COCO.**
 - **Clients are other services.** That is why there are API keys and no user accounts.
-- **One host is enough to deploy on.** Kubernetes is described but not built.
+- **One host is the default deployment.** A Helm chart is there for Kubernetes.
 
 ## Known limitations
 
@@ -311,14 +337,14 @@ The brief left some points open. This project assumes that:
 - **All measurements come from one laptop.** The best model format and the latency may differ on other CPUs.
 - **Scaling with replicas has not been measured.** The load test covers one API container.
 - **Alerts go to a log by default.** To notify someone, [give Alertmanager a Slack or webhook URL](docs/deployment.md#alerts).
-- **Redis, Postgres and the gateway run as single copies**, so losing the host stops the service.
+- **On the Compose stack, Redis, Postgres and the gateway run as single copies**, so losing the host stops the service.
 
 ## Future improvements
 
 1. Repeat the INT8 benchmarks on a CPU with VNNI, and build the TensorRT engines on a GPU.
 2. Train for longer, with several seeds and more of COCO.
 3. Load-test several API replicas on a machine with more cores.
-4. Add rolling updates and a command that copies one model into the production catalog.
-5. Move to Kubernetes when one host is no longer enough.
+4. Add rolling updates to the Compose stack.
+5. Add monitoring, backups and retention to the Helm chart, and scale its workers on the queue length.
 
 The technical report lists more [limitations](docs/technical_report.md#limitations) and [next steps](docs/technical_report.md#next-steps).

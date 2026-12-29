@@ -318,7 +318,7 @@ As a planning estimate, 50 new images per second would need 8 replicas with one 
 
 **Batch workers** scale separately. Each takes one job at a time, and the API reports the number of waiting jobs, which is the signal for adding workers. Their throughput has not been measured.
 
-**Beyond one host**, the design maps to Kubernetes: a Deployment for the API that scales on CPU, and one for the workers that scales on queue length. The [deployment guide](deployment.md#mapping-to-kubernetes) lists each part. None of that mapping has been built.
+**Beyond one host**, a Helm chart runs the API as a Deployment that scales on CPU and the workers as a Deployment of their own. The [deployment guide](deployment.md#kubernetes) shows how to use it.
 
 ## Limitations
 
