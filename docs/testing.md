@@ -31,8 +31,9 @@ The integration tests in `tests/integration` start the app against a migrated th
 
 ```bash
 make db-up
-redis-server --daemonize yes   # or any Redis at REDIS_URL
+docker run -d --rm --name test-redis -p 127.0.0.1:6379:6379 redis:7.4.10-alpine   # or any Redis at REDIS_URL
 make test-integration
+docker stop test-redis
 ```
 
 The end-to-end tests in `tests/e2e` build and start the whole Compose stack (`docker-compose.yml` with the `monitoring` profile) with the tiny bundles, then call it through the gateway as a client would: classify, detect, a queued batch job finished by the worker container, 401 without a key, 403 on the catalog without the `admin` role, 429 once the `free` tier's limit (set low for the run) is passed, `/api/v1/metrics` blocked with 403, and Prometheus showing the `ml-api` target as up (read through Grafana's datasource proxy). The run is isolated from a stack you already have, such as the Postgres that Part 1 training uses: it has its own Compose project name (`ml-e2e`, or `E2E_COMPOSE_PROJECT`), free host ports, and its own env file instead of `.env`, and it removes its containers and volumes (`down --volumes`) at the end, even when a test fails. It needs Docker with the Compose plugin and skips when Docker is not available:

@@ -6,63 +6,135 @@ This project trains three computer vision models and serves them behind a produc
 - **API:** FastAPI on ONNX Runtime, with API key roles, rate limits, a result cache, batch jobs, model versions and fallbacks.
 - **Operations:** a Docker Compose stack with a gateway, a worker, Prometheus, Alertmanager and Grafana, a hardened Compose file for production, and a Helm chart for Kubernetes.
 
-Reviewing this against the brief? [How this answers the brief](#how-this-answers-the-brief) lists each requirement, its status and where to find it.
+To see it working, follow [Try it with the trained models](#try-it-with-the-trained-models). To check it against the brief, [How this answers the brief](#how-this-answers-the-brief) lists each requirement, its status and where to find it.
 
-## Quickstart
+## Try it with the trained models
 
-Train small smoke versions of all three models, then serve one. You need [uv](https://docs.astral.sh/uv/) and Docker with Compose and Buildx. To skip training, [use the trained models](#use-the-trained-models) instead.
+These steps run the finished system on your machine. You don't need a GPU, datasets or any training, and only the tests in step 6 need Python.
+
+You need `git`, `make`, `unzip`, `curl`, and Docker with Compose and the Buildx plugin. Ports 8000 and 5432 must be free, and 3000 for the dashboard. If one isn't, set `GATEWAY_PORT`, `POSTGRES_PORT` or `GRAFANA_PORT` in `.env` after step 1.
+
+### 1. Get the code and choose an API key
 
 ```bash
-cp -n .env.example .env   # then set API_KEY in .env to any value
-make demo
+git clone https://github.com/danielkychen/AppliedComputing-ML-Engineer-Challenge.git
+cd AppliedComputing-ML-Engineer-Challenge
 ```
 
 ```bash
-make serving-bundle MODEL=efficientnet_b0_tiny_imagenet
-make api-up
+export API_KEY=local-test-key
+sed "s/^API_KEY=$/API_KEY=$API_KEY/" .env.example > .env
 ```
 
-```bash
-curl -s http://localhost:8000/api/v1/classify -H "X-API-Key: <your API_KEY>" \
-  -F file=@docs/api/sample.jpg
-```
+Any value works as the key. Run the later steps in the same terminal, because they use `$API_KEY`.
 
-`make demo` downloads about 1.5 GB of datasets and runs the whole training pipeline with small settings. After the downloads, that took about 40 minutes on a two-core laptop. The smoke models are barely trained, so expect poor predictions.
+### 2. Download the models
 
-> **If you already have fully trained models in the catalog,** `make demo` gives its smoke models the `production_ready` alias instead. `make benchmarks` then stops and says how to restore the full versions.
-
-### Use the trained models
-
-The fully trained models are too large for the repository. Download [trained-models.zip](https://drive.google.com/file/d/1ymI263TgSe3He5FM65x96O5m1z9VBXvP/view?usp=sharing) (about 560 MB), which holds the [serving bundles](serving/README.md) for all three models, the similarity index and the model catalog. You need Docker with Compose and Buildx, and no training or datasets.
-
-Run these from the root of the repository, with the zip saved there. The restore needs an empty database. If you have already run `make demo`, `make db-init`, `make api-up` or any training job, follow [the steps for an existing catalog](#with-an-existing-catalog) instead.
+Download [trained-models.zip](https://drive.google.com/file/d/1ymI263TgSe3He5FM65x96O5m1z9VBXvP/view?usp=sharing) (about 560 MB) in your browser and save it in the project folder. It holds the [serving bundles](serving/README.md) for all three models, the similarity index and the model catalog, which are too large for the repository. Then unzip it:
 
 ```bash
-cp -n .env.example .env   # then set API_KEY in .env to any value
 unzip trained-models.zip
-rm trained-models.zip
+```
 
+This adds `serving/catalog.dump` and four folders in `serving/models/`.
+
+### 3. Start the API
+
+Start the database and load the model catalog into it:
+
+```bash
 make db-up
 docker compose exec -T postgres sh -c 'pg_restore --no-owner --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < serving/catalog.dump
+```
 
+Then build and start everything else. The first build takes a few minutes, and the command returns once every service is healthy:
+
+```bash
 make api-up
 ```
 
-The zip extracts into `serving/`:
+Keep this order: `make api-up` creates empty tables if the catalog isn't there yet. The restore needs an empty database, so if you have used this project before, follow [the steps for an existing catalog](#with-an-existing-catalog) instead.
 
-```text
-serving/
-├── catalog.dump
-└── models/
-    ├── efficientnet_b0_tiny_imagenet/2/
-    ├── efficientnet_b0_tiny_imagenet_similarity/1/
-    ├── resnet50_cifar100_head_only/3/
-    └── yolov8n_detection/2/
+### 4. Send requests
+
+Check that everything is running. Expect `"status":"ok"` and four loaded models:
+
+```bash
+curl -s http://localhost:8000/api/v1/health
 ```
 
-Restore the catalog before `make api-up`, which sets up the database tables when it starts. Without the catalog, classify, detect and batch return 404. Then try the API with the commands in [Using the API](#using-the-api).
+The next requests all send [`sample.jpg`](docs/api/sample.jpg), a photo of a cup of espresso on a table.
 
-#### With an existing catalog
+**Classify it.** Expect `n07920052`, Tiny ImageNet's id for espresso, at about 68%:
+
+```bash
+curl -s http://localhost:8000/api/v1/classify -H "X-API-Key: $API_KEY" \
+  -F file=@docs/api/sample.jpg -F model=efficientnet_b0_tiny_imagenet -F top_k=3
+```
+
+**Find objects in it.** Expect a cup at about 93%, then a dining table and a bowl:
+
+```bash
+curl -s http://localhost:8000/api/v1/detect -H "X-API-Key: $API_KEY" \
+  -F file=@docs/api/sample.jpg -F model=yolov8n_detection
+```
+
+**Find similar training images.** Expect three neighbours, all espresso (`n07920052`), with scores of about 0.74:
+
+```bash
+curl -s http://localhost:8000/api/v1/similar -H "X-API-Key: $API_KEY" \
+  -F file=@docs/api/sample.jpg -F k=3
+```
+
+**Send a batch of nine.** More than eight images go to the background worker, so expect `"status":"queued"` and a `job_id`:
+
+```bash
+curl -s http://localhost:8000/api/v1/batch -H "X-API-Key: $API_KEY" \
+  -F task=classify -F model=efficientnet_b0_tiny_imagenet \
+  $(printf -- '-F files=@docs/api/sample.jpg %.0s' 1 2 3 4 5 6 7 8 9)
+```
+
+Ask for the result with that id. Expect `"status":"completed"` and `"succeeded":9` within a few seconds:
+
+```bash
+curl -s http://localhost:8000/api/v1/batch/<job_id> -H "X-API-Key: $API_KEY"
+```
+
+You can also send requests from the interactive docs at `http://localhost:8000/docs`. The [API guide](docs/api/README.md) covers every endpoint and has a Postman collection.
+
+### 5. Open the dashboard
+
+```bash
+COMPOSE_PROFILES=monitoring make api-up
+```
+
+This adds Prometheus, Alertmanager and Grafana. Send a few more requests, then open the dashboard at `http://127.0.0.1:3000/d/ml-api-overview`. No login is needed.
+
+### 6. Run the tests
+
+GitHub Actions runs every test on each pull request, so you can read the [latest results](https://github.com/danielkychen/AppliedComputing-ML-Engineer-Challenge/actions/workflows/ci.yml) without running them. To run them yourself, install [uv](https://docs.astral.sh/uv/) and then the dependencies, which take about 2.3 GB:
+
+```bash
+uv sync
+```
+
+The end-to-end tests are the quickest full check. They start a separate copy of the stack on other ports, call it as a client would, and remove it afterwards:
+
+```bash
+make test-e2e
+```
+
+[Tests](#tests) lists the other layers. The unit tests take about 17 minutes in CI and took 48 minutes on a two-core laptop.
+
+### 7. Stop and clean up
+
+```bash
+docker compose --profile monitoring down
+```
+
+This keeps the database, so `make api-up` starts everything again. Add `--volumes` to delete the database too.
+
+### With an existing catalog
 
 These steps keep your current catalog and bundles. They extract the zip into its own folder and start a separate Compose project, `ml-trained`, with its own empty database on other ports.
 
@@ -79,6 +151,24 @@ GATEWAY_PORT=8001 POSTGRES_PORT=5433 SERVING_MODELS_HOST_DIR=./serving/trained/s
 ```
 
 The API is then at `http://localhost:8001`. To start it again later, repeat the last command. `docker compose -p ml-trained down` stops it and keeps its catalog.
+
+## Train small models yourself
+
+This runs the whole training pipeline with small settings and serves one of the results. It needs [uv](https://docs.astral.sh/uv/) as well as Docker, and it needs no download from Google Drive.
+
+```bash
+cp -n .env.example .env   # then set API_KEY in .env to any value
+make demo
+```
+
+```bash
+make serving-bundle MODEL=efficientnet_b0_tiny_imagenet
+make api-up
+```
+
+`make demo` downloads about 1.5 GB of datasets. After the downloads, it took about 40 minutes on a two-core laptop. The smoke models are barely trained, so expect poor predictions. The [training guide](docs/training_guide.md) covers full training runs.
+
+> **If you already have fully trained models in the catalog,** `make demo` gives its smoke models the `production_ready` alias instead. `make benchmarks` then stops and says how to restore the full versions.
 
 ## Architecture
 
@@ -138,7 +228,7 @@ This project answers the [ML Engineer Challenge](https://github.com/appliedcompu
 | **TensorRT** | Export code only, never built or measured: it needs an NVIDIA GPU | [Limitations](docs/technical_report.md#limitations) |
 | Validation, A/B tests, drift, regression checks | Done | [Validation](docs/technical_report.md#validation-drift-and-regression) |
 | Model cards | Done | [Model cards](docs/model_cards/) |
-| **Training scripts and model artifacts** | Scripts included; the trained serving bundles are a separate download | [Training guide](docs/training_guide.md), [trained models](#use-the-trained-models) |
+| **Training scripts and model artifacts** | Scripts included; the trained serving bundles are a separate download | [Training guide](docs/training_guide.md), [trained models](#try-it-with-the-trained-models) |
 | **Part 2: API** | | |
 | All six endpoints, plus similarity search | Done | [Endpoints](docs/api/README.md#endpoints) |
 | Rate limits per tier, image validation, background jobs, model versions, fallbacks | Done | [API guide](docs/api/README.md) |
@@ -156,23 +246,7 @@ Single images take under one second at p95 with four users at once, which meets 
 
 ## Using the API
 
-Set `API_KEY` to the key in your `.env`, then:
-
-```bash
-curl -s http://localhost:8000/api/v1/models
-```
-
-```bash
-curl -s http://localhost:8000/api/v1/classify -H "X-API-Key: $API_KEY" \
-  -F file=@docs/api/sample.jpg -F model=efficientnet_b0_tiny_imagenet -F top_k=3
-```
-
-```bash
-curl -s http://localhost:8000/api/v1/detect -H "X-API-Key: $API_KEY" \
-  -F file=@docs/api/sample.jpg -F model=yolov8n_detection
-```
-
-[`sample.jpg`](docs/api/sample.jpg) shows a cup of espresso on a table. With the [trained models](#use-the-trained-models), the first answer from EfficientNet-B0 is `n07920052` at about 68%, which is Tiny ImageNet's id for espresso. YOLOv8n finds a cup at about 93%.
+[Step 4](#4-send-requests) has an example request for each task.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -270,9 +344,20 @@ For Kubernetes, the [Helm chart](docs/deployment.md#kubernetes) runs the API and
 | Layer | Command | Needs |
 | --- | --- | --- |
 | Unit | `make tests` | Nothing else |
-| Integration | `make test-integration` | Postgres and Redis |
+| Integration | `make test-integration` | Postgres and Redis on this machine |
 | End-to-end | `make test-e2e` | Docker |
 | Performance | `make test-performance` | Nothing else |
+
+The Compose stack doesn't publish its Redis, so start one for the integration tests. Without it, the tests that need Redis are skipped:
+
+```bash
+make db-up
+docker run -d --rm --name test-redis -p 127.0.0.1:6379:6379 redis:7.4.10-alpine
+make test-integration
+docker stop test-redis
+```
+
+These tests create and delete their own databases on the Postgres server at `localhost:5432`. If you changed `POSTGRES_PORT`, set `DATABASE_URL` in `.env` to match, for example `postgresql+psycopg://mlops:mlops@localhost:5433/mlops`.
 
 GitHub Actions runs the first three on every pull request, with lint, image builds and scans, checks of the Prometheus and Alertmanager configuration, and a lint of the Helm chart. It requires at least 90% line coverage of `models` and `api`; the last run on `main` had 93%. The [testing guide](docs/testing.md) has the details.
 
@@ -334,7 +419,7 @@ The brief left some points open. This project assumes that:
 
 ## Known limitations
 
-- **The fully trained models are not in this repository.** Their serving bundles are a [separate download](#use-the-trained-models), and the quickstart trains small smoke versions instead. The training checkpoints and MLflow runs behind the scores above are not shared; the [training guide](docs/training_guide.md) shows how to repeat those runs.
+- **The fully trained models are not in this repository.** Their serving bundles are a [separate download](#try-it-with-the-trained-models), and `make demo` trains small smoke versions instead. The training checkpoints and MLflow runs behind the scores above are not shared; the [training guide](docs/training_guide.md) shows how to repeat those runs.
 - **Accuracy is limited by short training.** The classifiers trained for two epochs, and YOLOv8n's score rests on 200 images.
 - **All measurements come from one laptop.** The best model format and the latency may differ on other CPUs.
 - **Scaling with replicas has not been measured.** The load test covers one API container.
