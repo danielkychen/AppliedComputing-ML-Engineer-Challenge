@@ -11,14 +11,16 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.optim import SGD, AdamW
+from torch.optim import SGD, AdamW, Optimizer
 from torch.optim.lr_scheduler import (
     CosineAnnealingLR,
     LinearLR,
+    LRScheduler,
     ReduceLROnPlateau,
     SequentialLR,
     StepLR,
 )
+from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from models.architectures.efficientnet import EfficientNetModel
@@ -48,7 +50,7 @@ def resolve_device(device: str) -> torch.device:
 
 def build_classifier(
     config: ClassifyTrainConfig, num_classes: int, device: torch.device
-):
+) -> ResNetModel | EfficientNetModel:
     """Construct a ResNet or EfficientNet from config."""
     common = {
         "variant": config.model.variant,
@@ -72,7 +74,7 @@ def build_classifier(
     return model
 
 
-def build_optimizer(model: nn.Module, config: ClassifyTrainConfig):
+def build_optimizer(model: nn.Module, config: ClassifyTrainConfig) -> Optimizer:
     """Create optimizer over trainable parameters only."""
     params = list(model.trainable_parameters())
     if not params:
@@ -145,8 +147,11 @@ def resolve_warmup_iters(config: ClassifyTrainConfig, *, steps_per_epoch: int) -
 
 
 def build_scheduler(
-    optimizer, config: ClassifyTrainConfig, *, steps_per_epoch: int | None = None
-):
+    optimizer: Optimizer,
+    config: ClassifyTrainConfig,
+    *,
+    steps_per_epoch: int | None = None,
+) -> LRScheduler | None:
     """Create LR scheduler or ``None`` from config.
 
     Args:
@@ -245,7 +250,7 @@ def resolve_amp(
     return True, amp_dtype, mp.dtype
 
 
-def _current_lr(optimizer) -> float:
+def _current_lr(optimizer: Optimizer) -> float:
     """Return the first param-group learning rate."""
     return float(optimizer.param_groups[0]["lr"])
 
@@ -267,7 +272,9 @@ def _maybe_record_lr(
 
 
 def step_scheduler(
-    scheduler, metrics: dict[str, float], config: ClassifyTrainConfig
+    scheduler: LRScheduler | None,
+    metrics: dict[str, float],
+    config: ClassifyTrainConfig,
 ) -> None:
     """Step epoch-level schedulers, including plateau monitors."""
     if scheduler is None:
@@ -291,7 +298,7 @@ def _accuracy(logits: torch.Tensor, targets: torch.Tensor) -> float:
 
 @torch.no_grad()
 def evaluate(
-    model: nn.Module, loader, device: torch.device, criterion
+    model: nn.Module, loader: DataLoader, device: torch.device, criterion: nn.Module
 ) -> dict[str, float]:
     """Run validation and return loss/accuracy."""
     model.eval()

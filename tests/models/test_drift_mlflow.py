@@ -71,9 +71,7 @@ def drift_env(tmp_path: Path, mlflow_env: Path):
     rng = np.random.default_rng(0)
     scores = rng.uniform(0.45, 0.55, size=200)
     labels = [50, 50, 50, 50]
-    run_id = _seed_passing_validate_run(
-        tmp_path, scores=scores, label_counts=labels
-    )
+    run_id = _seed_passing_validate_run(tmp_path, scores=scores, label_counts=labels)
     preds = np.concatenate([np.full(50, i, dtype=np.int64) for i in range(4)])
     scores_path = tmp_path / "current_scores.npy"
     preds_path = tmp_path / "current_preds.npy"
@@ -202,9 +200,7 @@ def test_load_drift_config_requires_current(tmp_path: Path):
         load_drift_config(path)
 
 
-def test_load_drift_config_embedding_model_pretrained(
-    tmp_path: Path, catalog_db: Path
-):
+def test_load_drift_config_embedding_model_pretrained(tmp_path: Path, catalog_db: Path):
     from models.validation.drift_config import embedding_model_identity
     from tests.models.conftest import register_folder_dataset
 
@@ -333,8 +329,8 @@ def test_find_latest_validate_matches_alias_to_version(
     tmp_path: Path, mlflow_env: Path, catalog_db: Path
 ):
     from models.db.catalog_models import attach_mlflow_mirror, register_trained_model
-    from models.db.session import get_session
     from models.db.repositories.models import set_alias as catalog_set_alias
+    from models.db.session import get_session
     from models.validation.drift_reference import find_latest_passing_validate_run
     from tests.models.conftest import register_local_checkpoint
 

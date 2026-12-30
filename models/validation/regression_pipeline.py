@@ -7,7 +7,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from models.job_lineage import persist_job_end, persist_job_resolved, persist_job_start
+from models.job_lineage import (
+    JobRunHandle,
+    persist_job_end,
+    persist_job_resolved,
+    persist_job_start,
+)
 from models.mlflow_tracking.lineage import (
     MODEL_TYPE_CLASSIFICATION,
     MODEL_TYPE_DETECTION,
@@ -200,7 +205,7 @@ def _run_regression_body(
     config: RegressionConfig,
     *,
     output_dir: Path,
-    handle,
+    handle: JobRunHandle,
     settings: MlflowSettings | None,
     extra_files: list[Path],
 ) -> dict[str, Any]:

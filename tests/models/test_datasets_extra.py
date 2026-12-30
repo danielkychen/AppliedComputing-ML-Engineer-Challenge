@@ -61,7 +61,9 @@ def test_albumentations_accepts_grayscale_numpy():
 def test_transform_recipe_rejects_bad_steps(tmp_path: Path):
     bad = tmp_path / "bad.yml"
     bad.write_text(
-        yaml.dump({"train": "not-a-list", "val": [{"Resize": {"height": 8, "width": 8}}]})
+        yaml.dump(
+            {"train": "not-a-list", "val": [{"Resize": {"height": 8, "width": 8}}]}
+        )
     )
     with pytest.raises(ValueError, match="must be a list"):
         load_transform_recipe(bad, image_size=8)

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from sqlmodel import Session
 
 from models.data.transforms import resolve_recipe_version
 from models.db.hashing import hash_local_file
@@ -198,7 +199,7 @@ def export_serving_bundle(
     return bundle_dir.resolve()
 
 
-def _resolve_model(session, name: str, version: str | None) -> ModelRecord:
+def _resolve_model(session: Session, name: str, version: str | None) -> ModelRecord:
     """Load the catalog row for ``name`` and optional registry version."""
     cleaned = name.strip()
     if not cleaned:
@@ -227,7 +228,7 @@ def _bundle_version(model: ModelRecord, requested: str | None) -> str:
     return "1"
 
 
-def _dataset_for_model(session, model: ModelRecord) -> Dataset:
+def _dataset_for_model(session: Session, model: ModelRecord) -> Dataset:
     """Return the catalog dataset linked to ``model``."""
     if model.dataset_id is None:
         raise ServingBundleError(
@@ -239,7 +240,7 @@ def _dataset_for_model(session, model: ModelRecord) -> Dataset:
         raise ServingBundleError(str(exc)) from exc
 
 
-def _training_run_for_model(session, model: ModelRecord) -> TrainingRun:
+def _training_run_for_model(session: Session, model: ModelRecord) -> TrainingRun:
     """Return the succeeded training run that produced ``model``."""
     try:
         return get_training_run_for_model(session, model.id)
@@ -247,7 +248,7 @@ def _training_run_for_model(session, model: ModelRecord) -> TrainingRun:
         raise ServingBundleError(str(exc)) from exc
 
 
-def _find_job_run(session, model: ModelRecord, *, stage: str) -> JobRun | None:
+def _find_job_run(session: Session, model: ModelRecord, *, stage: str) -> JobRun | None:
     """Return the newest succeeded job run for ``model`` at ``stage``.
 
     Optimize runs that export embeddings (similarity embedder) share the
@@ -269,7 +270,7 @@ def _exports_logits(run: JobRun) -> bool:
     return (output or EXPORT_OUTPUT_LOGITS) == EXPORT_OUTPUT_LOGITS
 
 
-def _require_job_run(session, model: ModelRecord, *, stage: str) -> JobRun:
+def _require_job_run(session: Session, model: ModelRecord, *, stage: str) -> JobRun:
     """Return a matching job run or raise ``ServingBundleError``."""
     run = _find_job_run(session, model, stage=stage)
     if run is None:
@@ -281,7 +282,7 @@ def _require_job_run(session, model: ModelRecord, *, stage: str) -> JobRun:
 
 
 def _validate_metrics(
-    session,
+    session: Session,
     model: ModelRecord,
     validate_run: JobRun | None,
 ) -> dict[str, Any]:
@@ -427,7 +428,7 @@ def _cifar100_labels(root: Path) -> list[str]:
 
 
 def _eval_preprocess(
-    session,
+    session: Session,
     model: ModelRecord,
     training_run: TrainingRun,
     validate_run: JobRun | None,
@@ -497,7 +498,7 @@ def _image_size_from_resolved(resolved: dict[str, Any] | None) -> int | None:
 
 
 def _load_eval_recipe(
-    session,
+    session: Session,
     training_run: TrainingRun,
     validate_run: JobRun | None,
 ) -> dict[str, Any]:
@@ -537,7 +538,7 @@ def _load_eval_recipe(
     )
 
 
-def _recipe_paths_from_job(session, run: JobRun) -> list[Path]:
+def _recipe_paths_from_job(session: Session, run: JobRun) -> list[Path]:
     """Collect recipe file paths stored on a validate (or optimize) job run."""
     paths: list[Path] = []
     if run.recipe_file_id is not None:

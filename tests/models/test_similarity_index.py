@@ -144,14 +144,18 @@ def test_index_accepts_near_zero_rows() -> None:
 def test_index_rejects_inconsistent_rows() -> None:
     embeddings = l2_normalize(np.eye(3))
     with pytest.raises(ValueError, match="labels shape"):
-        SimilarityIndex(embeddings=embeddings, labels=np.zeros(2), image_ids=list("abc"))
+        SimilarityIndex(
+            embeddings=embeddings, labels=np.zeros(2), image_ids=list("abc")
+        )
     with pytest.raises(ValueError, match="image ids"):
         SimilarityIndex(
             embeddings=embeddings, labels=np.zeros(3, dtype=np.int64), image_ids=["a"]
         )
     with pytest.raises(ValueError, match="float32"):
         SimilarityIndex(
-            embeddings=np.eye(3), labels=np.zeros(3, dtype=np.int64), image_ids=list("abc")
+            embeddings=np.eye(3),
+            labels=np.zeros(3, dtype=np.int64),
+            image_ids=list("abc"),
         )
     with pytest.raises(ValueError, match="at least one"):
         SimilarityIndex(
@@ -296,9 +300,7 @@ def test_failed_rebuild_keeps_the_previous_index(tmp_path: Path) -> None:
     before = sorted(p.name for p in target.iterdir())
 
     with pytest.raises(FileNotFoundError):
-        save_index_artifact(
-            _toy_index(), {FP32: tmp_path / "missing.onnx"}, target
-        )
+        save_index_artifact(_toy_index(), {FP32: tmp_path / "missing.onnx"}, target)
 
     assert sorted(p.name for p in target.iterdir()) == before
     assert load_similarity_index(target).embeddings.shape == (5, 3)

@@ -39,7 +39,9 @@ from models.optimization.tensorrt_utils import (
 from models.similarity.embedder import PenultimateEmbedder
 
 
-def load_classifier(config: ClassifyOptimizeConfig, device: torch.device):
+def load_classifier(
+    config: ClassifyOptimizeConfig, device: torch.device
+) -> ResNetModel | EfficientNetModel:
     """Load a classifier checkpoint, or ImageNet pretrained when unset.
 
     When ``config.model.weights_path`` is ``None``, builds the architecture with

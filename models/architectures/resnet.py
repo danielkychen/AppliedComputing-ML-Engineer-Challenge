@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import torch
 import torch.nn as nn
 from torchvision import models
 
@@ -34,7 +35,7 @@ class ResNetModel(ClassifierModel):
         device: Device = "cpu",
         freeze_backbone: bool = False,
         freeze_except_last_n: int | None = None,
-    ):
+    ) -> None:
         """Build a ResNet with a custom classification head.
 
         Args:
@@ -108,6 +109,6 @@ class ResNetModel(ClassifierModel):
         """Final fully connected classification layer."""
         return self.backbone.fc
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Return class logits for input batch ``x``."""
         return self.backbone(x)

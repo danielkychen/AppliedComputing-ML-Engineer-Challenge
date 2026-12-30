@@ -25,9 +25,9 @@ from models.training.classifier_trainer import (
     train_classifier,
 )
 from models.training.config import load_train_config
-from models.training.tracking import build_train_run_spec
 from models.training.reproduce_config import train_yaml_from_resolved
 from models.training.resolved_config import dump_resolved_train_config
+from models.training.tracking import build_train_run_spec
 from tests.models.conftest import register_catalog_dataset
 
 

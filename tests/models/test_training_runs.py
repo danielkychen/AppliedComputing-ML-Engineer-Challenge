@@ -11,6 +11,7 @@ import pytest
 import yaml
 from sqlalchemy import inspect, text
 
+from models.data.datasets import hash_holdout_indices, stratified_holdout_indices
 from models.db.hashing import hash_local_file, hash_local_path
 from models.db.migrations import apply_catalog_migrations
 from models.db.repositories.files import get_file, store_file, verify_file
@@ -27,7 +28,6 @@ from models.db.repositories.training_runs import (
 from models.db.session import get_engine, get_session
 from models.run_cli import main as run_cli_main
 from models.train import main
-from models.data.datasets import hash_holdout_indices, stratified_holdout_indices
 from models.training.config import load_train_config
 from models.training.git_state import GitState, default_git_cwd, inspect_git
 from models.training.resolved_config import dump_resolved_train_config

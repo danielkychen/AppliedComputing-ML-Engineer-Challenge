@@ -20,6 +20,7 @@ from models.db.repositories.models import (
     get_model_by_name_alias,
 )
 from models.db.session import get_session
+from models.db.tables.models import ModelRecord
 from models.mlflow_tracking.client import configure_mlflow, get_client
 from models.mlflow_tracking.registry import (
     download_model_artifacts,
@@ -74,7 +75,7 @@ def parse_catalog_uri(uri: str) -> tuple[str, str] | None:
     return match.group(1), match.group(2)
 
 
-def _catalog_row_to_concrete_uri(row) -> str | None:
+def _catalog_row_to_concrete_uri(row: ModelRecord) -> str | None:
     """Build a concrete ``models:/name/version`` URI from a catalog row."""
     if row.mlflow_model_uri:
         try:
@@ -127,7 +128,7 @@ def _resolve_catalog_row(
     name: str | None,
     alias: str | None,
     name_only: bool,
-):
+) -> ModelRecord | None:
     """Load a catalog row; raises FileNotFoundError / RuntimeError / ValueError."""
     if model_id:
         _require_catalog_enabled(for_alias=False)
@@ -158,7 +159,7 @@ def _resolve_catalog_row(
 
 
 def _checkpoint_from_catalog_row(
-    row,
+    row: ModelRecord,
     *,
     weights_path: str | None,
     download_dir: str | Path,

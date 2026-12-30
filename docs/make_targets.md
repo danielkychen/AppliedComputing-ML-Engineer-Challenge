@@ -59,6 +59,6 @@ Every command runs from the repository root. The [README](../README.md) covers t
 | `make demo` | Download smoke datasets, start the catalog, run Part 1 smoke configs for all three models, and write `reports/part1/smoke/`. `DRY_RUN=1` prints the chain. |
 | `make requirements` | Write `requirements.txt` from `uv.lock` (`make check-requirements` fails if it is stale) |
 | `make format` | Format code with ruff |
-| `make lint` | Run ruff + docstring coverage checks |
+| `make lint` | Check style, type hints and docstrings with ruff, and docstring coverage |
 | `make docstrings` | Check docstring coverage (interrogate) |
 | `make check-all` | Run format, lint, docstrings, and tests |

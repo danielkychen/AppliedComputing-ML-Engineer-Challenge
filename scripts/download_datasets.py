@@ -367,7 +367,7 @@ def prepare_coco_sample_from_annotations(
 class DatasetDownloader:
     """Download challenge datasets into ``data_dir``."""
 
-    def __init__(self, data_dir: str | Path = "data"):
+    def __init__(self, data_dir: str | Path = "data") -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -424,13 +424,16 @@ class DatasetDownloader:
         response.raise_for_status()
         total_size = int(response.headers.get("content-length", 0))
 
-        with open(filepath, "wb") as f, tqdm(
-            desc=f"Downloading {filepath.name}",
-            total=total_size,
-            unit="B",
-            unit_scale=True,
-            unit_divisor=1024,
-        ) as pbar:
+        with (
+            open(filepath, "wb") as f,
+            tqdm(
+                desc=f"Downloading {filepath.name}",
+                total=total_size,
+                unit="B",
+                unit_scale=True,
+                unit_divisor=1024,
+            ) as pbar,
+        ):
             for chunk in response.iter_content(chunk_size=8192):
                 if chunk:
                     f.write(chunk)
@@ -533,8 +536,7 @@ class DatasetDownloader:
 
         images_dir = self._find_val2017_images_dir(images_extract)
         print(
-            f"Building COCO sample "
-            f"(n={config['sample_size']}) under {sample_root}..."
+            f"Building COCO sample (n={config['sample_size']}) under {sample_root}..."
         )
         prepare_coco_sample_from_annotations(
             images_dir=images_dir,
@@ -585,9 +587,7 @@ class DatasetDownloader:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Download datasets for ML challenge"
-    )
+    parser = argparse.ArgumentParser(description="Download datasets for ML challenge")
     parser.add_argument(
         "--dataset",
         choices=list(DatasetDownloader().datasets.keys()) + ["all"],

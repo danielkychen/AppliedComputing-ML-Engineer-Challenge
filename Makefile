@@ -10,9 +10,9 @@ download_all_datasets: ## Create datasets/ (if needed) and download all datasets
 	mkdir -p datasets
 	uv run python scripts/download_datasets.py --dataset all --data-dir datasets
 
-lint: ## Run ruff + docstring coverage on first-party packages
-	uv run ruff check models api
-	uv run ruff format --check models api
+lint: ## Run ruff on all code + docstring coverage on first-party packages
+	uv run ruff check .
+	uv run ruff format --check .
 	uv run interrogate models api
 
 # Fresh export on stdout: CPU torch index first, then uv export of uv.lock.
@@ -38,7 +38,7 @@ check-requirements: ## Fail if requirements.txt does not match a fresh uv export
 	rm -f "$$tmp"
 
 format: ## Format code with ruff
-	uv run ruff format models api
+	uv run ruff format .
 
 docstrings: ## Check docstring coverage (interrogate)
 	uv run interrogate models api

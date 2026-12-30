@@ -99,9 +99,7 @@ def test_evaluate_drift_pass_and_fail():
 
     same_preds = rng.integers(0, 4, size=400)
     # Build current preds with same marginal roughly
-    same_preds = np.concatenate(
-        [np.full(100, i, dtype=np.int64) for i in range(4)]
-    )
+    same_preds = np.concatenate([np.full(100, i, dtype=np.int64) for i in range(4)])
     ok = evaluate_drift(
         reference_hist_counts=ref_counts.astype(float),
         reference_bin_edges=edges,

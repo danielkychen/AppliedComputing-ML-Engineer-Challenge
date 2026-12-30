@@ -5,10 +5,14 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import yaml
 from PIL import Image
+
+if TYPE_CHECKING:
+    import torch
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -78,7 +82,7 @@ def make_source_image(size: int = SOURCE_SIZE) -> Image.Image:
 
 
 def denormalize_chw(
-    tensor,
+    tensor: torch.Tensor,
     mean: list[float] | tuple[float, ...],
     std: list[float] | tuple[float, ...],
 ) -> np.ndarray:

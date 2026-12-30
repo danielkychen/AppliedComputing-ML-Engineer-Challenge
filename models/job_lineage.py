@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from sqlmodel import Session
 
 from models.db.catalog_models import database_catalog_enabled
 from models.db.hashing import hash_local_path
@@ -198,7 +199,7 @@ def _dataset_hash(dataset: Any | None) -> tuple[str | None, str | None]:
 
 
 def _store_existing(
-    session, path: Path | None, kind: str
+    session: Session, path: Path | None, kind: str
 ) -> tuple[uuid.UUID | None, str | None]:
     if path is None or not path.is_file():
         return None, None

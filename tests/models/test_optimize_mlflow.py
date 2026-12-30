@@ -72,8 +72,8 @@ def test_model_uris_match_alias_to_version(
     registered_eff_checkpoint, mlflow_env: Path, catalog_db: Path
 ):
     from models.db.catalog_models import attach_mlflow_mirror, register_trained_model
-    from models.db.session import get_session
     from models.db.repositories.models import set_alias as catalog_set_alias
+    from models.db.session import get_session
 
     model_uri, ckpt = registered_eff_checkpoint
     row = register_trained_model(

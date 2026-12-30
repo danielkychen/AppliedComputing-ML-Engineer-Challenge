@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from sqlmodel import Session
 
 from models.db.repositories.datasets import DatasetNotFoundError, get_dataset_by_id
 from models.db.repositories.evaluations import get_latest_evaluation
@@ -1167,7 +1168,7 @@ def _limitations(
 
 
 def _datasets_for_card(
-    session,
+    session: Session,
     model: ModelRecord,
     train_run: TrainingRun | None,
 ) -> list[Dataset]:

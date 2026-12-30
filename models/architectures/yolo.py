@@ -10,7 +10,10 @@ Not an nn.Module — Ultralytics owns the train/predict API. Use:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import torch.nn as nn
 
 Device = str | object
 
@@ -37,7 +40,7 @@ class YoloModel:
         variant: str = "yolov8n",
         weights_path: str | None = None,
         device: Device | None = None,
-    ):
+    ) -> None:
         """Load a pretrained or custom YOLO checkpoint.
 
         Args:
@@ -76,11 +79,13 @@ class YoloModel:
             self.model.to(device)
 
     @property
-    def nn_module(self):
+    def nn_module(self) -> nn.Module:
         """Underlying torch.nn.Module."""
         return self.model.model
 
-    def train(self, data_yaml: str, epochs: int = 50, imgsz: int = 640, **kwargs: Any):
+    def train(
+        self, data_yaml: str, epochs: int = 50, imgsz: int = 640, **kwargs: Any
+    ) -> Any:
         """Train with Ultralytics.
 
         Args:
@@ -91,7 +96,7 @@ class YoloModel:
         """
         return self.model.train(data=data_yaml, epochs=epochs, imgsz=imgsz, **kwargs)
 
-    def predict(self, source: Any, **kwargs: Any):
+    def predict(self, source: Any, **kwargs: Any) -> Any:
         """Run inference with Ultralytics.
 
         Args:
@@ -100,11 +105,11 @@ class YoloModel:
         """
         return self.model.predict(source=source, **kwargs)
 
-    def val(self, **kwargs: Any):
+    def val(self, **kwargs: Any) -> Any:
         """Run validation with Ultralytics."""
         return self.model.val(**kwargs)
 
-    def export(self, format: str = "onnx", **kwargs: Any):
+    def export(self, format: str = "onnx", **kwargs: Any) -> Any:
         """Export weights (onnx, torchscript, etc.).
 
         Args:

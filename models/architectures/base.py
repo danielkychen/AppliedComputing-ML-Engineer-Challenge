@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -14,7 +15,7 @@ Device = str | torch.device
 class ClassifierModel(nn.Module):
     """nn.Module with checkpoint and layer-freeze helpers for classifiers."""
 
-    def __init__(self, device: Device = "cpu"):
+    def __init__(self, device: Device = "cpu") -> None:
         """Initialize the classifier.
 
         Args:
@@ -142,7 +143,7 @@ class ClassifierModel(nn.Module):
         self.to(self.device)
         return self
 
-    def save(self, weights_path: str, **metadata) -> None:
+    def save(self, weights_path: str, **metadata: Any) -> None:
         """Save model state_dict plus optional metadata.
 
         Args:

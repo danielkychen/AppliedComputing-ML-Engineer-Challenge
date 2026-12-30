@@ -19,7 +19,7 @@ class PenultimateEmbedder(nn.Module):
     outputs embeddings.
     """
 
-    def __init__(self, classifier: nn.Module):
+    def __init__(self, classifier: nn.Module) -> None:
         """Build the extractor from ``classifier.backbone``.
 
         Args:
