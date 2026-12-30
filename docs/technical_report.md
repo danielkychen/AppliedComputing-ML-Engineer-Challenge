@@ -222,6 +222,8 @@ Nginx receives all traffic and passes it to FastAPI, which runs the models in it
 - **Secrets:** passwords and key hashes are read from files, never from environment variables. An optional [OpenBao vault](ops/vault.md) can store them.
 - **HTTPS:** the API has no TLS of its own. Turn on the included [Caddy proxy](ops/tls.md), or put your own in front.
 
+**Operations.** One command copies a new model version into production, [its bundle and its catalog rows together](deployment.md#update-a-model-or-the-code), and leaves stored predictions alone. Two optional services run on a schedule: one [backs up the database](ops/backup.md), and the other [deletes old predictions](ops/retention.md).
+
 ## Handling failures
 
 The rule is to give a correct answer in a reduced way when possible, and otherwise to fail fast with a clear error.
@@ -279,7 +281,7 @@ Each layer tests what the one below it can't. The [testing guide](testing.md) ha
 | End-to-end | The whole Compose stack, through Nginx | Images, networking, authentication and monitoring |
 | Performance | The API with tiny models | A broken load-test script, not slow code |
 
-GitHub Actions runs the first three on every pull request and requires 90% line coverage of `models` and `api`. The tests use tiny generated models, because the trained ones are not in the repository. That keeps them fast, but **CI can't see a drop in accuracy or speed**. Validation and regression checks cover accuracy when a model is trained, and the load test covers speed. Both are run by hand.
+GitHub Actions runs the first three on every pull request and requires 90% line coverage of `models` and `api`. It also checks style and type hints, and [scans the images](testing.md#image-scan) for secrets and for serious vulnerabilities that already have a fix. The tests use tiny generated models, because the trained ones are not in the repository. That keeps them fast, but **CI can't see a drop in accuracy or speed**. Validation and regression checks cover accuracy when a model is trained, and the load test covers speed. Both are run by hand.
 
 ## Scalability
 
@@ -325,7 +327,7 @@ As a planning estimate, 50 new images per second would need 8 replicas with one 
 
 **Batch workers** scale separately. Each takes one job at a time, and the API reports the number of waiting jobs, which is the signal for adding workers. Their throughput has not been measured.
 
-**Beyond one host**, a Helm chart runs the API as a Deployment that scales on CPU and the workers as a Deployment of their own. The [deployment guide](deployment.md#kubernetes) shows how to use it.
+**Beyond one host**, a Helm chart runs the API as a Deployment that scales on CPU and the workers as a Deployment of their own. CI lints and renders the chart, but it has never run on a real cluster. The [deployment guide](deployment.md#kubernetes) shows how to use it.
 
 ## Limitations
 
@@ -337,6 +339,7 @@ As a planning estimate, 50 new images per second would need 8 replicas with one 
 - **Training was short.** Two epochs fit the time available, and each recipe was run once, so the classifier results don't show variation between seeds. The winning recipe was picked on the split that gives the score, but the gaps are too large for that to change the outcome.
 - **Latency comes from one laptop.** Expect different numbers, and possibly a different best format, on other CPUs.
 - **Only one API container was load-tested.** Several replicas, the production stack and the batch workers were not.
+- **The Helm chart has not run on a real cluster.** It also has no monitoring, backups or prediction retention yet.
 - **Nobody is notified of problems by default.** Alerts go to a container log until you give Alertmanager a Slack or webhook URL.
 
 ## Next steps

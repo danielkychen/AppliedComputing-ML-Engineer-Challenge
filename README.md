@@ -6,7 +6,7 @@ This project trains three computer vision models and serves them behind a produc
 - **API:** FastAPI on ONNX Runtime, with API key roles, rate limits, a result cache, batch jobs, model versions and fallbacks.
 - **Operations:** a Docker Compose stack with a gateway, a worker, Prometheus, Alertmanager and Grafana, a hardened Compose file for production, and a Helm chart for Kubernetes.
 
-To see it working, follow [Try it with the trained models](#try-it-with-the-trained-models). To check it against the brief, [How this answers the brief](#how-this-answers-the-brief) lists each requirement, its status and where to find it.
+To see it working, follow [Try it with the trained models](#try-it-with-the-trained-models). To check it against the brief, [How this answers the brief](#how-this-answers-the-brief) lists each requirement, its status and where to find it. For the reasoning behind the models, results and architecture, read the [technical report](docs/technical_report.md).
 
 ## Try it with the trained models
 
