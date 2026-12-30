@@ -32,7 +32,9 @@ def _error_app() -> FastAPI:
             "invalid_image": InvalidImage("Upload is not a valid image"),
             "rate_limited": RateLimited("Too many requests"),
             "model_unavailable": ModelUnavailable("Model circuit open"),
-            "api_error": APIError("Generic API failure", code="custom_code", status_code=409),
+            "api_error": APIError(
+                "Generic API failure", code="custom_code", status_code=409
+            ),
             "http_404": HTTPException(status_code=404, detail="missing row"),
             "http_dict": HTTPException(
                 status_code=503,

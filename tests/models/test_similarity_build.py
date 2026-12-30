@@ -242,7 +242,10 @@ def test_load_similarity_config(similarity_setup) -> None:
         (lambda p, o: p["metrics"].update(recall_at=[]), "non-empty list"),
         (lambda p, o: p["query"].update(image_size=64), "same transforms"),
         (
-            lambda p, o: (p["index"].update(image_size=64), p["query"].update(image_size=64)),
+            lambda p, o: (
+                p["index"].update(image_size=64),
+                p["query"].update(image_size=64),
+            ),
             "must match the embedder",
         ),
         (lambda p, o: p.update(query=dict(p["index"])), "different splits"),

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from models.db.catalog_models import attach_mlflow_mirror, register_trained_model
-from models.db.session import get_session
 from models.db.repositories.models import set_alias
+from models.db.session import get_session
 from models.mlflow_tracking.resolve import resolve_optimize_checkpoint
 
 

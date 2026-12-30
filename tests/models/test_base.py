@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pickle import UnpicklingError
+
 import pytest
 import torch
 
@@ -83,7 +85,9 @@ class TestFreezeHelpers:
         tiny_classifier.freeze()
         tiny_classifier.unfreeze_modules(["fc"])
         assert all(p.requires_grad for p in tiny_classifier.backbone.fc.parameters())
-        assert all(not p.requires_grad for p in tiny_classifier.backbone.conv.parameters())
+        assert all(
+            not p.requires_grad for p in tiny_classifier.backbone.conv.parameters()
+        )
 
     def test_unfreeze_modules_unknown_name(self, tiny_classifier):
         with pytest.raises(ValueError, match="Unknown backbone modules"):
@@ -110,7 +114,9 @@ class TestFreezePolicy:
     def test_apply_freeze_except_last_n(self, tiny_classifier):
         tiny_classifier.apply_freeze_policy(freeze_except_last_n=1)
         assert all(p.requires_grad for p in tiny_classifier.backbone.fc.parameters())
-        assert all(not p.requires_grad for p in tiny_classifier.backbone.conv.parameters())
+        assert all(
+            not p.requires_grad for p in tiny_classifier.backbone.conv.parameters()
+        )
 
     def test_apply_rejects_both_options(self, tiny_classifier):
         with pytest.raises(ValueError, match="Pass only one"):
@@ -124,7 +130,9 @@ class TestFreezePolicy:
 
 
 class TestSaveLoad:
-    def test_save_and_load_roundtrip(self, tiny_classifier, temp_weights_dir, sample_batch):
+    def test_save_and_load_roundtrip(
+        self, tiny_classifier, temp_weights_dir, sample_batch
+    ):
         path = temp_weights_dir / "tiny.pt"
         tiny_classifier.eval()
         with torch.no_grad():
@@ -183,11 +191,13 @@ class TestSaveLoad:
     def test_load_corrupt_checkpoint_raises(self, tiny_classifier, temp_weights_dir):
         path = temp_weights_dir / "corrupt.pt"
         path.write_bytes(b"not a torch checkpoint")
-        with pytest.raises(Exception):
+        with pytest.raises(UnpicklingError):
             tiny_classifier.load(str(path))
 
-    def test_load_non_state_dict_payload_raises(self, tiny_classifier, temp_weights_dir):
+    def test_load_non_state_dict_payload_raises(
+        self, tiny_classifier, temp_weights_dir
+    ):
         path = temp_weights_dir / "bad_payload.pt"
         torch.save({"unexpected": [1, 2, 3]}, path)
-        with pytest.raises(Exception):
+        with pytest.raises(RuntimeError):
             tiny_classifier.load(str(path))

@@ -12,7 +12,12 @@ from scipy.special import softmax
 
 from models.architectures.efficientnet import EfficientNetModel
 from models.architectures.resnet import ResNetModel
-from models.job_lineage import persist_job_end, persist_job_resolved, persist_job_start
+from models.job_lineage import (
+    JobRunHandle,
+    persist_job_end,
+    persist_job_resolved,
+    persist_job_start,
+)
 from models.mlflow_tracking.lineage import MODEL_TYPE_CLASSIFICATION
 from models.mlflow_tracking.resolve import resolve_optimize_checkpoint
 from models.mlflow_tracking.settings import MlflowSettings
@@ -225,7 +230,7 @@ def _run_drift_body(
     config: DriftConfig,
     *,
     output_dir: Path,
-    handle,
+    handle: JobRunHandle,
     settings: MlflowSettings | None,
     extra_files: list[Path],
 ) -> dict[str, Any]:

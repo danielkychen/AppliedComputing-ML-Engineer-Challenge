@@ -115,16 +115,19 @@ def test_changed_steps_without_version_bump_miss_golden(
     mutated_path = tmp_path / "transforms" / "cifar_mutated.yml"
     pair = load_transform_recipe(source, image_size=224)
     mutated = load_transform_recipe(mutated_path, image_size=224)
-    assert _tensor_hash(pair.val(_fixed_image())) == GOLDEN_VAL_HASHES[
-        ("cifar100_classify", "1")
-    ]
-    assert _tensor_hash(mutated.val(_fixed_image())) != GOLDEN_VAL_HASHES[
-        ("cifar100_classify", "1")
-    ]
+    assert (
+        _tensor_hash(pair.val(_fixed_image()))
+        == GOLDEN_VAL_HASHES[("cifar100_classify", "1")]
+    )
+    assert (
+        _tensor_hash(mutated.val(_fixed_image()))
+        != GOLDEN_VAL_HASHES[("cifar100_classify", "1")]
+    )
     assert _recipe_step_hash(source) == GOLDEN_STEP_HASHES[("cifar100_classify", "1")]
-    assert _recipe_step_hash(mutated_path) != GOLDEN_STEP_HASHES[
-        ("cifar100_classify", "1")
-    ]
+    assert (
+        _recipe_step_hash(mutated_path)
+        != GOLDEN_STEP_HASHES[("cifar100_classify", "1")]
+    )
 
 
 def test_train_step_edit_misses_golden_step_hash(tmp_path: Path):

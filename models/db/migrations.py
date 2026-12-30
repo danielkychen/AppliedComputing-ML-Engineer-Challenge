@@ -8,7 +8,7 @@ rewrites). New schema changes still need a dedicated Alembic revision.
 
 from __future__ import annotations
 
-from sqlalchemy import Connection, Engine, inspect, text
+from sqlalchemy import Connection, Engine, Inspector, inspect, text
 
 from models.db.tables.files import FILE_KINDS
 
@@ -61,7 +61,7 @@ def _migration_engine(bind: Engine | Connection) -> Engine | _ConnectionEngineFa
     return _ConnectionEngineFacade(bind)
 
 
-def _inspect_bind(bind: Engine | Connection | _ConnectionEngineFacade):
+def _inspect_bind(bind: Engine | Connection | _ConnectionEngineFacade) -> Inspector:
     """Inspect tables/columns on an engine, connection, or facade."""
     if isinstance(bind, _ConnectionEngineFacade):
         return inspect(bind._connection)
@@ -96,7 +96,7 @@ def apply_catalog_migrations(bind: Engine | Connection) -> None:
 
 
 def _migrate_prediction_indexes(
-    engine: Engine | _ConnectionEngineFacade, inspector
+    engine: Engine | _ConnectionEngineFacade, inspector: Inspector
 ) -> None:
     """Rewrite the prediction idempotency unique index when needed."""
     existing = {index["name"] for index in inspector.get_indexes("predictions")}

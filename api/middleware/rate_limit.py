@@ -102,7 +102,7 @@ class TieredRateLimiter:
         storage: Storage | None = None,
         *,
         connection_pool: ConnectionPool | None = None,
-    ):
+    ) -> None:
         """Build the Redis (or ``storage``) and in-memory limiters."""
         if storage is None and connection_pool is not None:
             storage = RedisStorage(

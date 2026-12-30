@@ -324,9 +324,7 @@ def test_optimize_pipeline_logs_onnx_external_data(
     from models.db.hashing import hash_local_file
 
     with get_session() as session:
-        assert get_file_by_kind_sha256(
-            session, "export", hash_local_file(graph).sha256
-        )
+        assert get_file_by_kind_sha256(session, "export", hash_local_file(graph).sha256)
         assert get_file_by_kind_sha256(
             session, "export", hash_local_file(sidecar).sha256
         )

@@ -24,6 +24,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from models.job_lineage import inspect_job_git  # noqa: E402
 from models.validation.classify_eval import resolve_device  # noqa: E402
+from models.validation.config import ValidateEvalConfig  # noqa: E402
 from models.validation.drift_calibration import (  # noqa: E402
     DEFAULT_CALIBRATION_WINDOWS,
     calibrate_from_embedding_pools,
@@ -96,7 +97,9 @@ def _default_output(config_path: Path) -> Path:
     return _REPO_ROOT / "benchmarks" / f"drift_calibration_{config_path.stem}.md"
 
 
-def _cap_batches(eval_cfg, max_batches: int | None):
+def _cap_batches(
+    eval_cfg: ValidateEvalConfig, max_batches: int | None
+) -> ValidateEvalConfig:
     if max_batches is None:
         return eval_cfg
     return replace(eval_cfg, max_batches=int(max_batches))

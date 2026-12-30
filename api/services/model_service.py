@@ -296,7 +296,7 @@ class ModelService:
         settings: ServingSettings | None = None,
         *,
         load_similarity: bool = True,
-    ):
+    ) -> None:
         """Create an empty registry.
 
         Args:

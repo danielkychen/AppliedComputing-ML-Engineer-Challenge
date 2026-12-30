@@ -6,6 +6,8 @@ Heavy ``mlflow`` imports stay inside submodules so
 
 from __future__ import annotations
 
+from typing import Any
+
 from models.mlflow_tracking.lineage import (
     ALIAS_CHALLENGER,
     ALIAS_PRODUCTION_READY,
@@ -62,7 +64,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     """Lazily expose client/registry entrypoints that import ``mlflow``."""
     if name == "configure_mlflow":
         from models.mlflow_tracking.client import configure_mlflow

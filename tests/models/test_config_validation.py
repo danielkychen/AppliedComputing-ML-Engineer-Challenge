@@ -92,9 +92,7 @@ def test_unknown_variant_rejected(tmp_path: Path, cifar_dataset_id: str):
 def test_bad_device_rejected(tmp_path: Path, cifar_dataset_id: str):
     path = _write(
         tmp_path / "bad_device.yml",
-        _base_classifier(
-            cifar_dataset_id, experiment={"name": "t", "device": "tpu"}
-        ),
+        _base_classifier(cifar_dataset_id, experiment={"name": "t", "device": "tpu"}),
     )
     with pytest.raises(ValueError, match="Unsupported device"):
         load_train_config(path)
@@ -199,7 +197,7 @@ def test_bad_optimizer_and_epochs_rejected(tmp_path: Path, cifar_dataset_id: str
                 "batch_size": 8,
                 "optimizer": {"name": "rmsprop", "lr": 1e-3},
                 "scheduler": {"name": "none"},
-            }
+            },
         ),
     )
     with pytest.raises(ValueError, match="train.epochs must be > 0"):
@@ -214,7 +212,7 @@ def test_bad_optimizer_and_epochs_rejected(tmp_path: Path, cifar_dataset_id: str
                 "batch_size": 8,
                 "optimizer": {"name": "rmsprop", "lr": 1e-3},
                 "scheduler": {"name": "none"},
-            }
+            },
         ),
     )
     with pytest.raises(ValueError, match="Unsupported optimizer"):
@@ -240,7 +238,7 @@ def test_bad_early_stopping_monitor_rejected(tmp_path: Path, cifar_dataset_id: s
                     "monitor": "f1_score",
                     "mode": "max",
                 },
-            }
+            },
         ),
     )
     with pytest.raises(ValueError, match="early_stopping.monitor"):

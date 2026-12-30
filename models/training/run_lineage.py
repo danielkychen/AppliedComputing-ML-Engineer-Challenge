@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from sqlmodel import Session
 
 from models.data.transforms import resolve_recipe_version
 from models.db.catalog_models import database_catalog_enabled
@@ -78,7 +79,7 @@ def _dataset_hashes(config: TrainConfig) -> tuple[str | None, str | None]:
 
 
 def _store_existing_file(
-    session, path: str | Path | None, kind: str
+    session: Session, path: str | Path | None, kind: str
 ) -> tuple[uuid.UUID | None, str | None]:
     if path is None:
         return None, None

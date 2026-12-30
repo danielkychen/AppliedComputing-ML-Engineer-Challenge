@@ -89,7 +89,9 @@ def test_calibration_loader_never_touches_eval_split(tmp_path: Path) -> None:
     val_paths = {Path(path) for path, _label in val.samples}
 
     config = ClassifyOptimizeConfig(
-        experiment=OptimizeExperimentConfig(name="cal", output_dir=str(tmp_path / "out")),
+        experiment=OptimizeExperimentConfig(
+            name="cal", output_dir=str(tmp_path / "out")
+        ),
         model=OptimizeModelConfig(
             architecture="efficientnet",
             variant="efficientnet_b0",
@@ -110,9 +112,7 @@ def test_calibration_loader_never_touches_eval_split(tmp_path: Path) -> None:
     )
     loader = build_calibration_loader(config)
     subset = loader.dataset
-    sampled_paths = {
-        Path(train.dataset.samples[index][0]) for index in subset.indices
-    }
+    sampled_paths = {Path(train.dataset.samples[index][0]) for index in subset.indices}
 
     assert sampled_paths
     assert sampled_paths <= train_paths
@@ -144,7 +144,9 @@ def test_calibration_batch_independent_of_export_batch(
     ).save(str(weights))
 
     config = ClassifyOptimizeConfig(
-        experiment=OptimizeExperimentConfig(name="dyn", output_dir=str(tmp_path / "out")),
+        experiment=OptimizeExperimentConfig(
+            name="dyn", output_dir=str(tmp_path / "out")
+        ),
         model=OptimizeModelConfig(
             architecture="efficientnet",
             variant="efficientnet_b0",

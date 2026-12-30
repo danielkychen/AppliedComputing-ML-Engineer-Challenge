@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -542,7 +542,7 @@ def onnx_file_metrics(
 
 
 @contextmanager
-def _torch_thread_limit(intra_op_threads: int):
+def _torch_thread_limit(intra_op_threads: int) -> Iterator[None]:
     """Temporarily match PyTorch intra-op threads to the ORT setting."""
     import torch
 

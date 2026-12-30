@@ -472,7 +472,9 @@ def test_quantize_dynamic_tiny_model_runs(
     import onnxruntime as ort
 
     config = ClassifyOptimizeConfig(
-        experiment=OptimizeExperimentConfig(name="qd", output_dir=str(tmp_path / "out")),
+        experiment=OptimizeExperimentConfig(
+            name="qd", output_dir=str(tmp_path / "out")
+        ),
         model=OptimizeModelConfig(
             architecture="efficientnet",
             variant="efficientnet_b0",
@@ -545,8 +547,9 @@ def test_export_classifier_dynamic_int8_records_metrics(
 
 
 def test_quantize_static_receives_default_ort_settings(tmp_path: Path):
-    from models.optimization.config import QuantizationConfig
     from onnxruntime.quantization import CalibrationMethod, QuantFormat, QuantType
+
+    from models.optimization.config import QuantizationConfig
 
     fp32 = tmp_path / "model.onnx"
     int8 = tmp_path / "model_int8.onnx"

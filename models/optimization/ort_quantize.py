@@ -72,7 +72,7 @@ class OrtCalibrationReader:
         num_samples: int,
         *,
         max_batch: int | None = None,
-    ):
+    ) -> None:
         """Store loader settings for sequential calibration reads.
 
         Args:
@@ -349,7 +349,7 @@ def letterbox_yolo_image(image: Image.Image, image_size: int) -> torch.Tensor:
 class YoloLetterboxTransform:
     """Callable letterbox transform for YOLO calibration images."""
 
-    def __init__(self, image_size: int):
+    def __init__(self, image_size: int) -> None:
         """Store the square export size.
 
         Args:

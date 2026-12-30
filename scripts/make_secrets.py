@@ -489,7 +489,9 @@ def _describe(result: SecretResult, project_dir: Path, folder: Path) -> str:
     return message
 
 
-def _warn_about_open_folders(results: Iterable[SecretResult], project_dir: Path):
+def _warn_about_open_folders(
+    results: Iterable[SecretResult], project_dir: Path
+) -> None:
     """Warn when a folder that received a secret is open to other users."""
     folders = {
         result.secret.path.parent

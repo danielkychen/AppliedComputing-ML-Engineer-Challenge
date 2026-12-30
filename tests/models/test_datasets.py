@@ -42,7 +42,9 @@ def test_cifar100_train_and_test_loaders():
 
 @pytest.mark.skipif(not TINY_ROOT.exists(), reason="Tiny ImageNet not downloaded")
 def test_tiny_imagenet_train_val_and_label_alignment():
-    train_ds = build_dataset("tiny_imagenet", "train", root=str(TINY_ROOT), transform=None)
+    train_ds = build_dataset(
+        "tiny_imagenet", "train", root=str(TINY_ROOT), transform=None
+    )
     val_ds = build_dataset("tiny_imagenet", "val", root=str(TINY_ROOT), transform=None)
     assert len(train_ds) > 0
     assert len(val_ds) > 0

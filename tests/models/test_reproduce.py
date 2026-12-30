@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
+from models.data.datasets import hash_holdout_indices, stratified_holdout_indices
 from models.db.repositories.files import store_file
 from models.db.repositories.training_runs import (
     create_training_run,
@@ -23,7 +24,6 @@ from models.reproduce import (
     reproduce_training_run,
 )
 from models.training.git_state import GitState
-from models.data.datasets import hash_holdout_indices, stratified_holdout_indices
 from models.training.reproduce_config import train_yaml_from_resolved
 from tests.models.conftest import (
     SMOKE_RECIPE_NAME,
@@ -294,9 +294,10 @@ def test_train_yaml_from_resolved_keeps_selection_and_restores_indices() -> None
         seed=payload["data"]["selection"]["seed"],
     )
     assert holdout2 == holdout
-    assert hash_holdout_indices(holdout2) == resolved["data"]["selection"][
-        "holdout_indices_hash"
-    ]
+    assert (
+        hash_holdout_indices(holdout2)
+        == resolved["data"]["selection"]["holdout_indices_hash"]
+    )
 
 
 def test_train_yaml_from_resolved_projects_yolo() -> None:
